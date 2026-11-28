@@ -90,3 +90,5 @@ curl --request POST \
 ```
 
 Keep SQL parameterized and cache query results on the server. There is no custom SQL endpoint in the Worker.
+
+Successful event pages are served with a five-minute cache lifetime. The cache key includes filters and the pagination cursor.

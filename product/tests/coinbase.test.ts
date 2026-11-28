@@ -13,25 +13,30 @@ const proxyCode =
 const blockNumber = 123n;
 
 describe("Coinbase Smart Wallet verification", () => {
-  it("rejects a v1.0 implementation behind a valid Coinbase proxy", async () => {
-    const legacyImplementation = "0x000100abaad02f1cfC8Bbe32bD5a564817339E72";
-    const getCode = vi.fn().mockResolvedValue(proxyCode);
-    const client = {
-      getChainId: async () => 8453,
-      getBlockNumber: async () => blockNumber,
-      getCode,
-      getStorageAt: vi
-        .fn()
-        .mockResolvedValue(
-          encodeAbiParameters([{ type: "address" }], [legacyImplementation]),
-        ),
-    } as unknown as PublicClient;
+  it.each([
+    ["unknown", "0x0000000000000000000000000000000000000003"],
+    ["v1.0", "0x000100abaad02f1cfc8bbe32bd5a564817339e72"],
+  ] as const)(
+    "rejects the %s implementation behind a valid Coinbase proxy",
+    async (_, implementation) => {
+      const getCode = vi.fn().mockResolvedValue(proxyCode);
+      const client = {
+        getChainId: async () => 8453,
+        getBlockNumber: async () => blockNumber,
+        getCode,
+        getStorageAt: vi
+          .fn()
+          .mockResolvedValue(
+            encodeAbiParameters([{ type: "address" }], [implementation]),
+          ),
+      } as unknown as PublicClient;
 
-    await expect(verifyCoinbaseWallet(client, account)).rejects.toThrow(
-      "Unsupported Coinbase Smart Wallet implementation",
-    );
-    expect(getCode.mock.calls).toEqual([[{ address: account, blockNumber }]]);
-  });
+      await expect(verifyCoinbaseWallet(client, account)).rejects.toThrow(
+        "Unsupported Coinbase Smart Wallet implementation",
+      );
+      expect(getCode.mock.calls).toEqual([[{ address: account, blockNumber }]]);
+    },
+  );
 
   it("rejects wallets when the v1.1 implementation bytecode hash differs", async () => {
     const { implementation } = coinbaseWalletDeployment;

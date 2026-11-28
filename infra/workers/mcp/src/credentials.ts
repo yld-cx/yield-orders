@@ -90,17 +90,20 @@ async function decrypt(
   }
 }
 
-const signerPurpose = "yld-mcp/signer/v1";
+const signerPurpose = (chainId: number) => `yld-mcp/signer/v1/${chainId}`;
 const authorizationPurpose = "yld-mcp/execution-authorization/v1";
 
-export async function createSigner(secret: string | undefined) {
+export async function createSigner(
+  secret: string | undefined,
+  chainId: number,
+) {
   const key = await encryptionKey(secret);
   const privateKey = generatePrivateKey();
   return {
     address: privateKeyToAccount(privateKey).address,
     secret: await encrypt(
       key,
-      signerPurpose,
+      signerPurpose(chainId),
       Uint8Array.from(hexToBytes(privateKey)),
     ),
   };
@@ -109,9 +112,16 @@ export async function createSigner(secret: string | undefined) {
 export async function readSigner(
   secret: string | undefined,
   credential: string,
+  chainId: number,
 ) {
   const key = await encryptionKey(secret);
-  const privateKey = await decrypt(key, signerPurpose, credential, 80, 80);
+  const privateKey = await decrypt(
+    key,
+    signerPurpose(chainId),
+    credential,
+    80,
+    80,
+  );
   if (privateKey.length !== 32) throw new CredentialError("Invalid credential");
   try {
     return privateKeyToAccount(toHex(privateKey));
@@ -120,12 +130,17 @@ export async function readSigner(
   }
 }
 
+const authorizationLimit = 22_000;
+
 export async function sealAuthorization(secret: string, state: object) {
-  return encrypt(
+  const authorization = await encrypt(
     await encryptionKey(secret),
     authorizationPurpose,
     encoder.encode(JSON.stringify(state)),
   );
+  if (authorization.length > authorizationLimit)
+    throw new CredentialError("Execution confirmation exceeds the size limit");
+  return authorization;
 }
 
 export async function readAuthorization(
@@ -139,7 +154,7 @@ export async function readAuthorization(
         authorizationPurpose,
         state,
         40,
-        1500,
+        authorizationLimit,
       ),
     ),
   );

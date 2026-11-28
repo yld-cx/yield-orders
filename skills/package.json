@@ -2,6 +2,12 @@
   "name": "@yld-cx/skills",
   "version": "0.1.0",
   "description": "Yield Orders discovery and unsigned transaction preparation for agents",
+  "homepage": "https://yld.cx",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yld-cx/yield-orders",
+    "directory": "skills"
+  },
   "type": "module",
   "engines": {
     "node": ">=24"

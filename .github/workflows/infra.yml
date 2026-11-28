@@ -11,6 +11,7 @@ on:
       - "skills/**"
       - "product/packages/sdk/**"
       - "product/public/yieldlist.json"
+      - "protocol/ethereum/deployments/resolver.json"
       - "product/package-lock.json"
       - ".github/workflows/infra.yml"
   push:
@@ -23,6 +24,7 @@ on:
       - "skills/**"
       - "product/packages/sdk/**"
       - "product/public/yieldlist.json"
+      - "protocol/ethereum/deployments/resolver.json"
       - "product/package-lock.json"
       - ".github/workflows/infra.yml"
   workflow_dispatch:

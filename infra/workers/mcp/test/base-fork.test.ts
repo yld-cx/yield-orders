@@ -7,7 +7,6 @@ import {
   createWalletClient,
   encodeFunctionData,
   erc20Abi,
-  formatEther,
   getAddress,
   http,
   parseAbi,
@@ -18,7 +17,7 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
-import { base } from "viem/chains";
+import { base, mainnet, robinhood } from "viem/chains";
 import {
   coinbaseBatch,
   coinbaseOwnerBytes,
@@ -28,13 +27,18 @@ import {
   isCoinbaseOwner,
   verifyCoinbaseWallet,
 } from "@yld-cx/sdk/coinbase";
+import { entryPoint06Abi, entryPoint06Address } from "viem/account-abstraction";
+import { getNetwork } from "@yld-cx/sdk/ethereum";
+import { TRANSACTION_DEFAULTS } from "@yld-cx/sdk";
+import { forkBundler } from "./bundler.ts";
+import { mockUniswapOnFork } from "./uniswap.ts";
 import { createWorker } from "../src/index.ts";
 import { handlerFetch, modernClient, newSigner, testEnv } from "./client.ts";
 
 const forkUrl = process.env.YLD_FORK_RPC_URL;
 const weth = "0x4200000000000000000000000000000000000006";
 const usdc = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
-const { factory, implementation } = coinbaseWalletDeployment;
+const { factory } = coinbaseWalletDeployment;
 const mintAbi = parseAbi([
   "function deposit() payable",
   "function masterMinter() view returns (address)",
@@ -84,7 +88,7 @@ async function tool<T>(
 }
 
 test(
-  "Base fork: official MCP client executes the protocol and three independent Coinbase wallet lifecycles",
+  "Base fork: official MCP client executes the protocol and three independent Coinbase v1.1 wallet lifecycles",
   { skip: !forkUrl, timeout: 180_000 },
   async (t) => {
     const url = new URL(forkUrl!);
@@ -135,9 +139,8 @@ test(
         ),
       );
       assert.equal(
-        (await verifyCoinbaseWallet(rpc as PublicClient, address))
-          .implementation,
-        implementation,
+        (await verifyCoinbaseWallet(rpc as PublicClient, address)).implementation,
+        coinbaseWalletDeployment.implementation,
       );
       assert.equal(
         await isCoinbaseOwner(rpc as PublicClient, address, owner),
@@ -150,16 +153,40 @@ test(
     const runId = BigInt(Date.now());
     const main = await makeAccount(owner, runId);
     const subs: Address[] = [];
-    for (let i = 0n; i < 3n; i++) subs.push(await makeAccount(main, runId + i));
+    for (let i = 0n; i < 3n; i++)
+      subs.push(await makeAccount(main, runId + i));
     assert.equal(new Set([main, ...subs]).size, 4);
 
+    const testBundler = forkBundler(
+      rpc as PublicClient,
+      base,
+      owner,
+      async (to, data) => {
+        const hash = await wallet.sendTransaction({
+          account: owner,
+          to,
+          data,
+          gas: 16_000_000n,
+        });
+        const receipt = await rpc.waitForTransactionReceipt({ hash });
+        assert.equal(receipt.status, "success");
+        return hash;
+      },
+    );
+    t.mock.method(
+      globalThis,
+      "fetch",
+      mockUniswapOnFork(rpc as PublicClient, globalThis.fetch),
+    );
     const mockWorker = createWorker({
       client: () => rpc as PublicClient,
       executionClient: rpc as PublicClient,
+      bundler: testBundler.bundler,
     });
     const fetch = handlerFetch(mockWorker, {
       ...testEnv,
       EXECUTION_ENABLED: "true",
+      UNISWAP_API_KEY: "local-fork",
     });
     const clients: Client[] = [];
     t.after(async () => {
@@ -167,7 +194,7 @@ test(
     });
     const connect = async (
       path = "/",
-      approve?: (message: string) => boolean,
+      approve?: (message: string) => boolean | Promise<boolean>,
     ) => {
       const client = await modernClient(fetch, path, approve);
       clients.push(client);
@@ -277,9 +304,9 @@ test(
     const signers = [];
     for (const sub of subs) {
       const credential = await newSigner(fetch);
-      const path = `/${sub}/${credential.secret}`;
+      const path = `/base/${sub}/${credential.secret}`;
       const agent = await connect(path, (message) => {
-        assert.match(message, /Authorize this Base/);
+        assert.match(message, /on Base through Agent Wallet/);
         assert.ok(message.includes(sub));
         assert.match(message, /Estimated gas budget/);
         return true;
@@ -294,10 +321,14 @@ test(
         call(main, coinbaseBatch([addOwner(sub, credential.address)])),
       );
       const unfunded = await tool<{
-        signer: { authorized: boolean; gasBalance: { eth: string } };
+        signer: { authorized: boolean };
+        balance: { eth: string };
+        entryPointDeposit: { eth: string };
       }>(agent, "wallet");
       assert.equal(unfunded.signer.authorized, true);
-      assert.equal(unfunded.signer.gasBalance.eth, "0");
+      assert.equal(unfunded.balance.eth, "0");
+      assert.equal(unfunded.entryPointDeposit.eth, "0");
+      assert.equal(await rpc.getBalance({ address: credential.address }), 0n);
       signers.push({ credential, path, agent });
     }
     const [maker, renter, taker] = signers;
@@ -325,10 +356,23 @@ test(
     assert.equal(needGas.isError, true);
     assert.match(
       JSON.stringify(needGas.structuredContent),
-      /needs Base ETH for gas/,
+      /Fund the Agent Wallet/,
     );
-    for (const { credential } of signers)
-      await send(owner, call(credential.address, "0x", parseEther("0.03")));
+    for (const sub of [subs[0], subs[2]])
+      await send(owner, call(sub, "0x", parseEther("0.03")));
+    await send(
+      owner,
+      call(
+        entryPoint06Address,
+        encodeFunctionData({
+          abi: entryPoint06Abi,
+          functionName: "depositTo",
+          args: [subs[1]],
+        }),
+        parseEther("0.03"),
+      ),
+    );
+    const initialMakerBalance = await rpc.getBalance({ address: subs[0] });
     const denied = await connect(maker.path, () => false);
     assert.equal(
       (await tool<{ status: string }>(denied, "execute", limit)).status,
@@ -339,27 +383,44 @@ test(
       (await tool<{ status: string }>(unsupported, "execute", limit)).status,
       "preparation_only",
     );
-    const bad = await connect(`/${outsider}/${maker.credential.secret}`);
+    const bad = await connect(`/base/${outsider}/${maker.credential.secret}`);
     assert.equal(
       (await bad.callTool({ name: "wallet", arguments: {} })).isError,
       true,
     );
 
-    async function perform(client: Client, input: Record<string, unknown>) {
-      const execution = await tool<{ status: string; hash: Hex }>(
+    async function perform(
+      client: Client,
+      input: Record<string, unknown>,
+      expected = "submitted",
+    ) {
+      const execution = await tool<{ status: string; userOperationHash: Hex }>(
         client,
         "execute",
         input,
       );
-      assert.equal(execution.status, "submitted");
+      assert.equal(execution.status, expected);
       const receipt = await tool<{
         status: string;
         events: { eventName: string }[];
-      }>(client, "status", { hash: execution.hash });
+      }>(client, "status", { userOperationHash: execution.userOperationHash });
       assert.equal(receipt.status, "confirmed");
       return receipt.events.map((event) => event.eventName);
     }
-    assert.ok((await perform(maker.agent, limit)).includes("Supplied"));
+    testBundler.dropNextResponse();
+    assert.ok(
+      (await perform(maker.agent, limit, "submission_uncertain")).includes(
+        "Supplied",
+      ),
+    );
+    testBundler.resetResponse();
+    assert.ok(
+      (await rpc.getBalance({ address: subs[0] })) < initialMakerBalance,
+    );
+    assert.equal(
+      await rpc.getBalance({ address: maker.credential.address }),
+      0n,
+    );
     const tickId = limitQuote.tickId;
     const book = await tool<{
       asks: { tickId: string; available: { amount: string } }[];
@@ -368,8 +429,7 @@ test(
     }>(publicClient, "book", {
       tokenA: weth,
       tokenB: usdc,
-      centerTick: limitQuote.priceTick,
-      stepTicks: 1,
+      baseTick: limitQuote.priceTick,
       radius: 0,
       durationDays: 2,
     });
@@ -392,6 +452,7 @@ test(
       "quote",
       bid,
     );
+    assert.equal(-bidQuote.priceTick, limitQuote.priceTick);
     assert.ok((await perform(taker.agent, bid)).includes("Supplied"));
     const bidBook = await tool<{ bids: { tickId: string }[] }>(
       publicClient,
@@ -399,14 +460,102 @@ test(
       {
         tokenA: weth,
         tokenB: usdc,
-        centerTick: -bidQuote.priceTick,
-        stepTicks: 1,
+        baseTick: -bidQuote.priceTick,
         radius: 0,
         durationDays: 2,
       },
     );
     assert.ok(bidBook.bids.some((level) => level.tickId === bidQuote.tickId));
     const deadline = async () => Number((await rpc.getBlock()).timestamp) + 300;
+    const tokenBalance = (token: Address, account: Address) =>
+      rpc.readContract({
+        address: token,
+        abi: erc20Abi,
+        functionName: "balanceOf",
+        args: [account],
+      });
+    const beforeSwap = await tokenBalance(usdc, subs[2]);
+    const wethBeforeSwap = await tokenBalance(weth, subs[2]);
+    const marketSwap = {
+      operation: "market_swap",
+      tokenIn: weth,
+      tokenOut: usdc,
+      amount: "0.002",
+    };
+    type MarketQuote = { slippage: number; minimumOutput: { raw: string } };
+    const defaultQuote = await tool<MarketQuote>(taker.agent, "quote", marketSwap);
+    const customQuote = await tool<MarketQuote>(taker.agent, "quote", {
+      ...marketSwap,
+      slippage: 0.75,
+    });
+    assert.equal(defaultQuote.slippage, 0.5);
+    assert.equal(customQuote.slippage, 0.75);
+    assert.ok(
+      BigInt(customQuote.minimumOutput.raw) < BigInt(defaultQuote.minimumOutput.raw),
+    );
+    await perform(taker.agent, {
+      ...marketSwap,
+      slippage: 0.75,
+      minAmountOut: "0.01",
+      deadline: await deadline(),
+    });
+    assert.equal(
+      await tokenBalance(weth, subs[2]),
+      wethBeforeSwap - parseEther("0.002"),
+    );
+    assert.ok((await tokenBalance(usdc, subs[2])) > beforeSwap);
+
+    const opportunity = {
+      ...limit,
+      price: "1",
+      amount: "0.05",
+      durationDays: 7,
+    };
+    const cheap = await tool<{ tickId: string }>(
+      maker.agent,
+      "quote",
+      opportunity,
+    );
+    await perform(maker.agent, opportunity);
+    const unprofitable = await taker.agent.callTool({
+      name: "prepare",
+      arguments: {
+        operation: "resolve",
+        tickId: cheap.tickId,
+        minProfitUsd: "100000",
+      },
+    });
+    assert.equal(unprofitable.isError, true);
+    assert.match(
+      JSON.stringify(unprofitable.structuredContent),
+      /unprofitable after gas/,
+    );
+    const beforeResolve = await tokenBalance(usdc, subs[2]);
+    const resolved = await tool<{ status: string; userOperationHash: Hex }>(
+      taker.agent,
+      "execute",
+      {
+        operation: "resolve",
+        tickId: cheap.tickId,
+        minProfitUsd: "0.01",
+      },
+    );
+    assert.equal(resolved.status, "submitted");
+    const resolution = await tool<{
+      status: string;
+      resolverEvents: { eventName: string; args: { to?: Address } }[];
+    }>(taker.agent, "status", {
+      userOperationHash: resolved.userOperationHash,
+    });
+    assert.equal(resolution.status, "confirmed");
+    assert.ok(
+      resolution.resolverEvents.some(
+        ({ eventName, args }) =>
+          eventName === "Resolved" && args.to === subs[2],
+      ),
+    );
+    assert.ok((await tokenBalance(usdc, subs[2])) > beforeResolve);
+
     const rent = { operation: "rent", tickId, amount: "0.005" };
     const terms = await tool<{
       requiredInput: { amount: string };
@@ -418,9 +567,19 @@ test(
     const rentRequest = {
       ...rent,
       maxFullTermYieldAsset: "0.0001",
-      deadline: await deadline(),
     };
-    assert.ok((await perform(renter.agent, rentRequest)).includes("UseOpened"));
+    const previewTimestamp = (await rpc.getBlock()).timestamp;
+    const approvingRenter = await connect(renter.path, async (message) => {
+      assert.match(
+        message,
+        new RegExp(`"deadline":"${previewTimestamp + TRANSACTION_DEFAULTS.deadlineSeconds}"`),
+      );
+      await local.increaseTime({ seconds: 5 });
+      await local.mine({ blocks: 1 });
+      assert.ok((await rpc.getBlock()).timestamp > previewTimestamp);
+      return true;
+    });
+    assert.ok((await perform(approvingRenter, rentRequest)).includes("UseOpened"));
     const renterPositions = await tool<{
       rentals: {
         positionId: string;
@@ -453,7 +612,6 @@ test(
         await perform(taker.agent, {
           ...swap,
           maxQuoteIn: cost.requiredInput.amount,
-          deadline: await deadline(),
         })
       ).includes("ImmediateSwap"),
     );
@@ -510,7 +668,6 @@ test(
       tickId,
       amount: "0.001",
       minImmediateAssetOut: "0",
-      deadline: await deadline(),
     });
 
     const replacement = await newSigner(fetch);
@@ -529,7 +686,7 @@ test(
         ]),
       ),
     );
-    const next = await connect(`/${subs[0]}/${replacement.secret}`, () => true);
+    const next = await connect(`/base/${subs[0]}/${replacement.secret}`, () => true);
     const replaced = await tool<{
       account: Address;
       signer: { authorized: boolean };
@@ -550,6 +707,20 @@ test(
         .provides[0].tickId,
       tickId,
     );
+    await perform(next, { operation: "collect", tickId });
+    assert.equal(await rpc.getBalance({ address: replacement.address }), 0n);
+    assert.equal(
+      await rpc.getBalance({ address: renter.credential.address }),
+      0n,
+    );
+    assert.equal(await rpc.getBalance({ address: subs[1] }), 0n);
+    const depositRemaining = await rpc.readContract({
+      address: entryPoint06Address,
+      abi: entryPoint06Abi,
+      functionName: "balanceOf",
+      args: [subs[1]],
+    });
+    assert.ok(depositRemaining < parseEther("0.03"));
     await send(
       owner,
       call(
@@ -574,15 +745,117 @@ test(
       ),
     );
     assert.equal(await rpc.getBalance({ address: subs[0] }), subBalance);
-    assert.ok(
-      Number(
-        formatEther(
-          await rpc.getBalance({ address: maker.credential.address }),
-        ),
-      ) > 0,
+    assert.equal(
+      await rpc.getBalance({ address: maker.credential.address }),
+      0n,
     );
   },
 );
+
+for (const [slug, chain, fork, wrapped, stable] of [
+  [
+    "ethereum", mainnet, process.env.YLD_ETHEREUM_FORK_RPC_URL,
+    "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+    "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+  ],
+  [
+    "robinhood", robinhood, process.env.YLD_ROBINHOOD_FORK_RPC_URL,
+    "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
+    "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+  ],
+] as const) {
+  test(`${chain.name} fork: a connected wallet creates and authorizes an Agent Wallet`, {
+    skip: !fork,
+    timeout: 90_000,
+  }, async (t) => {
+    const url = new URL(fork!);
+    assert.equal(url.protocol, "http:");
+    assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
+    const transport = http(url.toString(), { retryCount: 0 });
+    const rpc = createPublicClient({ chain, transport, cacheTime: 0 });
+    const local = createTestClient({ chain, mode: "hardhat", transport });
+    const wallet = createWalletClient({ chain, transport });
+    assert.equal((await forkMetadata(local.request)).forkedNetwork?.chainId, chain.id);
+    assert.equal(await rpc.getChainId(), chain.id);
+    const snapshot = await local.snapshot();
+    t.after(() => local.revert({ id: snapshot }));
+    const [owner] = await wallet.getAddresses();
+    async function send(to: Address, data: Hex, value = 0n) {
+      const hash = await wallet.sendTransaction({ account: owner, to, data, value });
+      assert.equal((await rpc.waitForTransactionReceipt({ hash })).status, "success");
+      return hash;
+    }
+    const args = [[coinbaseOwnerBytes(owner)], BigInt(Date.now())] as const;
+    const account = await rpc.readContract({
+      address: factory,
+      abi: coinbaseWalletFactoryAbi,
+      functionName: "getAddress",
+      args,
+    });
+    await send(factory, encodeFunctionData({
+      abi: coinbaseWalletFactoryAbi,
+      functionName: "createAccount",
+      args,
+    }));
+    assert.equal(await isCoinbaseOwner(rpc as PublicClient, account, owner), true);
+    const { bundler } = forkBundler(rpc as PublicClient, chain, owner, send);
+    const fetch = handlerFetch(createWorker({
+      client: (requested) => {
+        assert.equal(requested.id, chain.id);
+        return rpc as PublicClient;
+      },
+      executionClient: rpc as PublicClient,
+      bundler,
+    }), { ...testEnv, EXECUTION_ENABLED: "true" });
+    const signer = await newSigner(fetch, slug);
+    await send(account, encodeFunctionData({
+      abi: coinbaseWalletAbi,
+      functionName: "addOwnerAddress",
+      args: [signer.address],
+    }));
+    await send(wrapped, encodeFunctionData({ abi: mintAbi, functionName: "deposit" }), parseEther("0.02"));
+    await send(wrapped, encodeFunctionData({
+      abi: erc20Abi,
+      functionName: "transfer",
+      args: [account, parseEther("0.02")],
+    }));
+    await send(account, "0x", parseEther("0.5"));
+    const agent = await modernClient(fetch, `/${slug}/${account}/${signer.secret}`, (message) => {
+      assert.ok(message.includes(getNetwork(slug).name));
+      return true;
+    });
+    t.after(() => agent.close());
+    const info = await tool<{ chainId: number; signer: { authorized: boolean } }>(agent, "wallet");
+    assert.equal(info.chainId, chain.id);
+    assert.equal(info.signer.authorized, true);
+    const resolve = await agent.callTool({
+      name: "execute",
+      arguments: { operation: "resolve", tickId: "1" },
+    });
+    assert.equal(resolve.isError, true);
+    assert.match(
+      JSON.stringify(resolve.structuredContent),
+      /YieldResolver is not configured/,
+    );
+    const operation = await tool<{ status: string; chainId: number; userOperationHash: Hex }>(agent, "execute", {
+      operation: "provide",
+      tokenA: wrapped,
+      tokenB: stable,
+      asset: wrapped,
+      price: "3000",
+      amount: "0.01",
+    });
+    assert.equal(operation.status, "submitted");
+    assert.equal(operation.chainId, chain.id);
+    const receipt = await tool<{ status: string; chainId: number; events: { eventName: string }[] }>(agent, "status", {
+      userOperationHash: operation.userOperationHash,
+    });
+    assert.equal(receipt.chainId, chain.id);
+    assert.equal(receipt.status, "confirmed");
+    assert.ok(receipt.events.some(({ eventName }) => eventName === "Supplied"));
+    assert.equal(await rpc.getBalance({ address: signer.address }), 0n);
+  });
+}
 
 test(
   "Base fork: the packed CLI and an external wallet complete Limit, Swap, Rent, and settlement",
@@ -697,9 +970,7 @@ test(
       weth,
       "--token-b",
       usdc,
-      `--center-tick=${quote.priceTick}`,
-      "--step-ticks",
-      "1",
+      `--base-tick=${quote.priceTick}`,
       "--radius",
       "0",
       "--duration-days",

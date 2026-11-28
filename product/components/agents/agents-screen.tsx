@@ -11,19 +11,21 @@ import {
   isAddress,
   isAddressEqual,
   parseEventLogs,
+  publicActions,
+  toEventSelector,
   zeroAddress,
   type Address,
   type Hex,
   type TransactionReceipt,
 } from "viem";
-import { base } from "viem/chains";
 import {
   coinbaseBatch,
   coinbaseOwnerBytes,
   coinbaseWalletAbi,
+  coinbaseWalletFunds,
   isCoinbaseOwner,
 } from "@yld-cx/sdk/coinbase";
-import { explainError, tokenAmount } from "@yld-cx/sdk/ethereum";
+import { explainError, getNetwork, tokenAmount } from "@yld-cx/sdk/ethereum";
 import { ExternalLink, Plus } from "lucide-react";
 import { Button } from "@yld-cx/ui/components/ui/button";
 import {
@@ -47,11 +49,13 @@ import {
   WalletConnect,
 } from "@/components/wallet/wallet-connect";
 import { WalletCopyButton } from "@/components/wallet/wallet-copy-button";
+import { useNetwork } from "@/components/layout/providers";
 import { useToken } from "@/hooks/use-market";
-import { MCP_ORIGIN } from "@/lib/endpoints";
 import { getSdk } from "@/lib/rpc";
+import { queryKeys } from "@/lib/query-keys";
 import {
   agentWalletLimit,
+  agentMcpUrl,
   deployAgentWallet,
   discoverAgentWallets,
   readAgentSigner,
@@ -61,13 +65,15 @@ import {
   type AgentWallet,
 } from "@/lib/agent-wallets";
 
-const sdk = () => getSdk("base");
 const PAGE_SIZE = 10;
+const safeExecutionFailure = toEventSelector(
+  "ExecutionFailure(bytes32,uint256)",
+);
+type Network = ReturnType<typeof getNetwork>;
 type Action =
   | "Create Agent Wallet"
   | "Deposit"
   | "Withdraw"
-  | "Add Gas"
   | "Connect Agent"
   | "Replace"
   | "Revoke";
@@ -76,19 +82,25 @@ type ActionResult = { created?: boolean; address?: Address; secret?: string };
 
 export function AgentsScreen() {
   const { address, chainId, connector } = useConnection();
+  const { network: selectedNetwork } = useNetwork();
+  const network = getNetwork(selectedNetwork);
   return (
     <section className="mx-auto max-w-3xl space-y-5 pt-8">
-      {address && connector && chainId === base.id ? (
-        <AgentWallets key={`${connector.uid}/${address}`} main={address} />
+      {address && connector && chainId === network.chain.id ? (
+        <AgentWallets
+          key={`${network.id}/${connector.uid}/${address}`}
+          main={address}
+          network={network}
+        />
       ) : (
         <>
           <h1 className="text-2xl font-semibold">Agent Wallets</h1>
           {address && connector ? (
-            <NetworkGuard chainId={base.id} />
+            <NetworkGuard chainId={network.chain.id} />
           ) : (
             <>
               <p className="text-muted-foreground">
-                Connect your main wallet to manage Agent Wallets on Base.
+                Connect your wallet to manage Agent Wallets on {network.name}.
               </p>
               <WalletConnect />
             </>
@@ -99,14 +111,14 @@ export function AgentsScreen() {
   );
 }
 
-function AgentWallets({ main }: { main: Address }) {
-  const rpc = sdk().publicClient;
+function AgentWallets({ main, network }: { main: Address; network: Network }) {
+  const rpc = getSdk(network.slug).publicClient;
   const [creation, setCreation] = useState<AgentWallet>();
   const [message, setMessage] = useState<string>();
   const [requestedPage, setPage] = useState(1);
   const accounts = useQuery({
-    queryKey: ["agent-wallets", base.id, main],
-    queryFn: () => discoverAgentWallets(rpc, main),
+    queryKey: queryKeys.agentWallets(network.slug, main),
+    queryFn: () => discoverAgentWallets(rpc, main, network.slug),
   });
   const snapshot = accounts.data;
   const next = snapshot?.next;
@@ -131,7 +143,7 @@ function AgentWallets({ main }: { main: Address }) {
       </header>
       {message && <Message>{message}</Message>}
       {accounts.isPending && (
-        <p role="status">Discovering Agent Wallets on Base…</p>
+        <p role="status">Discovering Agent Wallets on {network.name}…</p>
       )}
       {accounts.isError && (
         <>
@@ -141,7 +153,9 @@ function AgentWallets({ main }: { main: Address }) {
           </Button>
         </>
       )}
-      {snapshot?.wallets.length === 0 && <p>No Agent Wallets found on Base.</p>}
+      {snapshot?.wallets.length === 0 && (
+        <p>No Agent Wallets found on {network.name}.</p>
+      )}
       {accounts.isSuccess && !next && (
         <Message>All {agentWalletLimit} wallet slots are deployed.</Message>
       )}
@@ -174,6 +188,7 @@ function AgentWallets({ main }: { main: Address }) {
       {snapshot?.wallets.slice(start, start + PAGE_SIZE).map(({ address }) => (
         <AgentWalletCard
           key={address}
+          network={network}
           account={address}
           main={main}
           blockNumber={snapshot.blockNumber}
@@ -183,6 +198,7 @@ function AgentWallets({ main }: { main: Address }) {
       {creation && (
         <WalletAction
           action="Create Agent Wallet"
+          network={network}
           account={creation.address}
           main={main}
           creation={creation}
@@ -191,7 +207,7 @@ function AgentWallets({ main }: { main: Address }) {
             setCreation(undefined);
             setMessage(
               result?.created
-                ? "Agent Wallet created on Base."
+                ? `Agent Wallet created on ${network.name}.`
                 : "This slot is already deployed. Refreshing Agent Wallets.",
             );
             void accounts.refetch().then(({ data }) => {
@@ -210,36 +226,42 @@ function AgentWallets({ main }: { main: Address }) {
 }
 
 function AgentWalletCard({
+  network,
   account,
   main,
   blockNumber,
   onWalletChanged,
 }: {
+  network: Network;
   account: Address;
   main: Address;
   blockNumber: bigint;
   onWalletChanged: () => void;
 }) {
-  const rpc = sdk().publicClient;
+  const rpc = getSdk(network.slug).publicClient;
+  const { chain } = network;
   const [action, setAction] = useState<Action>();
   const [connectionUrl, setConnectionUrl] = useState<string>();
   const [message, setMessage] = useState<string>();
   const [error, setError] = useState<string>();
   const auth = useQuery({
-    queryKey: ["agent-wallet-signer", account, main, blockNumber.toString()],
+    queryKey: queryKeys.agentWalletSigner(
+      network.slug,
+      account,
+      main,
+      blockNumber,
+    ),
     staleTime: Infinity,
     queryFn: async () => {
-      const signer = await readAgentSigner(rpc, account, main, blockNumber);
-      if (!signer) return null;
-      const gas = await rpc.getBalance({
-        address: signer.address,
-        blockNumber,
-      });
-      return { address: signer.address, gas };
+      const [signer, { balance, deposit }] = await Promise.all([
+        readAgentSigner(rpc, account, main, blockNumber),
+        coinbaseWalletFunds(rpc, account, blockNumber),
+      ]);
+      return { signer: signer?.address, balance, deposit };
     },
     retry: false,
   });
-  const signer = auth.data?.address;
+  const signer = auth.data?.signer;
   function start(next: Action) {
     setMessage(undefined);
     setError(undefined);
@@ -261,7 +283,7 @@ function AgentWalletCard({
             onError={setError}
           />
           <a
-            href={`${base.blockExplorers.default.url}/address/${account}`}
+            href={`${chain.blockExplorers.default.url}/address/${account}`}
             className="ml-auto inline-flex items-center gap-1 text-sm underline"
             target="_blank"
             rel="noopener noreferrer"
@@ -269,6 +291,18 @@ function AgentWalletCard({
             Explorer <ExternalLink size={14} aria-hidden="true" />
           </a>
         </div>
+        {auth.data && (
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+            <p>
+              Wallet balance · {formatEther(auth.data.balance)}{" "}
+              {chain.nativeCurrency.symbol}
+            </p>
+            <p>
+              EntryPoint deposit · {formatEther(auth.data.deposit)}{" "}
+              {chain.nativeCurrency.symbol}
+            </p>
+          </div>
+        )}
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => start("Deposit")}>
             Deposit
@@ -281,28 +315,24 @@ function AgentWalletCard({
           <h3 className="font-medium">Agent signer</h3>
           {auth.isPending && <p role="status">Checking agent authorization…</p>}
           {auth.isError && <Message error>{explainError(auth.error)}</Message>}
-          {auth.isSuccess && auth.data && (
+          {auth.isSuccess && signer && (
             <>
               <div className="flex flex-wrap items-center gap-2">
-                <code className="break-all text-sm">{auth.data.address}</code>
+                <code className="break-all text-sm">{signer}</code>
                 <WalletCopyButton
-                  value={auth.data.address}
+                  value={signer}
                   label="Copy agent signer address"
                   iconOnly
                   onError={setError}
                 />
                 <Badge variant="outline">Authorized onchain</Badge>
               </div>
-              <p>Signer gas balance · {formatEther(auth.data.gas)} ETH</p>
             </>
           )}
           {auth.isSuccess && (
             <div className="flex flex-wrap gap-2">
               {signer ? (
                 <>
-                  <Button variant="outline" onClick={() => start("Add Gas")}>
-                    Add Gas
-                  </Button>
                   <Button variant="outline" onClick={() => start("Replace")}>
                     Replace
                   </Button>
@@ -326,6 +356,7 @@ function AgentWalletCard({
         {action && (
           <WalletAction
             action={action}
+            network={network}
             account={account}
             main={main}
             signer={signer}
@@ -333,7 +364,9 @@ function AgentWalletCard({
             onSuccess={(result) => {
               setAction(undefined);
               if (result?.address && result.secret)
-                setConnectionUrl(`${MCP_ORIGIN}/${account}/${result.secret}`);
+                setConnectionUrl(
+                  agentMcpUrl(network.slug, account, result.secret),
+                );
               setMessage(
                 action === "Revoke"
                   ? "Agent authorization revoked onchain."
@@ -375,6 +408,7 @@ function AgentWalletCard({
 
 function WalletAction({
   action,
+  network,
   account,
   main,
   signer,
@@ -383,6 +417,7 @@ function WalletAction({
   onSuccess,
 }: {
   action: Action;
+  network: Network;
   account: Address;
   main: Address;
   signer?: Address;
@@ -390,8 +425,11 @@ function WalletAction({
   close: () => void;
   onSuccess: (result?: ActionResult) => void;
 }) {
-  const rpc = sdk().publicClient;
-  const wallet = useWalletClient({ chainId: base.id });
+  const sdk = getSdk(network.slug);
+  const rpc = sdk.publicClient;
+  const { chain } = network;
+  const { connector } = useConnection();
+  const wallet = useWalletClient({ chainId: chain.id });
   const [amount, setAmount] = useState("");
   const [asset, setAsset] = useState("");
   const [eth, setEth] = useState(true);
@@ -400,22 +438,27 @@ function WalletAction({
   const [hash, setHash] = useState<Hex>();
   const locked = useRef(false);
   const confirm = useRef<() => Promise<void>>(undefined);
-  const funding = ["Deposit", "Withdraw", "Add Gas"].includes(action);
-  const native = eth || action === "Add Gas";
+  const funding = ["Deposit", "Withdraw"].includes(action);
+  const native = eth;
   const isToken = !native && isAddress(asset) && asset !== zeroAddress;
-  const token = useToken("base", asset, funding && isToken);
+  const token = useToken(network.slug, asset, funding && isToken);
   const source = action === "Withdraw" ? account : main;
-  const destination =
-    action === "Deposit" ? account : action === "Add Gas" ? signer : main;
+  const destination = action === "Deposit" ? account : main;
   const balance = useQuery({
-    queryKey: ["agent-wallet-balance", source, native ? "ETH" : asset],
+    queryKey: queryKeys.balance(
+      network.slug,
+      native ? zeroAddress : asset,
+      source,
+    ),
     enabled: funding && (native || isToken),
     queryFn: () =>
       native
         ? rpc.getBalance({ address: source })
-        : sdk().balance(asset as Address, source),
+        : sdk.balance(asset as Address, source),
   });
-  const decimals = native ? 18 : token.data?.decimals;
+  const decimals = native
+    ? chain.nativeCurrency.decimals
+    : token.data?.decimals;
 
   async function submit() {
     if (locked.current) return;
@@ -429,7 +472,9 @@ function WalletAction({
       }
       const client = wallet.data;
       if (!client || !isAddressEqual(client.account.address, main))
-        throw new Error("Reconnect the main Coinbase wallet");
+        throw new Error("Reconnect the wallet that owns this Agent Wallet");
+      if ((await client.getChainId()) !== chain.id)
+        throw new Error(`Switch your connected wallet to ${network.name}`);
       const send = async (
         call: Call,
         onConfirmed: (receipt: TransactionReceipt) => void | Promise<void>,
@@ -437,7 +482,7 @@ function WalletAction({
         await rpc.call({ account: main, ...call });
         const tx = await client.sendTransaction({
           account: client.account,
-          chain: base,
+          chain,
           ...call,
         });
         setHash(tx);
@@ -445,15 +490,26 @@ function WalletAction({
         confirm.current = async () => {
           if (!confirmedReceipt) {
             let replaced = false;
-            const receipt = await rpc.waitForTransactionReceipt({
+            // Safe Apps returns a Safe transaction hash. Its provider resolves the onchain receipt.
+            const isSafe = connector?.id === "safe";
+            const receipts = isSafe ? client.extend(publicActions) : rpc;
+            const receipt = await receipts.waitForTransactionReceipt({
               hash: tx,
               confirmations: 2,
               timeout: 90000,
+              checkReplacement: !isSafe,
               onReplaced: ({ reason }) => {
                 replaced = reason !== "repriced";
               },
             });
-            if (replaced || receipt.status !== "success") {
+            const safeFailed =
+              isSafe &&
+              receipt.logs.some(
+                ({ address, topics }) =>
+                  isAddressEqual(address, main) &&
+                  topics[0] === safeExecutionFailure,
+              );
+            if (replaced || receipt.status !== "success" || safeFailed) {
               setHash(undefined);
               confirm.current = undefined;
               throw new Error(
@@ -469,8 +525,8 @@ function WalletAction({
         await confirm.current();
       };
       if (creation) {
-        if ((await rpc.getChainId()) !== base.id)
-          throw new Error("Agent Wallets require Base");
+        if ((await rpc.getChainId()) !== chain.id)
+          throw new Error(`The RPC must be connected to ${network.name}`);
         const code = await rpc.getCode({ address: account });
         if (code && code !== "0x") {
           onSuccess({ created: false });
@@ -478,31 +534,19 @@ function WalletAction({
         }
         await send(deployAgentWallet(main, creation.index), async (receipt) => {
           const created = wasAgentWalletCreated(receipt.logs, creation, main);
-          if (created) await requireMainOwner(rpc, account, main);
+          if (created) await requireMainOwner(rpc, account, main, chain.id);
           onSuccess({ created });
         });
         return;
       }
-      const blockNumber = await requireMainOwner(rpc, account, main);
+      const blockNumber = await requireMainOwner(rpc, account, main, chain.id);
       if (funding) {
         if (decimals === undefined || !destination)
           throw new Error("Select the asset and destination");
-        if (action === "Add Gas") {
-          const current = await readAgentSigner(
-            rpc,
-            account,
-            main,
-            blockNumber,
-          );
-          if (!current || !isAddressEqual(current.address, destination))
-            throw new Error(
-              "The agent signer changed. Reopen Add Gas and try again.",
-            );
-        }
         const raw = tokenAmount(amount, decimals);
         const available = native
           ? await rpc.getBalance({ address: source })
-          : await sdk().balance(asset as Address, source);
+          : await sdk.balance(asset as Address, source);
         if (raw <= 0n || raw > available)
           throw new Error(
             "Enter a positive amount within the available balance",
@@ -570,7 +614,9 @@ function WalletAction({
           "The agent signer changed. Reopen the action and try again.",
         );
       const generated =
-        action === "Revoke" ? undefined : await requestAgentSigner();
+        action === "Revoke"
+          ? undefined
+          : await requestAgentSigner(network.slug);
       const calls: Call[] = [];
       if (generated)
         calls.push({
@@ -597,7 +643,12 @@ function WalletAction({
           ? calls[0]
           : { to: account, value: 0n, data: coinbaseBatch(calls) },
         async () => {
-          const confirmedBlock = await requireMainOwner(rpc, account, main);
+          const confirmedBlock = await requireMainOwner(
+            rpc,
+            account,
+            main,
+            chain.id,
+          );
           if (
             current &&
             (await isCoinbaseOwner(
@@ -641,39 +692,35 @@ function WalletAction({
           <DialogTitle>{action}</DialogTitle>
           <DialogDescription>
             {creation
-              ? "Deploy this Agent Wallet on Base with your main wallet as its only owner."
-              : action === "Add Gas"
-                ? "Send Base ETH directly to the agent signer for transaction gas."
-                : action === "Withdraw"
-                  ? "Send available Agent Wallet assets back to your main wallet. Existing positions stay open."
-                  : action === "Deposit"
-                    ? "Send assets from your main wallet to this Agent Wallet on Base."
-                    : "The main wallet must authorize this ownership change. An agent signer has full onchain owner authority."}
+              ? `Deploy this Agent Wallet on ${network.name} with your connected wallet as its only owner.`
+              : action === "Withdraw"
+                ? "Send available Agent Wallet assets back to your main wallet. Existing positions stay open."
+                : action === "Deposit"
+                  ? `Send assets from your connected wallet to this Agent Wallet on ${network.name}.`
+                  : "The main wallet must authorize this ownership change. An agent signer has full onchain owner authority."}
           </DialogDescription>
         </DialogHeader>
         {creation && <code className="break-all text-sm">{account}</code>}
         {funding && (
           <>
-            {action !== "Add Gas" && (
-              <div className="flex gap-2">
-                <Button
-                  variant={eth ? "default" : "outline"}
-                  onClick={() => setEth(true)}
-                >
-                  ETH
-                </Button>
-                <Button
-                  variant={eth ? "outline" : "default"}
-                  onClick={() => setEth(false)}
-                >
-                  ERC-20
-                </Button>
-              </div>
-            )}
+            <div className="flex gap-2">
+              <Button
+                variant={eth ? "default" : "outline"}
+                onClick={() => setEth(true)}
+              >
+                {chain.nativeCurrency.symbol}
+              </Button>
+              <Button
+                variant={eth ? "outline" : "default"}
+                onClick={() => setEth(false)}
+              >
+                ERC-20
+              </Button>
+            </div>
             {!native && (
               <TokenSelector
                 label="Token"
-                network="base"
+                network={network.slug}
                 value={asset}
                 onChange={setAsset}
                 token={token.data}
@@ -683,7 +730,11 @@ function WalletAction({
               label="Amount"
               value={amount}
               onChange={setAmount}
-              symbol={native ? "ETH" : (token.data?.symbol ?? "")}
+              symbol={
+                native
+                  ? chain.nativeCurrency.symbol
+                  : (token.data?.symbol ?? "")
+              }
               balance={
                 decimals === undefined
                   ? undefined
@@ -698,7 +749,14 @@ function WalletAction({
           </>
         )}
         {error && <Message error>{error}</Message>}
-        {hash && <p className="break-all text-xs">Transaction hash · {hash}</p>}
+        {hash && (
+          <p className="break-all text-xs">
+            {connector?.id === "safe"
+              ? "Safe transaction hash"
+              : "Transaction hash"}{" "}
+            · {hash}
+          </p>
+        )}
         <Button disabled={pending} onClick={() => void submit()}>
           {pending
             ? "Waiting for confirmation…"

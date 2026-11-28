@@ -1,5 +1,23 @@
 import { isAddress, type Address, type Hex } from "viem";
 import { z } from "zod";
+import { MAX_TICK, MIN_TICK, PRODUCT_MARKET } from "@yld-cx/sdk";
+import { DEFAULT_NETWORK } from "@yld-cx/sdk/ethereum";
+import { DEFAULT_SWAP_SLIPPAGE, MAX_SWAP_SLIPPAGE } from "@yld-cx/sdk/uniswap";
+
+export const Operation = {
+  Provide: "provide",
+  Rent: "rent",
+  Swap: "swap",
+  MarketSwap: "market_swap",
+  Resolve: "resolve",
+  Repay: "repay",
+  Withdraw: "withdraw",
+  Collect: "collect",
+  Close: "close",
+  Settle: "settle",
+} as const;
+export type Operation = (typeof Operation)[keyof typeof Operation];
+const operationName = z.enum(Operation);
 
 const address = z
   .string()
@@ -23,11 +41,6 @@ const decimal = z
     "Expected a token amount as a decimal string",
   );
 const integer = z.number().int();
-const chain = z
-  .string()
-  .max(32)
-  .default("base")
-  .describe("Network slug or CAIP-2 ID. Defaults to base.");
 const account = address
   .optional()
   .describe(
@@ -49,17 +62,58 @@ const deadline = integer
   .positive()
   .optional()
   .describe("Unix seconds. Defaults to five minutes from chain time.");
+const referenceInput = {
+  ...pair,
+  baseTick: integer
+    .min(MIN_TICK)
+    .max(MAX_TICK)
+    .multipleOf(PRODUCT_MARKET.stepTicks)
+    .optional()
+    .describe(
+      "Canonical grid-aligned price tick. Use instead of referencePrice.",
+    ),
+  referencePrice: decimal
+    .optional()
+    .describe(
+      "Indicative price in market Quote per market base token. Use instead of baseTick.",
+    ),
+};
+const oneReference = (input: { baseTick?: number; referencePrice?: string }) =>
+  input.baseTick === undefined || input.referencePrice === undefined;
+
+const tradingInputs = {
+  tokenIn: address.optional().describe("ERC-20 input token for market_swap"),
+  tokenOut: address.optional().describe("ERC-20 output token for market_swap"),
+  minAmountOut: decimal
+    .optional()
+    .describe(
+      "Required minimum market swap output in human token units for preparation",
+    ),
+  slippage: z
+    .number()
+    .positive()
+    .max(MAX_SWAP_SLIPPAGE)
+    .optional()
+    .describe(
+      `Maximum slippage percentage for market_swap or resolve. Defaults to ${DEFAULT_SWAP_SLIPPAGE}%.`,
+    ),
+  tickIds: z
+    .array(tickId)
+    .min(1)
+    .max(8)
+    .optional()
+    .describe("Resolve up to eight explicit tick IDs"),
+  minProfitUsd: decimal
+    .optional()
+    .describe(
+      "Minimum estimated net Resolver profit in accounting-token USD units",
+    ),
+  baseTick: referenceInput.baseTick,
+  referencePrice: referenceInput.referencePrice,
+};
 const operation = {
-  operation: z.enum([
-    "provide",
-    "rent",
-    "swap",
-    "repay",
-    "withdraw",
-    "collect",
-    "close",
-    "settle",
-  ]),
+  operation: operationName,
+  ...tradingInputs,
   tickId: tickId.optional(),
   positionId: uint.optional().describe("Rental position ID from portfolio"),
   amount: amount.optional(),
@@ -92,91 +146,106 @@ const operation = {
       "Required for Withdraw. Minimum immediate Asset returned, possibly zero.",
     ),
 };
-export const commandInputs = {
-  protocol: z.strictObject({}),
-  networks: z.strictObject({}),
-  markets: z.strictObject({
-    chain,
-    token: address.optional(),
-    offset: integer.min(0).default(0),
-    limit: integer.min(1).max(20).default(10),
-  }),
-  book: z.strictObject({
-    chain,
-    ...pair,
-    durationDays: durationDays.default(7),
-    centerTick: integer
-      .min(-887272)
-      .max(887272)
-      .optional()
-      .describe(
-        "Canonical price tick. Use the market's configured center when omitted.",
+export function commandInputsFor(defaultChain: string) {
+  const chain = z
+    .string()
+    .max(32)
+    .default(defaultChain)
+    .describe(`Network slug or CAIP-2 ID. Defaults to ${defaultChain}.`);
+  return {
+    protocol: z.strictObject({}),
+    networks: z.strictObject({}),
+    markets: z.strictObject({
+      chain,
+      token: address.optional(),
+      offset: integer.min(0).default(0),
+      limit: integer.min(1).max(20).default(10),
+    }),
+    price: z
+      .strictObject({ chain, ...referenceInput })
+      .refine(oneReference, "Specify one of baseTick and referencePrice"),
+    book: z
+      .strictObject({
+        chain,
+        ...referenceInput,
+        durationDays: durationDays.default(PRODUCT_MARKET.duration),
+        radius: integer
+          .min(0)
+          .max(48)
+          .default(10)
+          .describe("Number of grid steps on either side of baseTick"),
+      })
+      .refine(oneReference, "Specify one of baseTick and referencePrice"),
+    balances: z.strictObject({
+      chain,
+      account,
+      tokens: z
+        .array(address)
+        .max(20)
+        .default([])
+        .describe(
+          "ERC-20 addresses. The selected network's native currency is included.",
+        ),
+    }),
+    portfolio: z.strictObject({
+      chain,
+      account,
+      offset: integer.min(0).default(0),
+      limit: integer.min(1).max(30).default(10),
+      blockNumber: uint.optional(),
+    }),
+    quote: z.strictObject({
+      chain,
+      operation: z.enum([
+        Operation.Provide,
+        Operation.Rent,
+        Operation.Swap,
+        Operation.Repay,
+        Operation.MarketSwap,
+        Operation.Resolve,
+      ]),
+      account,
+      ...tradingInputs,
+      deadline,
+      tickId: tickId.optional(),
+      positionId: uint.optional(),
+      amount: amount.optional(),
+      tokenA: pair.tokenA.optional(),
+      tokenB: pair.tokenB.optional(),
+      asset: operation.asset,
+      price: operation.price,
+      durationDays: operation.durationDays,
+    }),
+    prepare: z.strictObject({ chain, account, ...operation }),
+    simulate: z.strictObject({
+      chain,
+      account,
+      ...operation,
+      atomic: z
+        .boolean()
+        .default(false)
+        .describe(
+          "Use eth_simulateV1 to include unsigned ERC-20 approval calls in the simulation.",
+        ),
+    }),
+    status: z
+      .strictObject({
+        chain,
+        hash: hash
+          .optional()
+          .describe("Transaction hash from the submitting wallet"),
+        userOperationHash: hash
+          .optional()
+          .describe("ERC-4337 UserOperation hash on the specified network"),
+      })
+      .refine(
+        ({ hash, userOperationHash }) => !!hash !== !!userOperationHash,
+        "Specify one transaction or UserOperation hash",
       ),
-    referencePrice: decimal
-      .optional()
-      .describe(
-        "Center the book on an indicative price expressed in market Quote per market base token. Use instead of centerTick.",
-      ),
-    stepTicks: integer
-      .min(1)
-      .max(887272)
-      .optional()
-      .describe(
-        "Discovery tick spacing, defaults to the configured market grid",
-      ),
-    radius: integer
-      .min(0)
-      .max(48)
-      .default(10)
-      .describe("Number of steps on either side of the center"),
-  }),
-  balances: z.strictObject({
-    chain,
-    account,
-    tokens: z
-      .array(address)
-      .max(20)
-      .default([])
-      .describe(
-        "ERC-20 addresses. Native ETH is always included on Base and Ethereum.",
-      ),
-  }),
-  portfolio: z.strictObject({
-    chain,
-    account,
-    offset: integer.min(0).default(0),
-    limit: integer.min(1).max(30).default(10),
-    blockNumber: uint.optional(),
-  }),
-  quote: z.strictObject({
-    chain,
-    operation: z.enum(["provide", "rent", "swap", "repay"]),
-    tickId: tickId.optional(),
-    positionId: uint.optional(),
-    amount: amount.optional(),
-    tokenA: pair.tokenA.optional(),
-    tokenB: pair.tokenB.optional(),
-    asset: operation.asset,
-    price: operation.price,
-    durationDays: operation.durationDays,
-  }),
-  prepare: z.strictObject({ chain, account, ...operation }),
-  simulate: z.strictObject({
-    chain,
-    account,
-    ...operation,
-    atomic: z
-      .boolean()
-      .default(false)
-      .describe(
-        "Use eth_simulateV1 to include unsigned ERC-20 approval calls in the simulation.",
-      ),
-  }),
-  status: z.strictObject({
-    chain,
-    hash: hash.describe("Transaction hash from the submitting wallet"),
-  }),
-};
+  };
+}
+
+export const commandInputs = commandInputsFor(DEFAULT_NETWORK);
 
 export type Command = keyof typeof commandInputs;
 export type CommandInput<K extends Command> = z.input<
@@ -192,6 +261,8 @@ export const descriptions: Record<Command, string> = {
     "List supported chains, deployment addresses and expected runtime code hashes.",
   markets:
     "Page through YieldList markets and onchain token metadata. Filter by an optional token address.",
+  price:
+    "Read the indicative Uniswap reference price and its canonical grid tick, or resolve an explicit override.",
   book: "Read current Bid and Ask liquidity on a bounded price grid for a token pair.",
   balances: "Read native and requested ERC-20 balances for an address.",
   portfolio:

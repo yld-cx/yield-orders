@@ -5,7 +5,8 @@ import {
 } from "@yld-cx/sdk/uniswap";
 import type { Address } from "viem";
 import type { Candidate } from "./shared.ts";
-import { quotePrincipal, type Tick } from "./ticks.ts";
+import { quoteResolverCandidate } from "@yld-cx/sdk/ethereum";
+import type { Tick } from "./ticks.ts";
 export class Quotes {
   remaining: number;
   readonly api: UniswapClient;
@@ -93,46 +94,14 @@ export class Quotes {
     flashToken: Address,
     flashAmount: bigint,
   ): Promise<Candidate | undefined> {
-    const cost = quotePrincipal(amount, tick.priceX128);
-    if (cost <= 0n || cost > 10n ** 30n) return;
-    const mode =
-      flashToken.toLowerCase() === tick.quote.toLowerCase()
-        ? 0
-        : flashToken.toLowerCase() === tick.asset.toLowerCase()
-          ? 1
-          : 2;
-    if (mode === 0) flashAmount = cost;
-    if (mode === 1) flashAmount = amount;
-    const deadline = Math.floor(Date.now() / 1000) + 180;
-    const pre =
-      mode !== 0
-        ? await this.leg(flashToken, tick.quote, flashAmount, deadline)
-        : undefined;
-    if (pre && BigInt(pre.minimumAmountOut) < cost) return;
-    const post =
-      mode !== 1
-        ? await this.leg(tick.asset, flashToken, amount, deadline)
-        : undefined;
-    const surplus =
-      mode === 1
-        ? BigInt(pre!.minimumAmountOut) - cost
-        : BigInt(post!.minimumAmountOut) - flashAmount;
-    if (surplus <= 0n) return;
-    return {
-      mode,
-      surplusToken: mode === 1 ? tick.quote : flashToken,
-      surplus,
-      quotedAt: Math.min(pre?.quotedAt ?? Infinity, post?.quotedAt ?? Infinity),
-      routeIds: [pre?.routeId, post?.routeId].filter((x): x is string => !!x),
-      order: {
-        tickId: tick.id,
-        amount,
-        flashToken,
-        flashAmount,
-        deadline: BigInt(deadline),
-        preSwapData: pre?.transaction.data ?? "0x",
-        postSwapData: post?.transaction.data ?? "0x",
-      },
-    };
+    return quoteResolverCandidate(
+      tick,
+      amount,
+      flashToken,
+      flashAmount,
+      Math.floor(Date.now() / 1000) + 180,
+      (input, output, value, deadline) =>
+        this.leg(input, output, value, deadline),
+    );
   }
 }

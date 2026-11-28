@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import deployment from "@yld-cx/ethereum-protocol/deployments/config.json" with { type: "json" };
-import { ArrowLink } from "@/components/arrow-link";
+import { ArrowLink } from "@/components/layout/arrow-link";
 import { AppHeader } from "@/components/layout/app-header";
 import { Badge } from "@/packages/ui/src/components/ui/badge";
 export function AppShell({ children }: { children: ReactNode }) {

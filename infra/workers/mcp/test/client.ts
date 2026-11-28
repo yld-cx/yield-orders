@@ -25,7 +25,7 @@ export const handlerFetch =
 export async function modernClient(
   fetch: ReturnType<typeof handlerFetch>,
   path = "/",
-  approve?: (message: string) => boolean,
+  approve?: (message: string) => boolean | Promise<boolean>,
 ) {
   const client = new Client(
     { name: "yld-workflow-test", version: "1.0.0" },
@@ -37,7 +37,7 @@ export async function modernClient(
   if (approve)
     client.setRequestHandler("elicitation/create", async (request) => ({
       action: "accept",
-      content: { confirm: approve(request.params.message) },
+      content: { confirm: await approve(request.params.message) },
     }));
   await client.connect(
     new StreamableHTTPClientTransport(new URL(path, "https://mcp.yld.cx"), {
@@ -61,8 +61,13 @@ export async function legacyClient(
   return client;
 }
 
-export async function newSigner(fetch: ReturnType<typeof handlerFetch>) {
-  const response = await fetch("https://mcp.yld.cx/signer", { method: "POST" });
+export async function newSigner(
+  fetch: ReturnType<typeof handlerFetch>,
+  network: "base" | "ethereum" | "robinhood" = "base",
+) {
+  const response = await fetch(`https://mcp.yld.cx/${network}/signer`, {
+    method: "POST",
+  });
   if (response.status !== 201)
     throw new Error(
       `Could not create local test signer (HTTP ${response.status})`,

@@ -3,7 +3,13 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { experimental_readRawConfig } from "wrangler";
-import { encodeAbiParameters, encodeFunctionResult, multicall3Abi } from "viem";
+import {
+  decodeFunctionData,
+  encodeAbiParameters,
+  encodeFunctionResult,
+  erc20Abi,
+  multicall3Abi,
+} from "viem";
 import { modernClient, newSigner, testKey } from "./client.ts";
 
 const config = experimental_readRawConfig({
@@ -30,7 +36,10 @@ function runtime(options) {
 test("the Wrangler bundle works in workerd and excludes bearer credentials from logs and caches", async () => {
   assert.equal(config.observability.enabled, false);
   assert.equal(config.observability.logs.invocation_logs, false);
-  assert.deepEqual(config.secrets.required, ["SIGNER_ENCRYPTION_KEY"]);
+  assert.deepEqual(config.secrets.required, [
+    "SIGNER_ENCRYPTION_KEY",
+    "UNISWAP_API_KEY",
+  ]);
   const logs = [];
   const mf = runtime({
     handleStructuredLogs: (entry) => logs.push(entry.message),
@@ -39,7 +48,7 @@ test("the Wrangler bundle works in workerd and excludes bearer credentials from 
     const worker = await mf.getWorker();
     const fetch = (url, init) => worker.fetch(new Request(url, init));
     const credential = await newSigner(fetch);
-    const path = `/0x0000000000000000000000000000000000000001/${credential.secret}`;
+    const path = `/base/0x0000000000000000000000000000000000000001/${credential.secret}`;
     const client = await modernClient(fetch, path);
     try {
       const { tools } = await client.listTools();
@@ -141,6 +150,128 @@ test("MCP reads prefer the private RPC and fall back to the configured public en
         privateRpc,
         publicRpc,
       ]);
+    } finally {
+      await client.close();
+    }
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("workerd routes price through loopback and metadata through the Data service binding", async () => {
+  const weth = "0x4200000000000000000000000000000000000006";
+  const usdc = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+  const publicRpc = "https://base-rpc.invalid/";
+  const bound = [];
+  const mf = runtime({
+    bindings: {
+      ...config.vars,
+      RPC_URLS: JSON.stringify({ base: [publicRpc] }),
+      UNISWAP_API_KEY: "runtime-fixture",
+    },
+    serviceBindings: {
+      DATA: async (request) => {
+        bound.push(new URL(request.url).search);
+        return Response.json(
+          { tokens: [{ address: weth, symbol: "WETH" }] },
+          {
+            headers: { "Cache-Control": "public, max-age=3600" },
+          },
+        );
+      },
+    },
+    outboundService: async (request) => {
+      const payload = await request.json();
+      if (new URL(request.url).hostname === "trade-api.gateway.uniswap.org") {
+        const amount = "3000000";
+        return Response.json({
+          routing: "CLASSIC",
+          permitData: null,
+          quote: {
+            chainId: 8453,
+            tradeType: "EXACT_INPUT",
+            swapper: payload.swapper,
+            input: { token: payload.tokenIn, amount: payload.amount },
+            output: {
+              token: payload.tokenOut,
+              amount,
+              recipient: payload.swapper,
+            },
+            slippage: payload.slippageTolerance,
+            aggregatedOutputs: [
+              {
+                token: payload.tokenOut,
+                amount,
+                minAmount: "2990000",
+                recipient: payload.swapper,
+                bps: 10000,
+              },
+            ],
+          },
+        });
+      }
+      const answer = ({ id, method, params }) => {
+        const response = { id, jsonrpc: "2.0", result: "0x2105" };
+        if (method === "eth_chainId") return response;
+        const {
+          args: [calls],
+        } = decodeFunctionData({ abi: multicall3Abi, data: params[0].data });
+        const metadata = calls.map(({ target, callData }) => {
+          const { functionName } = decodeFunctionData({
+            abi: erc20Abi,
+            data: callData,
+          });
+          const token =
+            target.toLowerCase() === weth
+              ? { symbol: "WETH", name: "Wrapped Ether", decimals: 18 }
+              : { symbol: "USDC", name: "USD Coin", decimals: 6 };
+          return {
+            success: true,
+            returnData: encodeFunctionResult({
+              abi: erc20Abi,
+              functionName,
+              result: token[functionName],
+            }),
+          };
+        });
+        response.result = encodeFunctionResult({
+          abi: multicall3Abi,
+          functionName: "aggregate3",
+          result: metadata,
+        });
+        return response;
+      };
+      return Response.json(
+        Array.isArray(payload) ? payload.map(answer) : answer(payload),
+      );
+    },
+  });
+  try {
+    const worker = await mf.getWorker();
+    const fetch = (url, init) => worker.fetch(new Request(url, init));
+    const response = await fetch(
+      `https://mcp.yld.cx/price?chainId=8453&tokenA=${weth}&tokenB=${usdc}`,
+    );
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.equal(
+      response.headers.get("Cache-Control"),
+      "public, max-age=30, s-maxage=30",
+    );
+    const { baseTick } = await response.json();
+    const client = await modernClient(fetch);
+    try {
+      const result = await client.callTool({
+        name: "price",
+        arguments: { tokenA: usdc, tokenB: weth },
+      });
+      assert.equal(result.structuredContent.referencePrice, "3000");
+      assert.equal(result.structuredContent.baseTick, baseTick);
+      const tokens = await client.callTool({
+        name: "tokens",
+        arguments: { chainId: 8453, addresses: [weth] },
+      });
+      assert.equal(tokens.structuredContent.tokens[0].symbol, "WETH");
+      assert.deepEqual(bound, [`?addresses=${weth}&chainId=8453`]);
     } finally {
       await client.close();
     }

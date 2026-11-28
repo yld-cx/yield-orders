@@ -8,6 +8,9 @@ export const networks = [
   { slug: "robinhood", id: "eip155:4663", name: "Robinhood", chain: robinhood },
 ] as const;
 export type NetworkSlug = (typeof networks)[number]["slug"];
+export const DEFAULT_NETWORK = "base" satisfies NetworkSlug;
+export type NetworkChainId = (typeof networks)[number]["chain"]["id"];
+export const networkChainIds = networks.map(({ chain }) => chain.id);
 export function getNetwork(slugOrId: string) {
   const network = networks.find(
     (n) => n.slug === slugOrId || n.id === slugOrId,

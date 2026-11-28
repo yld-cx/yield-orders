@@ -56,8 +56,11 @@ export default {
         }
         return tokenResponse;
       }
-      if (url.pathname === "/events")
-        return response(await getEvents(url.searchParams, env));
+      if (url.pathname === "/events") {
+        const events = await getEvents(url.searchParams, env);
+        headers.set("cache-control", "public, max-age=300, s-maxage=300");
+        return response(events);
+      }
       return response({ error: "Not found" }, 404);
     } catch (error) {
       if (error instanceof HttpError)

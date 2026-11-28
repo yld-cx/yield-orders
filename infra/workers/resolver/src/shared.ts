@@ -18,23 +18,7 @@ export interface Env extends RpcEnv {
   UNISWAP_API_KEY?: string;
   MIN_EXPECTED_NET_USD?: string;
 }
-export interface Execution {
-  tickId: bigint;
-  amount: bigint;
-  flashToken: Address;
-  flashAmount: bigint;
-  deadline: bigint;
-  preSwapData: Hex;
-  postSwapData: Hex;
-}
-export interface Candidate {
-  order: Execution;
-  mode: number;
-  surplusToken: Address;
-  surplus: bigint;
-  quotedAt: number;
-  routeIds: string[];
-}
+export type { ResolverCandidate as Candidate } from "@yld-cx/sdk/ethereum";
 export function setting(
   value: string | undefined,
   fallback: number,

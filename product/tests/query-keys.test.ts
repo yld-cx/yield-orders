@@ -10,6 +10,22 @@ const pair = `${a}:${b}`;
 const reversed = `${b.toUpperCase().replace("0X", "0x")}:${a}`;
 
 describe("shared RPC query keys", () => {
+  it("shares Agent Wallet reads across aliases and keeps signer snapshots on their network and block", () => {
+    expect(queryKeys.agentWallets("base", b.toUpperCase())).toEqual(
+      queryKeys.agentWallets("eip155:8453", b),
+    );
+    expect(queryKeys.agentWallets("base", b)).not.toEqual(
+      queryKeys.agentWallets("ethereum", b),
+    );
+    const signer = queryKeys.agentWalletSigner("base", a, b, 100n);
+    expect(signer).toEqual(
+      queryKeys.agentWalletSigner("eip155:8453", a, b.toUpperCase(), 100n),
+    );
+    expect(signer).not.toEqual(queryKeys.agentWalletSigner("base", a, b, 101n));
+    expect(signer).not.toEqual(
+      queryKeys.agentWalletSigner("ethereum", a, b, 100n),
+    );
+  });
   it("shares market lists across aliases while separating source", () => {
     const key = queryKeys.markets("base", "all");
     expect(key).toEqual(queryKeys.markets("eip155:8453", "all"));

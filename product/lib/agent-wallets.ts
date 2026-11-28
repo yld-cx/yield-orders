@@ -7,6 +7,7 @@ import {
   isCoinbaseOwner,
   verifyCoinbaseWallet,
 } from "@yld-cx/sdk/coinbase";
+import { getNetwork, type NetworkSlug } from "@yld-cx/sdk/ethereum";
 import {
   encodeAbiParameters,
   encodeFunctionData,
@@ -21,7 +22,6 @@ import {
   type PublicClient,
   type TransactionReceipt,
 } from "viem";
-import { base } from "viem/chains";
 import { MCP_ORIGIN } from "./endpoints";
 
 // Changing the factory or namespace changes all derived Agent Wallet addresses.
@@ -47,12 +47,18 @@ function creationArgs(main: Address, index: number) {
   return [[coinbaseOwnerBytes(main)], nonce] as const;
 }
 
-export async function discoverAgentWallets(rpc: PublicClient, main: Address) {
+export async function discoverAgentWallets(
+  rpc: PublicClient,
+  main: Address,
+  network: NetworkSlug,
+) {
+  const { chain } = getNetwork(network);
   const [chainId, blockNumber] = await Promise.all([
     rpc.getChainId(),
     rpc.getBlockNumber({ cacheTime: 0 }),
   ]);
-  if (chainId !== base.id) throw new Error("Agent Wallets require Base");
+  if (chainId !== chain.id)
+    throw new Error(`The RPC must be connected to ${chain.name}`);
   const addresses = await rpc.multicall({
     contracts: Array.from({ length: agentWalletLimit }, (_, index) => ({
       address: factory,
@@ -70,7 +76,7 @@ export async function discoverAgentWallets(rpc: PublicClient, main: Address) {
     args: [main],
   });
   const probes = await rpc.readContract({
-    address: base.contracts.multicall3.address,
+    address: chain.contracts.multicall3.address,
     abi: multicall3Abi,
     functionName: "aggregate3",
     args: [
@@ -152,8 +158,9 @@ export async function requireMainOwner(
   rpc: PublicClient,
   account: Address,
   main: Address,
+  chainId: number,
 ) {
-  const { blockNumber } = await verifyCoinbaseWallet(rpc, account);
+  const { blockNumber } = await verifyCoinbaseWallet(rpc, account, chainId);
   if (!(await isCoinbaseOwner(rpc, account, main, blockNumber))) {
     throw new Error("The connected wallet is not an authorized owner");
   }
@@ -214,8 +221,20 @@ export async function readAgentSigner(
   throw new Error("Could not find the agent signer");
 }
 
-export async function requestAgentSigner() {
-  const response = await fetch(`${MCP_ORIGIN}/signer`, {
+function agentMcpEndpoint(network: NetworkSlug) {
+  return `${MCP_ORIGIN}/${network}`;
+}
+
+export function agentMcpUrl(
+  network: NetworkSlug,
+  account: Address,
+  secret: string,
+) {
+  return `${agentMcpEndpoint(network)}/${account}/${secret}`;
+}
+
+export async function requestAgentSigner(network: NetworkSlug) {
+  const response = await fetch(`${agentMcpEndpoint(network)}/signer`, {
     method: "POST",
     cache: "no-store",
     redirect: "error",

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
 import { cookieToInitialState } from "wagmi";
+import { DEFAULT_NETWORK } from "@yld-cx/sdk/ethereum";
 import { getWagmiConfig } from "@/lib/wagmi";
 import { Providers } from "@/components/layout/providers";
 import { AppShell } from "@/components/layout/app-shell";
@@ -50,7 +51,7 @@ export default async function RootLayout({
         <Providers
           initialState={initialState}
           initialNetwork={
-            selected && isNetworkSlug(selected) ? selected : "base"
+            selected && isNetworkSlug(selected) ? selected : DEFAULT_NETWORK
           }
         >
           <AppShell>{children}</AppShell>

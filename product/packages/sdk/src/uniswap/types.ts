@@ -1,6 +1,10 @@
 import { isAddress, zeroAddress, type Address, type Hex } from "viem";
+import { BASIS_POINTS, PERCENT_SCALE } from "../constants.ts";
+import { networkChainIds, type NetworkChainId } from "../ethereum/networks.ts";
 
-export type SwapChain = 1 | 8453 | 4663;
+export type SwapChain = NetworkChainId;
+export const DEFAULT_SWAP_SLIPPAGE = 0.5;
+export const MAX_SWAP_SLIPPAGE = 1;
 export type SwapMode = "wallet-router" | "resolver-router";
 export interface SwapInput {
   chainId: SwapChain;
@@ -82,6 +86,13 @@ export function rawAmount(value: unknown, allowZero = false): string {
 export function same(a: unknown, b: string): boolean {
   return typeof a === "string" && a.toLowerCase() === b.toLowerCase();
 }
+export function isSwapSlippage(value: unknown): value is number {
+  return typeof value === "number" && value > 0 && value <= MAX_SWAP_SLIPPAGE;
+}
+export function minimumSwapOutput(estimatedOut: bigint, slippage: number) {
+  const slippageBps = BigInt(Math.ceil(slippage * PERCENT_SCALE));
+  return (estimatedOut * (BASIS_POINTS - slippageBps)) / BASIS_POINTS;
+}
 export function parseSwapInput(value: unknown, now = Date.now()): SwapInput {
   const v = record(value);
   if (
@@ -101,20 +112,16 @@ export function parseSwapInput(value: unknown, now = Date.now()): SwapInput {
   )
     throw new SwapError("Unknown swap field");
   if (
-    ![1, 8453, 4663].includes(v.chainId as number) ||
+    !networkChainIds.some((chainId) => chainId === v.chainId) ||
     !["wallet-router", "resolver-router"].includes(v.mode as string)
   )
     throw new SwapError("Unsupported swap mode or chain");
   const tokenIn = address(v.tokenIn),
     tokenOut = address(v.tokenOut);
-  if (
-    tokenIn === tokenOut ||
-    typeof v.slippage !== "number" ||
-    !Number.isFinite(v.slippage) ||
-    v.slippage <= 0 ||
-    v.slippage > 1
-  )
-    throw new SwapError("Invalid tokens or slippage (maximum 1%)");
+  if (tokenIn === tokenOut || !isSwapSlippage(v.slippage))
+    throw new SwapError(
+      `Invalid tokens or slippage (maximum ${MAX_SWAP_SLIPPAGE}%)`,
+    );
   if (
     v.deadline !== undefined &&
     (!Number.isSafeInteger(v.deadline) ||

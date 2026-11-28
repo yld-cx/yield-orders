@@ -5,6 +5,7 @@ import {
   type Address,
 } from "viem";
 import {
+  minimumSwapOutput,
   parseSwapInput,
   rawAmount,
   record,
@@ -15,11 +16,12 @@ import {
   type SwapTransaction,
   type SwapPriceResult,
 } from "./types.ts";
-import { PERMIT2, ROUTE_VERSION, permit2Abi, swapNetwork } from "./config.ts";
+import { ROUTE_VERSION, permit2Abi, swapNetwork } from "./config.ts";
 import { boundedJson } from "./json.ts";
 
 export interface UniswapOptions {
   apiKey: string;
+  protocols?: readonly ("V2" | "V3" | "V4")[];
   router?: Address;
   fetch?: typeof fetch;
   now?: () => number;
@@ -104,7 +106,9 @@ export class UniswapClient {
   }
   private permit(value: unknown, input: SwapInput, now: number) {
     if (value === null || value === undefined) return undefined;
-    const tx = this.transaction(value, input, PERMIT2);
+    const network = swapNetwork(input.chainId);
+    if (!network) throw new SwapError("Unsupported swap chain");
+    const tx = this.transaction(value, input, network.permit2);
     const decoded = decodeFunctionData({ abi: permit2Abi, data: tx.data });
     if (
       decoded.functionName !== "approve" ||
@@ -134,7 +138,7 @@ export class UniswapClient {
       slippageTolerance: input.slippage,
       // Search all supported AMM versions, excluding signature-based UniswapX.
       routingPreference: "BEST_PRICE",
-      protocols: ["V2", "V3", "V4"],
+      protocols: this.options.protocols ?? ["V2", "V3", "V4"],
       ...source,
     });
     if (response.routing !== "CLASSIC" || response.permitData !== null)
@@ -170,10 +174,9 @@ export class UniswapClient {
     )
       throw new SwapError("Unsafe output recipient", 502);
     const minimum = rawAmount(output.minAmount);
-    const slippageBps = BigInt(Math.ceil(input.slippage * 100));
     if (
       BigInt(minimum) > BigInt(amountOut) ||
-      BigInt(minimum) < (BigInt(amountOut) * (10000n - slippageBps)) / 10000n
+      BigInt(minimum) < minimumSwapOutput(BigInt(amountOut), input.slippage)
     )
       throw new SwapError("Invalid output minimum", 502);
     return { now, input, response, quote, amountOut, minimum };

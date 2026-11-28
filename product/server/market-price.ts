@@ -5,18 +5,17 @@ import {
   deploymentFor,
   decimalFraction,
   formatRatio,
-  snappedPrice,
   humanPrice,
   priceAtTick,
   type NetworkSlug,
 } from "@yld-cx/sdk/ethereum";
-import { UniswapClient, same } from "@yld-cx/sdk/uniswap";
+import { UniswapClient, uniswapReference } from "@yld-cx/sdk/uniswap";
 import { canonicalPair } from "@yld-cx/sdk/registry";
 import { registry } from "@/lib/registry";
 import { getSdk } from "@/lib/rpc";
 import { fetchTokenMetadata } from "@/lib/token-metadata";
 import { calculatedBaseTick } from "@/lib/market-values";
-import { referenceAmount, type MarketReference } from "@/lib/market-reference";
+import { type MarketReference } from "@/lib/market-reference";
 import { nearestProductTick } from "@/lib/market-selection";
 import { walletSwapAvailable } from "@/lib/swap-availability";
 import type { Address } from "viem";
@@ -79,38 +78,16 @@ async function loadReference(
     }
     if (walletSwapAvailable(n.chain.id, a, b)) {
       try {
-        const amount = referenceAmount(tokens[0]).toString();
-        const quote = await new UniswapClient({
-          apiKey: process.env.UNISWAP_API_KEY ?? "",
-        }).price({
-          chainId: n.chain.id,
-          mode: "wallet-router",
-          tokenIn: a,
-          tokenOut: b,
-          amount,
-          swapper: deploymentFor(n.id).address,
-          slippage: 0.5,
-        });
-        if (
-          !same(quote.tokenIn, a) ||
-          !same(quote.tokenOut, b) ||
-          quote.amountIn !== amount ||
-          BigInt(quote.estimatedAmountOut) <= 0n
-        )
-          throw new Error("Unusable AMM reference");
-        const price = formatRatio(
-          BigInt(quote.estimatedAmountOut) * 10n ** BigInt(token0.decimals),
-          BigInt(amount) * 10n ** BigInt(token1.decimals),
-          256,
+        const amm = await uniswapReference(
+          new UniswapClient({ apiKey: process.env.UNISWAP_API_KEY ?? "" }),
+          n.chain.id,
+          { ...tokens[0], address: a },
+          { ...tokens[1], address: b },
+          deploymentFor(n.id).address,
         );
-        reference.price.amm = price;
-        reference.timestamp = quote.quotedAt;
-        reference.baseTick = snappedPrice(
-          price,
-          token0.decimals,
-          token1.decimals,
-          PRODUCT_MARKET.stepTicks,
-        ).priceTick;
+        reference.price.amm = amm.referencePrice;
+        reference.timestamp = amm.timestamp;
+        reference.baseTick = amm.baseTick;
       } catch {
         /* Metadata and configured prices remain available if quoting fails. */
       }

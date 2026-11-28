@@ -1,4 +1,4 @@
-import { Q128 } from "@yld-cx/sdk/ethereum";
+import { quotePrincipal } from "@yld-cx/sdk/ethereum";
 import { address, same, type SwapPriceResult } from "@yld-cx/sdk/uniswap";
 import type { Address } from "viem";
 import { LIMITS } from "./config.ts";
@@ -96,13 +96,6 @@ export function estimatedSurplus(
   return proceeds - quotePrincipal(amount, tick.priceX128);
 }
 
-export function sizes(available: bigint, cap: bigint) {
-  const bounded = available < cap ? available : cap;
-  const maximum = bounded < 10n ** 30n ? bounded : 10n ** 30n;
-  return [
-    ...new Set([100n, 50n, 25n, 10n].map((p) => (maximum * p) / 100n)),
-  ].filter((n) => n > 0n && n <= 10n ** 30n);
-}
 export function referenceAmount(decimals: number) {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 30)
     throw new Error("Unsupported token decimals");
@@ -110,22 +103,4 @@ export function referenceAmount(decimals: number) {
   return 10n ** BigInt(Math.max(0, decimals - 3));
 }
 
-export function fundedSizes(
-  tick: { availableSupply: bigint; priceX128: bigint },
-  assetLiquidity: bigint,
-  quoteLiquidity: bigint,
-  cap: bigint,
-  bridgeQuoteLiquidity = 0n,
-) {
-  if (tick.priceX128 <= 0n) return [];
-  const fundingQuote =
-    quoteLiquidity > bridgeQuoteLiquidity
-      ? quoteLiquidity
-      : bridgeQuoteLiquidity;
-  const quoteFunded = (fundingQuote << 128n) / tick.priceX128;
-  const direct = assetLiquidity > quoteFunded ? assetLiquidity : quoteFunded;
-  return sizes(tick.availableSupply, direct > cap ? cap : direct);
-}
-export function quotePrincipal(amount: bigint, priceX128: bigint) {
-  return (amount * priceX128 + Q128 - 1n) >> 128n;
-}
+export { fundedSizes, quotePrincipal, sizes } from "@yld-cx/sdk/ethereum";

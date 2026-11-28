@@ -13,6 +13,9 @@
     "rootDir": "src",
     "rewriteRelativeImportExtensions": true,
     "paths": {
+      "@yld-cx/sdk/uniswap": [
+        "../product/packages/sdk/dist/uniswap/index.d.ts"
+      ],
       "@yld-cx/sdk": ["../product/packages/sdk/dist/index.d.ts"],
       "@yld-cx/sdk/ethereum": [
         "../product/packages/sdk/dist/ethereum/index.d.ts"

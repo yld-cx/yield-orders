@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { encodeFunctionData, erc20Abi, zeroAddress, type Address } from "viem";
+import {
+  encodeAbiParameters,
+  encodeFunctionData,
+  erc20Abi,
+  parseAbi,
+  parseAbiParameters,
+  zeroAddress,
+  type Address,
+  type Hex,
+} from "viem";
+import { DEFAULT_SWAP_SLIPPAGE, PERMIT2, swapNetwork } from "@yld-cx/sdk/uniswap";
+import { resolverAbi } from "@yld-cx/sdk/ethereum";
+import { Operation, resolverDeploymentFor } from "@yld-cx/skills";
+import { base, mainnet, robinhood } from "viem/chains";
 import { createSigner, readSigner } from "../src/credentials.ts";
 import { createWorker } from "../src/index.ts";
 import { validatePlan } from "../src/execution.ts";
@@ -18,6 +31,9 @@ test("official modern and legacy MCP clients discover and use the public tools",
   for (const connect of [modernClient, legacyClient]) {
     const client = await connect(fetch);
     try {
+      const instructions = client.getInstructions() ?? "";
+      assert.ok(instructions.includes("https://yld.cx"));
+      assert.ok(instructions.includes("https://github.com/yld-cx/yield-orders"));
       const { tools } = await client.listTools();
       assert.deepEqual(
         tools.map(({ name }) => name),
@@ -25,6 +41,7 @@ test("official modern and legacy MCP clients discover and use the public tools",
           "protocol",
           "networks",
           "markets",
+          "price",
           "book",
           "balances",
           "portfolio",
@@ -32,6 +49,8 @@ test("official modern and legacy MCP clients discover and use the public tools",
           "prepare",
           "simulate",
           "status",
+          "tokens",
+          "events",
         ],
       );
       const book = tools.find(({ name }) => name === "book")!;
@@ -40,10 +59,12 @@ test("official modern and legacy MCP clients discover and use the public tools",
         name: "protocol",
         arguments: {},
       });
-      assert.equal(
-        (protocol.structuredContent as { name?: string } | undefined)?.name,
-        "Yield Orders",
-      );
+      const info = protocol.structuredContent as
+        | { name: string; url: string; sourceUrl: string }
+        | undefined;
+      assert.equal(info?.name, "Yield Orders");
+      assert.equal(info?.url, "https://yld.cx");
+      assert.equal(info?.sourceUrl, "https://github.com/yld-cx/yield-orders");
       assert.match(
         JSON.stringify(protocol.structuredContent),
         /forfeits locked Quote/,
@@ -65,11 +86,11 @@ test("official modern and legacy MCP clients discover and use the public tools",
 });
 
 test("signer credentials are randomized, authenticated, and rejected under a different or malformed key", async () => {
-  const a = await createSigner(testKey);
-  const b = await createSigner(testKey);
+  const a = await createSigner(testKey, base.id);
+  const b = await createSigner(testKey, base.id);
   assert.match(a.secret, /^v1\.[A-Za-z0-9_-]{80}$/);
   assert.notEqual(a.secret, b.secret);
-  assert.equal((await readSigner(testKey, a.secret)).address, a.address);
+  assert.equal((await readSigner(testKey, a.secret, base.id)).address, a.address);
   for (const credential of [
     a.secret.slice(0, -1),
     "v2." + a.secret.slice(3),
@@ -77,11 +98,11 @@ test("signer credentials are randomized, authenticated, and rejected under a dif
     a.secret + "=",
   ])
     await assert.rejects(
-      () => readSigner(testKey, credential),
+      () => readSigner(testKey, credential, base.id),
       /Invalid credential/,
     );
   await assert.rejects(
-    () => readSigner(btoa("\x00".repeat(32)), a.secret),
+    () => readSigner(btoa("\x00".repeat(32)), a.secret, base.id),
     /Invalid credential/,
   );
   for (const key of [
@@ -90,14 +111,46 @@ test("signer credentials are randomized, authenticated, and rejected under a dif
     btoa("a".repeat(31)),
     btoa("a".repeat(33)),
   ])
-    await assert.rejects(() => createSigner(key), /encryption unavailable/);
+    await assert.rejects(() => createSigner(key, base.id), /encryption unavailable/);
+});
+
+test("Agent Wallet URLs set the tool network and reject credentials from another chain", async () => {
+  const fetch = handlerFetch(createWorker());
+  const account = "0x0000000000000000000000000000000000000001";
+  for (const [slug, chain] of [["ethereum", mainnet], ["robinhood", robinhood]] as const) {
+    const signer = await newSigner(fetch, slug);
+    assert.equal((await readSigner(testKey, signer.secret, chain.id)).address, signer.address);
+    const wrongChain = await fetch(`https://mcp.yld.cx/base/${account}/${signer.secret}`, {
+      method: "POST",
+    });
+    assert.equal(wrongChain.status, 401);
+    const client = await modernClient(fetch, `/${slug}/${account}/${signer.secret}`);
+    try {
+      const { tools } = await client.listTools();
+      const execute = tools.find(({ name }) => name === "execute");
+      assert.ok(execute);
+      assert.deepEqual(
+        (execute.inputSchema.properties?.chain as { default?: string })?.default,
+        slug,
+      );
+      const response = await client.callTool({
+        name: "execute",
+        arguments: { chain: "base", operation: "settle", positionId: "1" },
+      });
+      assert.equal(response.isError, true);
+      assert.match(JSON.stringify(response.structuredContent), /This Agent Wallet is connected to/);
+    } finally {
+      await client.close();
+    }
+  }
 });
 
 test("signer and authenticated MCP routes return no-store and fail closed", async () => {
   const worker = createWorker();
   const fetch = handlerFetch(worker);
   const account = "0x0000000000000000000000000000000000000001";
-  const signerResponse = await fetch("https://mcp.yld.cx/signer", {
+  const signerEndpoint = "https://mcp.yld.cx/base/signer";
+  const signerResponse = await fetch(signerEndpoint, {
     method: "POST",
     headers: { Origin: "https://yld.cx" },
   });
@@ -108,7 +161,16 @@ test("signer and authenticated MCP routes return no-store and fail closed", asyn
     "https://yld.cx",
   );
   const signer = await newSigner(fetch);
-  const path = `/${account}/${signer.secret}`;
+  const path = `/base/${account}/${signer.secret}`;
+  for (const unsupported of [
+    "/signer",
+    `/${account}/${signer.secret}`,
+    `/unsupported/${account}/${signer.secret}`,
+  ]) {
+    const response = await fetch(`https://mcp.yld.cx${unsupported}`, { method: "POST" });
+    assert.equal(response.status, 404);
+    assert.match(response.headers.get("Cache-Control")!, /no-store/);
+  }
   const client = await modernClient(fetch, path);
   try {
     const { tools } = await client.listTools();
@@ -122,7 +184,7 @@ test("signer and authenticated MCP routes return no-store and fail closed", asyn
     await client.close();
   }
   const invalid = await fetch(
-    `https://mcp.yld.cx/${account}/v1.${"A".repeat(80)}`,
+    `https://mcp.yld.cx/base/${account}/v1.${"A".repeat(80)}`,
     { method: "POST" },
   );
   assert.equal(invalid.status, 401);
@@ -130,7 +192,7 @@ test("signer and authenticated MCP routes return no-store and fail closed", asyn
   assert.equal(
     (
       await handlerFetch(worker, { ...testEnv, SIGNER_ENCRYPTION_KEY: "" })(
-        "https://mcp.yld.cx/signer",
+        signerEndpoint,
         { method: "POST" },
       )
     ).status,
@@ -138,7 +200,7 @@ test("signer and authenticated MCP routes return no-store and fail closed", asyn
   );
   assert.equal(
     (
-      await fetch("https://mcp.yld.cx/signer", {
+      await fetch(signerEndpoint, {
         method: "POST",
         headers: { Origin: "https://attacker.invalid" },
       })
@@ -147,7 +209,7 @@ test("signer and authenticated MCP routes return no-store and fail closed", asyn
   );
   assert.equal(
     (
-      await fetch("https://mcp.yld.cx/signer?secret=ignored", {
+      await fetch(`${signerEndpoint}?secret=ignored`, {
         method: "POST",
       })
     ).status,
@@ -156,7 +218,7 @@ test("signer and authenticated MCP routes return no-store and fail closed", asyn
   const limited = await handlerFetch(worker, {
     ...testEnv,
     SIGNER_RATE_LIMIT: { limit: async () => ({ success: false }) },
-  })("https://mcp.yld.cx/signer", { method: "POST" });
+  })(signerEndpoint, { method: "POST" });
   assert.equal(limited.status, 429);
 });
 
@@ -194,12 +256,287 @@ test("execution firewall rejects arbitrary transfers, unsupported targets, and u
     details: null,
   });
   assert.throws(
-    () => validatePlan(make(asset.address), account, deployment),
+    () => validatePlan(make(asset.address), account, deployment, base.id),
     /validation/,
   );
   assert.throws(
-    () => validatePlan(make(deployment, false), account, deployment),
+    () => validatePlan(make(deployment, false), account, deployment, base.id),
     /validation/,
   );
-  assert.throws(() => validatePlan(make(deployment), account, deployment));
+  assert.throws(() => validatePlan(make(deployment), account, deployment, base.id));
+});
+
+test("Data tools forward normalized filters and cursors through the service binding", async () => {
+  const requests: URL[] = [];
+  const fetch = handlerFetch(createWorker(), {
+    ...testEnv,
+    DATA: {
+      async fetch(input: Request) {
+        const url = new URL(input.url);
+        requests.push(url);
+        if (url.pathname === "/events" && url.searchParams.has("cursor"))
+          return Response.json(
+            { error: "Invalid cursor for these filters" },
+            { status: 400 },
+          );
+        return Response.json({ nextCursor: "next", events: [], tokens: [] });
+      },
+    } as unknown as Fetcher,
+  });
+  const client = await modernClient(fetch);
+  try {
+    const supplier = "0xABCDEFabcdefABCDEFabcdefABCDEFabcdefabcd";
+    const tokens = await client.callTool({
+      name: "tokens",
+      arguments: {
+        chainId: 8453,
+        addresses: [supplier, supplier.toLowerCase()],
+      },
+    });
+    assert.equal(tokens.isError, undefined);
+    assert.equal(requests[0].pathname, "/tokens");
+    assert.equal(
+      requests[0].searchParams.get("addresses"),
+      supplier.toLowerCase(),
+    );
+    const events = await client.callTool({
+      name: "events",
+      arguments: {
+        chainId: 8453,
+        supplier,
+        eventNames: ["Withdrawn", "Supplied"],
+        cursor: "0xScopedCursor",
+      },
+    });
+    assert.equal(events.isError, true);
+    assert.match(JSON.stringify(events.structuredContent), /Invalid cursor/);
+    assert.equal(
+      requests[1].search,
+      "?chainId=8453&cursor=0xScopedCursor&eventNames=Supplied%2CWithdrawn&supplier=" +
+        supplier.toLowerCase(),
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("public price URLs normalize ordering and unavailable prices are uncached", async () => {
+  const worker = createWorker({
+    client: () => ({ getChainId: async () => 8453 }) as never,
+  });
+  const fetch = handlerFetch(worker);
+  const a = "0x4200000000000000000000000000000000000006";
+  const b = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+  const price = await fetch(
+    `https://mcp.yld.cx/price?tokenB=${a}&chainId=8453&tokenA=${b}`,
+  );
+  assert.equal(price.status, 308);
+  assert.equal(
+    price.headers.get("Location"),
+    `/price?chainId=8453&tokenA=${a}&tokenB=${b}`,
+  );
+  assert.match(price.headers.get("Cache-Control")!, /no-store/);
+  const missing = await fetch(
+    "https://mcp.yld.cx" + price.headers.get("Location"),
+  );
+  assert.equal(missing.status, 503);
+  assert.match(missing.headers.get("Cache-Control")!, /no-store/);
+});
+
+test("market execution validates recipient, approved token, exact input, minimum and deadline", () => {
+  const account: Address = "0x0000000000000000000000000000000000000015";
+  const deployment: Address = "0x0000000000000000000000000000000000000123";
+  const router = swapNetwork(8453).router;
+  const asset = {
+    address: "0x4200000000000000000000000000000000000006" as Address,
+    decimals: 18,
+    name: "WETH",
+    symbol: "WETH",
+    listed: true,
+  };
+  const quote = {
+    address: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913" as Address,
+    decimals: 6,
+    name: "USDC",
+    symbol: "USDC",
+    listed: true,
+  };
+  const deadline = Math.floor(Date.now() / 1000) + 90;
+  const amount = { token: asset, raw: "1000", amount: "0.000000000000001" };
+  const routerAbi = parseAbi([
+    "function execute(bytes commands,bytes[] inputs,uint256 deadline) payable",
+  ]);
+  const swapParams = parseAbiParameters(
+    "address,uint256,uint256,address[],bool,uint256[]",
+  );
+  const make = ({
+    recipient = account,
+    inAmount = 1000n,
+    minimum = 9950n,
+    quotedMinimum = 9950n,
+    slippage = DEFAULT_SWAP_SLIPPAGE,
+    expiry = deadline,
+    commands = "0x08" as Hex,
+    approvalToken = asset.address,
+  }: {
+    recipient?: Address;
+    inAmount?: bigint;
+    minimum?: bigint;
+    quotedMinimum?: bigint;
+    slippage?: number;
+    expiry?: number;
+    commands?: Hex;
+    approvalToken?: Address;
+  } = {}) => ({
+    plan: {
+      chainId: 8453,
+      account,
+      calls: [
+        {
+          to: approvalToken,
+          value: "0",
+          data: encodeFunctionData({
+            abi: erc20Abi,
+            functionName: "approve",
+            args: [PERMIT2, 1000n],
+          }),
+        },
+        {
+          to: router,
+          value: "0",
+          data: encodeFunctionData({
+            abi: routerAbi,
+            functionName: "execute",
+            args: [
+              commands,
+              [
+                encodeAbiParameters(swapParams, [
+                  recipient,
+                  inAmount,
+                  minimum,
+                  [asset.address, quote.address],
+                  true,
+                  [],
+                ]),
+              ],
+              BigInt(expiry),
+            ],
+          }),
+        },
+      ],
+    },
+    inputs: { required: amount, approvalCap: amount },
+    market: { asset, quote },
+    operation: Operation.MarketSwap,
+    blockNumber: "1",
+    timestamp: "1",
+    expiresAt: Date.now() + 30_000,
+    execution: {
+      atomicBatchRecommended: true,
+      protocolCallsAtomic: true,
+      approvalCalls: 1,
+      steps: [],
+    },
+    details: {
+      amountIn: "1000",
+      minimumAmountOut: String(quotedMinimum),
+      estimatedAmountOut: "10000",
+      slippage,
+      deadline,
+    },
+  });
+  assert.ok(validatePlan(make(), account, deployment, base.id));
+  const custom = make({ slippage: 0.75, minimum: 9925n, quotedMinimum: 9925n });
+  assert.ok(validatePlan(custom, account, deployment, base.id, 0.75));
+  assert.throws(() => validatePlan(custom, account, deployment, base.id), /validation/);
+  assert.throws(() =>
+    validatePlan(
+      make({ minimum: 9949n, quotedMinimum: 9949n }),
+      account,
+      deployment,
+      base.id,
+    ),
+    /unsafe Universal Router swap/,
+  );
+  assert.throws(() => validatePlan(make(), account, deployment, mainnet.id), /validation/);
+  for (const change of [
+    { recipient: deployment },
+    { inAmount: 1001n },
+    { minimum: 9949n },
+    { expiry: deadline - 1 },
+    { commands: "0x0b" as Hex },
+    { approvalToken: quote.address },
+  ])
+    assert.throws(() => validatePlan(make(change), account, deployment, base.id));
+});
+
+test("Resolver validation uses the network deployment and rejects a different profit recipient", () => {
+  const account: Address = "0x0000000000000000000000000000000000000020";
+  const other: Address = "0x0000000000000000000000000000000000000030";
+  const token = {
+    address: other,
+    decimals: 6,
+    name: "Token",
+    symbol: "T",
+    listed: true,
+  };
+  const expiresAt = Date.now() + 20_000;
+  const deployment = resolverDeploymentFor(base.id);
+  assert.ok(deployment);
+  assert.equal(resolverDeploymentFor(mainnet.id), undefined);
+  const make = (recipient: Address, chainId: number = base.id) => ({
+    plan: {
+      chainId,
+      account,
+      calls: [
+        {
+          to: deployment.resolver,
+          value: "0",
+          data: encodeFunctionData({
+            abi: resolverAbi,
+            functionName: "execute",
+            args: [
+              [
+                {
+                  tickId: 1n,
+                  amount: 100n,
+                  flashAmount: 100n,
+                  flashToken: token.address,
+                  deadline: BigInt(Math.ceil(expiresAt / 1000)),
+                  preSwapData: "0x",
+                  postSwapData: "0x1234",
+                },
+              ],
+              recipient,
+            ],
+          }),
+        },
+      ],
+    },
+    operation: Operation.Resolve,
+    blockNumber: "1",
+    timestamp: "1",
+    expiresAt,
+    resolverProfit: {
+      grossUsd: "100",
+      minimumNetUsd: "0",
+      gasUnitUsd: "1",
+      bitmap: "1",
+      simulationGas: "3000000",
+    },
+    market: { asset: token, quote: token },
+    execution: {
+      atomicBatchRecommended: false,
+      protocolCallsAtomic: false,
+      approvalCalls: 0,
+      steps: [],
+    },
+    details: {},
+  });
+  assert.ok(validatePlan(make(account), account, other, base.id));
+  assert.throws(() => validatePlan(make(other), account, other, base.id), /validation/);
+  assert.throws(
+    () => validatePlan(make(account, mainnet.id), account, other, mainnet.id),
+    /validation/,
+  );
 });

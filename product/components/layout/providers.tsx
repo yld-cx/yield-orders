@@ -16,7 +16,7 @@ import { WagmiProvider, type State } from "wagmi";
 import { getAddress, isAddress } from "viem";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getWagmiConfig } from "@/lib/wagmi";
-import type { NetworkSlug } from "@yld-cx/sdk/ethereum";
+import { DEFAULT_NETWORK, type NetworkSlug } from "@yld-cx/sdk/ethereum";
 import { isNetworkSlug } from "@/lib/registry";
 import { readPlayPath } from "@/lib/play";
 const NetworkContext = createContext<{
@@ -26,7 +26,7 @@ const NetworkContext = createContext<{
 export function Providers({
   children,
   initialState,
-  initialNetwork = "base",
+  initialNetwork = DEFAULT_NETWORK,
 }: {
   children: ReactNode;
   initialState?: State;

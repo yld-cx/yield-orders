@@ -7,6 +7,7 @@ import {
   createSkills,
   descriptions,
   jsonSafe,
+  protocolInfo,
   type Command,
 } from "./index.ts";
 
@@ -19,15 +20,18 @@ const dasherize = (value: string) =>
   value.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
 
 function help(selected?: Command) {
+  const links = { site: protocolInfo.url, source: protocolInfo.sourceUrl };
   if (!selected)
     return {
       usage: "yld <command> [--options]",
+      links,
       commands: descriptions,
       help: "Run yld <command> --help for inputs. Transaction limits and amounts are decimal strings.",
     };
   const schema = z.toJSONSchema(commandInputs[selected], { io: "input" });
   return {
     usage: `yld ${selected} [--options]`,
+    links,
     description: descriptions[selected],
     options: Object.fromEntries(
       Object.entries(schema.properties ?? {}).map(([key, value]) => [
@@ -84,7 +88,11 @@ try {
             ];
       }),
     );
-    const api = createSkills({ rpcUrl: process.env.YLD_RPC_URL });
+    const api = createSkills({
+      rpcUrl: process.env.YLD_RPC_URL,
+      uniswapApiKey: process.env.UNISWAP_API_KEY,
+      bundlerRpcUrl: process.env.BUNDLER_RPC_URL,
+    });
     const result = await api[command](
       commandInputs[command].parse(input) as never,
     );

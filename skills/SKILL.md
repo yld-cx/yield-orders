@@ -1,12 +1,14 @@
 ---
 name: skills
-description: Discover Yield Orders markets, inspect liquidity and positions, quote Limit, Swap and Rent, and prepare or simulate unsigned transactions on Ethereum, Base and Robinhood.
+description: Discover Yield Orders markets, inspect liquidity and positions, quote Limit, Swap and Rent, and prepare or simulate unsigned transactions on supported networks.
 compatibility: Node.js 24 or later, network access, and a separate EVM wallet for transaction execution.
 metadata:
   package: "@yld-cx/skills"
 ---
 
 # Yield Orders
+
+[Yield Orders app](https://yld.cx) · [Source code](https://github.com/yld-cx/yield-orders)
 
 Yield Orders is a permissionless market for fixed-price swaps and fixed-term liquidity rentals. A Tick defines the **Asset** a provider supplies and a taker receives, the **Quote** token the taker pays or locks, the price in Quote per Asset, and the rental duration. For the displayed market pair an Ask supplies the market base token and a Bid supplies the market quote token. Inspect the actual Asset and Quote addresses before using either side.
 
@@ -16,13 +18,13 @@ Yield Orders is a permissionless market for fixed-price swaps and fixed-term liq
 
 ## Discover and quote
 
-Run `npx @yld-cx/skills --help` and `npx @yld-cx/skills <command> --help` for JSON command and option schemas. Amounts are human-readable decimal strings, raw amounts and identifiers are exact decimal strings, and timestamps are Unix seconds.
+Run `npx @yld-cx/skills --help` and `npx @yld-cx/skills <command> --help` for JSON command and option schemas. Amounts, raw amounts, and IDs use decimal strings. Onchain timestamps and transaction deadlines use Unix seconds. Reference-price timestamps, `quotedAt`, and `expiresAt` use Unix milliseconds.
 
 ```sh
 npx @yld-cx/skills protocol
 npx @yld-cx/skills networks
 npx @yld-cx/skills markets --chain base --offset 0 --limit 10
-npx @yld-cx/skills book --chain base \
+npx @yld-cx/skills book --chain base --base-tick=-196000 \
   --token-a 0x4200000000000000000000000000000000000006 \
   --token-b 0x833589fcd6edb6e08f4c7c32d4f71b54bda02913
 npx @yld-cx/skills balances --chain base --account "$ACCOUNT" --tokens "$ASSET" --tokens "$QUOTE"
@@ -30,13 +32,13 @@ npx @yld-cx/skills portfolio --chain base --account "$ACCOUNT"
 npx @yld-cx/skills quote --chain base --operation rent --tick-id "$TICK_ID" --amount 0.001
 ```
 
-The book scans an explicit price grid and term. Inspect `window.complete`, bids, asks and each level's available quantity. A successful empty window means no discovered ticks in that window. Change `--center-tick`, `--step-ticks`, `--radius` or `--duration-days` to explore more levels. Canonical ticks use ascending token-address order. Direction 1 uses the negative of the canonical tick. Pass negative values with `=`, as in `--center-tick=-196000`. For markets without a configured center, use `--reference-price` in market Quote per market base token or set the canonical center explicitly. A new Limit quote takes `--token-a`, `--token-b`, `--asset`, `--price`, `--duration-days` and `--amount` in place of `--tick-id`. The price is in Quote per deposited Asset.
+The book scans an explicit price grid and term. Inspect `window.complete`, bids, asks and each level's available quantity. A successful empty window means no discovered ticks in that window. Defaults are 100 ticks per step and seven days. The example uses an illustrative base tick. Omit it to use a live reference when available. Change `--base-tick`, `--radius` or `--duration-days` to explore more levels. Canonical ticks use ascending token-address order. Direction 1 uses the negative of the canonical tick. Pass negative values with `=`, as in `--base-tick=-196000`. If Uniswap is unavailable, use `--reference-price` in market Quote per market base token or set the canonical base tick explicitly. A new Limit quote takes `--token-a`, `--token-b`, `--asset`, `--price`, `--duration-days` and `--amount` in place of `--tick-id`. The price is in Quote per deposited Asset.
 
 Use Swap and Rent quotes to evaluate the same liquidity with different outcomes. Choose explicit caps after reviewing a quote. For Repay, quote by `--position-id` and leave headroom for the increase in accrued yield until inclusion. The latest chain timestamp determines availability. Quotes can change with settlement or competing transactions.
 
 ## Prepare, simulate and submit
 
-Use `--operation provide|rent|swap|repay|withdraw|collect|close|settle` with `prepare` and `simulate`.
+Use `--operation provide|rent|swap|market_swap|resolve|repay|withdraw|collect|close|settle` with `prepare` and `simulate`.
 
 ```sh
 npx @yld-cx/skills prepare --chain base --account "$ACCOUNT" \
@@ -60,3 +62,11 @@ Use `portfolio` to identify Tick IDs, rental IDs, available and working Asset, c
 - Close takes `--position-id` and is permissionless at or after maturity. Settle takes `--tick-id` and processes the next expired rental at that Tick in settlement order.
 
 Use the transaction receipt and a refreshed portfolio to verify the result.
+
+## Market swaps and arbitrage
+
+`market_swap` is an exact-input Uniswap swap outside the Yield Orders book. The local CLI needs `UNISWAP_API_KEY` to quote or prepare it. Quote with `tokenIn`, `tokenOut`, the actual account and an input `amount`. Set `slippage` as a percentage up to 1%. The default is 0.5%. After reviewing the quote, use its `minimumOutput.amount` as the output floor. For example, if it is `"12.34"`, pass `--min-amount-out 12.34` in the CLI or `minAmountOut: "12.34"` in MCP. Prepare or simulate the swap and its Permit2 approvals as one atomic batch.
+
+On networks with a configured YieldResolver deployment, `resolve` can take a `tickId`, up to eight `tickIds`, or `tokenA` and `tokenB` to scan the bounded book around its reference price. It uses available Morpho flash liquidity and sends surplus to the operation account. Review the expected net profit, deadline and per-order results. Set `minProfitUsd` to require a higher estimated net result. A partial batch can spend gas and resolve fewer ticks than expected.
+
+Set up MCP execution at [yld.cx/agents](https://yld.cx/agents). MCP requires confirmation before using an Agent Wallet. For `rent`, `swap`, and `withdraw`, an omitted deadline defaults to five minutes from chain time at preview. The deadline stays fixed through approval. Call `networks` for supported networks. The wallet pays EntryPoint gas from its ETH or deposit. The signer has full onchain owner authority. Use `status` on the same chain with the returned `userOperationHash` before deciding how to handle an uncertain submission.

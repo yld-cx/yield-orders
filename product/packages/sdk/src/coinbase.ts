@@ -7,10 +7,12 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
-import { base } from "viem/chains";
+import { entryPoint06Abi, entryPoint06Address } from "viem/account-abstraction";
+import { networks } from "./ethereum/networks.ts";
 
 // Published Coinbase Smart Wallet v1.1 deployment, verified against Base.
 export const coinbaseWalletDeployment = {
+  version: "1.1",
   factory: "0xBA5ED110eFDBa3D005bfC882d75358ACBbB85842",
   implementation: "0x00000110dCdEdC9581cb5eCB8467282f2926534d",
   implementationCodeHash:
@@ -34,6 +36,7 @@ export const coinbaseWalletFactoryAbi = parseAbi([
 ]);
 
 export const coinbaseWalletAbi = parseAbi([
+  "function entryPoint() view returns (address)",
   "function isOwnerAddress(address account) view returns (bool)",
   "function executeBatch((address target, uint256 value, bytes data)[] calls) payable",
   "function addOwnerAddress(address owner)",
@@ -46,16 +49,23 @@ export const coinbaseWalletAbi = parseAbi([
 export async function verifyCoinbaseWallet(
   client: PublicClient,
   account: Address,
+  expectedChainId?: number,
 ) {
   const [chainId, blockNumber] = await Promise.all([
     client.getChainId(),
     client.getBlockNumber({ cacheTime: 0 }),
   ]);
-  if (chainId !== base.id)
-    throw new Error("Coinbase Agent Wallets require Base");
+  if (
+    (expectedChainId !== undefined && chainId !== expectedChainId) ||
+    !networks.some(({ chain }) => chain.id === chainId)
+  )
+    throw new Error("The RPC is on the wrong network for this Agent Wallet");
   const [wallet] = await inspectCoinbaseWallets(client, [account], blockNumber);
   if (wallet.status !== "verified") throw new Error(wallet.reason);
-  return { implementation: wallet.implementation, blockNumber };
+  return {
+    implementation: wallet.implementation,
+    blockNumber,
+  };
 }
 
 type CoinbaseWalletInspection =
@@ -130,6 +140,24 @@ export function isCoinbaseOwner(
     args: [owner],
     blockNumber,
   });
+}
+
+export async function coinbaseWalletFunds(
+  client: PublicClient,
+  address: Address,
+  blockNumber?: bigint,
+) {
+  const [balance, deposit] = await Promise.all([
+    client.getBalance({ address, blockNumber }),
+    client.readContract({
+      address: entryPoint06Address,
+      abi: entryPoint06Abi,
+      functionName: "balanceOf",
+      args: [address],
+      blockNumber,
+    }),
+  ]);
+  return { balance, deposit };
 }
 
 export function coinbaseBatch(

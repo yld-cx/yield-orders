@@ -1,8 +1,14 @@
 import {
   encodeFunctionData,
+  erc20Abi,
+  keccak256,
+  isAddressEqual,
   formatUnits,
   getAddress,
   getContract,
+  http,
+  isAddress,
+  isHash,
   parseEventLogs,
   zeroAddress,
   type Abi,
@@ -13,15 +19,30 @@ import {
 } from "viem";
 import {
   BASIS_POINTS,
-  DISCOVERY_DEFAULTS,
+  PRODUCT_MARKET,
+  MAX_TICK,
+  MIN_TICK,
+  Q128,
   MAX_AMOUNT,
   TRANSACTION_DEFAULTS,
 } from "@yld-cx/sdk";
 import {
   EthereumClient,
+  fundedSizes,
+  quotePrincipal,
+  quoteResolverCandidate,
+  resolverAbi,
+  RESOLVER_BATCH_SIZE,
+  RESOLVER_CALLDATA_LIMIT,
+  resolverChainConfig,
+  simulateResolver,
+  verifyResolverLiquidity,
+  type ResolverCandidate,
+  type ResolverTick,
   decimalFraction,
   deploymentFor,
   explainError,
+  formatRatio,
   getNetwork,
   humanPrice,
   marginalYieldPercent,
@@ -34,11 +55,25 @@ import {
   tickIdFor,
   tokenAmount,
 } from "@yld-cx/sdk/ethereum";
+import { createBundlerClient } from "viem/account-abstraction";
+import {
+  DEFAULT_SWAP_SLIPPAGE,
+  ROUTE_VERSION,
+  swapCalls,
+  swapNetwork,
+  UniswapClient,
+  uniswapReference,
+  validateAgentSwap,
+  boundedJson,
+  SwapError,
+} from "@yld-cx/sdk/uniswap";
 import { Registry, canonicalPair, displayTokens } from "@yld-cx/sdk/registry";
 import type { EconomicAction, ProviderPosition, TickState } from "@yld-cx/sdk";
 import yieldList from "../../product/public/yieldlist.json" with { type: "json" };
+import resolverManifest from "../../protocol/ethereum/deployments/resolver.json" with { type: "json" };
 import {
   commandInputs,
+  Operation,
   type Command,
   type CommandInput,
   type ParsedInput,
@@ -47,7 +82,9 @@ import { createSkillsClient } from "./rpc.ts";
 
 export {
   commandInputs,
+  commandInputsFor,
   descriptions,
+  Operation,
   type Command,
   type CommandInput,
 } from "./inputs.ts";
@@ -78,17 +115,55 @@ type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 export interface PreparedTransaction {
   plan: TransactionPlan;
   operation: ParsedInput<"prepare">["operation"];
+  expiresAt?: number;
+  resolverProfit?: {
+    grossUsd: string;
+    minimumNetUsd: string;
+    gasUnitUsd: string;
+    bitmap: string;
+    simulationGas: string;
+  };
   blockNumber: string;
   timestamp: string;
   execution: {
     atomicBatchRecommended: boolean;
     approvalCalls: number;
-    protocolCallsAtomic: true;
+    protocolCallsAtomic: boolean;
     steps: string[];
   };
   inputs?: { required: TokenAmount; approvalCap: TokenAmount };
   market: { asset: TokenInfo; quote: TokenInfo };
   details: Json;
+}
+
+export const publicBundlerUrl = (chainId: number) =>
+  `https://public.pimlico.io/v2/${chainId}/rpc`;
+export const MAX_AGENT_DEADLINE_SECONDS = 600;
+
+export interface PriceReference {
+  referencePrice: string;
+  source: "uniswap" | "explicit_base_tick" | "explicit_reference_price";
+  timestamp: number;
+  baseTick: number;
+}
+
+async function publicReference(
+  chainId: number,
+  tokenA: Address,
+  tokenB: Address,
+) {
+  const url = new URL("https://mcp.yld.cx/price");
+  url.search = new URLSearchParams({
+    chainId: String(chainId),
+    tokenA,
+    tokenB,
+  }).toString();
+  const response = await fetch(url, {
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error("Uniswap reference price unavailable");
+  return (await boundedJson(response, 4096)) as PriceReference;
 }
 
 export interface SkillsOptions {
@@ -97,6 +172,84 @@ export interface SkillsOptions {
   /** Prefer this endpoint when using the built-in read-only client. */
   rpcUrl?: string;
   account?: Address;
+  uniswapApiKey?: string;
+  bundlerRpcUrl?: string;
+  bundler?: (chain: Chain) => ReturnType<typeof createBundlerClient>;
+  referencePrice?: (
+    chainId: number,
+    tokenA: Address,
+    tokenB: Address,
+  ) => Promise<PriceReference>;
+}
+
+type ResolverManifestChain =
+  (typeof resolverManifest.chains)[keyof typeof resolverManifest.chains];
+const resolverDeployments: Partial<Record<number, ResolverManifestChain>> =
+  resolverManifest.chains;
+
+export function resolverDeploymentFor(chainId: number) {
+  const deployment = resolverDeployments[chainId];
+  if (!deployment?.resolver || !deployment.resolverCodeHash) return;
+  const { resolver, resolverCodeHash, morpho, router, permit2 } = deployment;
+  const swap = swapNetwork(chainId);
+  if (
+    !isAddress(resolver) ||
+    !isHash(resolverCodeHash) ||
+    !isAddress(morpho) ||
+    !isAddress(router) ||
+    !isAddress(permit2) ||
+    !swap ||
+    !isAddressEqual(router, swap.router) ||
+    !isAddressEqual(permit2, swap.permit2) ||
+    resolverManifest.routeVersion !== ROUTE_VERSION
+  )
+    throw new Error("Invalid YieldResolver deployment configuration");
+  return { resolver, resolverCodeHash, morpho };
+}
+
+function resolverReceipt(
+  logs: Parameters<typeof parseEventLogs>[0]["logs"],
+  chainId: number,
+) {
+  const deployment = resolverDeploymentFor(chainId);
+  if (!deployment) return {};
+  const events = parseEventLogs({
+    abi: resolverAbi,
+    strict: true,
+    logs: logs.filter(
+      ({ address }) => isAddressEqual(address, deployment.resolver),
+    ),
+  }).map(({ eventName, args }) => ({ eventName, args }));
+  if (!events.length) return {};
+  const succeeded = events.filter(
+    ({ eventName }) => eventName === "ExecutionSucceeded",
+  ).length;
+  const failed = events.filter(
+    ({ eventName }) => eventName === "ExecutionFailed",
+  ).length;
+  return {
+    resolverEvents: events,
+    resolverOutcome: {
+      succeeded,
+      failed,
+      partial: succeeded > 0 && failed > 0,
+    },
+  };
+}
+
+export const resolverGasUnit = 10n ** 16n;
+
+export function resolverNetProfit(
+  profit: NonNullable<PreparedTransaction["resolverProfit"]>,
+  gasWei: bigint,
+) {
+  const cost =
+    (gasWei * BigInt(profit.gasUnitUsd) + resolverGasUnit - 1n) /
+    resolverGasUnit;
+  const net = BigInt(profit.grossUsd) - cost;
+  if (net <= 0n || net < BigInt(profit.minimumNetUsd))
+    throw new Error("Resolver opportunity is unprofitable after gas");
+  return net;
 }
 
 const registry = new Registry(yieldList);
@@ -104,6 +257,7 @@ const registry = new Registry(yieldList);
 export const protocolInfo = {
   name: "Yield Orders",
   url: "https://yld.cx",
+  sourceUrl: "https://github.com/yld-cx/yield-orders",
   assetAndQuote:
     "Asset is the token a provider supplies and a taker receives. Quote is the other token. Tick price is Quote per Asset. Bid/Ask are relative to the market display order, so the Tick Asset changes sides.",
   operations: {
@@ -200,6 +354,21 @@ function providerAmounts(
   };
 }
 
+function checkOperationFields(
+  input: CommandInput<"prepare">,
+  allowed: readonly string[],
+) {
+  for (const [key, value] of Object.entries(input))
+    if (
+      value !== undefined &&
+      key !== "chain" &&
+      key !== "operation" &&
+      key !== "account" &&
+      !allowed.includes(key)
+    )
+      throw new Error(`${key} does not apply to ${input.operation}`);
+}
+
 class MarketReader {
   readonly sdk: EthereumClient;
   readonly network: ReturnType<typeof getNetwork>;
@@ -230,6 +399,461 @@ class MarketReader {
 
   pair(a: Address, b: Address) {
     return canonicalPair(this.network.id, a, b) as readonly [Address, Address];
+  }
+
+  async marketSwap(
+    input: CommandInput<"prepare">,
+    account: Address,
+    apiKey: string | undefined,
+    executable: boolean,
+  ) {
+    checkOperationFields(input, [
+      "tokenIn",
+      "tokenOut",
+      "amount",
+      "minAmountOut",
+      "slippage",
+      "deadline",
+    ]);
+    if (!apiKey)
+      throw new Error("Uniswap API configuration is required for market swaps");
+    const [asset, quote] = await Promise.all([
+      this.token(getAddress(required(input.tokenIn, "tokenIn"))),
+      this.token(getAddress(required(input.tokenOut, "tokenOut"))),
+    ]);
+    if (!asset.listed || !quote.listed || !swapNetwork(this.sdk.chainId))
+      throw new Error(
+        "Market swaps require listed ERC-20 tokens and a supported router",
+      );
+    const amount = units(required(input.amount, "amount"), asset, true);
+    const { number: blockNumber, timestamp } =
+      await this.sdk.publicClient.getBlock({ blockTag: "latest" });
+    const deadline =
+      input.deadline ??
+      Number(timestamp + TRANSACTION_DEFAULTS.deadlineSeconds);
+    if (
+      deadline > Number(timestamp) + MAX_AGENT_DEADLINE_SECONDS ||
+      deadline <= Number(timestamp)
+    )
+      throw new Error("Specify a market swap deadline within ten minutes");
+    const swap = {
+      chainId: this.network.chain.id,
+      mode: "wallet-router" as const,
+      tokenIn: asset.address,
+      tokenOut: quote.address,
+      amount: String(amount),
+      swapper: account,
+      slippage: input.slippage ?? DEFAULT_SWAP_SLIPPAGE,
+      deadline,
+    };
+    const uniswap = new UniswapClient({ apiKey, protocols: ["V2", "V3"] });
+    if (!executable) {
+      const result = await uniswap.price(swap);
+      return {
+        operation: Operation.MarketSwap,
+        slippage: swap.slippage,
+        input: tokenAmountInfo(asset, amount),
+        estimatedOutput: tokenAmountInfo(
+          quote,
+          BigInt(result.estimatedAmountOut),
+        ),
+        minimumOutput: tokenAmountInfo(quote, BigInt(result.minimumAmountOut)),
+        quotedAt: result.quotedAt,
+      };
+    }
+    const minimum = units(
+      required(input.minAmountOut, "minAmountOut"),
+      quote,
+      true,
+    );
+    const result = await uniswap.quote(swap);
+    validateAgentSwap(result, swap, minimum);
+    const calls = await swapCalls(
+      this.sdk.publicClient,
+      result,
+      account,
+      this.sdk.chainId,
+    );
+    return {
+      plan: {
+        chainId: this.sdk.chainId,
+        account,
+        calls: calls.map((call) => ({ ...call, value: "0" })),
+      },
+      operation: Operation.MarketSwap,
+      blockNumber: String(blockNumber),
+      timestamp: String(timestamp),
+      expiresAt: result.expiresAt,
+      market: { asset, quote },
+      inputs: {
+        required: tokenAmountInfo(asset, amount),
+        approvalCap: tokenAmountInfo(asset, amount),
+      },
+      execution: {
+        atomicBatchRecommended: true,
+        approvalCalls: calls.length - 1,
+        protocolCallsAtomic: true as const,
+        steps: [
+          "Submit the approvals and Universal Router swap as one atomic batch.",
+        ],
+      },
+      details: {
+        amountIn: String(amount),
+        minimumAmountOut: result.minimumAmountOut,
+        estimatedAmountOut: result.estimatedAmountOut,
+        slippage: swap.slippage,
+        deadline,
+      },
+    };
+  }
+
+  async resolve(
+    input: CommandInput<"prepare">,
+    account: Address,
+    options: SkillsOptions,
+  ): Promise<PreparedTransaction> {
+    checkOperationFields(input, [
+      "tickId",
+      "tickIds",
+      "tokenA",
+      "tokenB",
+      "baseTick",
+      "referencePrice",
+      "durationDays",
+      "slippage",
+      "deadline",
+      "minProfitUsd",
+    ]);
+    const { id: chainId } = this.network.chain;
+    const deployment = resolverDeploymentFor(chainId);
+    if (!deployment)
+      throw new Error(`YieldResolver is not configured on ${this.network.name}`);
+    if (!options.uniswapApiKey)
+      throw new Error("Uniswap API configuration is required for resolution");
+    const { resolver, resolverCodeHash, morpho } = deployment;
+    const target = getAddress(resolver);
+    const flashSource = getAddress(morpho);
+    if (isAddressEqual(target, account))
+      throw new Error("Invalid Resolver profit recipient");
+    const client = this.sdk.publicClient;
+    const { number: blockNumber, timestamp } = await client.getBlock();
+    const code = await client.getCode({ address: target, blockNumber });
+    if (!code || keccak256(code) !== resolverCodeHash)
+      throw new Error("Unverified Resolver deployment");
+    const deadline = input.deadline ?? Number(timestamp) + 180;
+    if (deadline > Number(timestamp) + 300 || deadline < Number(timestamp) + 30)
+      throw new Error(
+        "Specify a Resolver deadline between 30 seconds and five minutes from chain time",
+      );
+    let ticks: ResolverTick[];
+    if (input.tickId !== undefined || input.tickIds !== undefined) {
+      if (
+        (input.tickId !== undefined && input.tickIds !== undefined) ||
+        input.tokenA !== undefined ||
+        input.tokenB !== undefined ||
+        input.baseTick !== undefined ||
+        input.referencePrice !== undefined
+      )
+        throw new Error("Specify a tick ID, a list of tick IDs, or a market");
+      const ids = [...new Set((input.tickIds ?? [input.tickId!]).map(BigInt))];
+      ticks = await Promise.all(
+        ids.map(async (id) => ({
+          id,
+          ...(await this.sdk.getTick(id, blockNumber)),
+        })),
+      );
+    } else {
+      if (input.baseTick !== undefined && input.referencePrice !== undefined)
+        throw new Error("Specify one of baseTick and referencePrice");
+      const [a, b] = this.pair(
+        getAddress(required(input.tokenA, "tokenA")),
+        getAddress(required(input.tokenB, "tokenB")),
+      );
+      const reference = await this.reference(input, a, b, options);
+      const data = await this.sdk.discover(pairIdFor(a, b), {
+        baseTick: reference.baseTick,
+        stepTicks: PRODUCT_MARKET.stepTicks,
+        radius: 10,
+        duration: input.durationDays ?? PRODUCT_MARKET.duration,
+      });
+      ticks = data.reads
+        .flatMap((read) => {
+          if (read.status !== "exists" || read.tick.state.availableSupply <= 0n)
+            return [];
+          const { id, direction, state } = read.tick;
+          const mid = priceAtTick(
+            direction === 0 ? reference.baseTick : -reference.baseTick,
+          );
+          const margin = ((mid - state.priceX128) * Q128) / mid;
+          return margin > 0n ? [{ tick: { id, ...state }, margin }] : [];
+        })
+        .sort((a, b) =>
+          a.margin > b.margin ? -1 : a.margin < b.margin ? 1 : 0,
+        )
+        .slice(0, RESOLVER_BATCH_SIZE)
+        .map(({ tick }) => tick);
+    }
+    ticks = ticks.filter(
+      (tick) =>
+        tick.availableSupply > 0n &&
+        tick.priceX128 > 0n &&
+        !!registry.getToken(this.network.id, tick.asset) &&
+        !!registry.getToken(this.network.id, tick.quote),
+    );
+    if (!ticks.length)
+      throw new Error("No supported Resolver ticks with available liquidity");
+    const tokens = [
+      ...new Set(ticks.flatMap(({ asset, quote }) => [asset, quote])),
+    ];
+    const flashBalances = await client.multicall({
+      allowFailure: false,
+      blockNumber,
+      contracts: tokens.map((address) => ({
+        address,
+        abi: erc20Abi,
+        functionName: "balanceOf" as const,
+        args: [flashSource] as const,
+      })),
+    });
+    const available = new Map(
+      tokens.map((token, i) => [token, flashBalances[i]]),
+    );
+    const uniswap = new UniswapClient({
+      apiKey: options.uniswapApiKey,
+      protocols: ["V2", "V3"],
+      signal: AbortSignal.timeout(25_000),
+    });
+    const slippage = input.slippage ?? DEFAULT_SWAP_SLIPPAGE;
+    const candidates: ResolverCandidate[] = [];
+    for (const tick of ticks) {
+      for (const amount of fundedSizes(
+        tick,
+        available.get(tick.asset) ?? 0n,
+        available.get(tick.quote) ?? 0n,
+        MAX_AMOUNT,
+        0n,
+      ).slice(0, 2)) {
+        const cost = quotePrincipal(amount, tick.priceX128);
+        const funding =
+          (available.get(tick.quote) ?? 0n) >= cost
+            ? ([tick.quote, cost] as const)
+            : (available.get(tick.asset) ?? 0n) >= amount
+              ? ([tick.asset, amount] as const)
+              : undefined;
+        if (!funding) continue;
+        const candidate = await quoteResolverCandidate(
+          tick,
+          amount,
+          ...funding,
+          deadline,
+          async (tokenIn, tokenOut, value, expiry) => {
+            const request = {
+              chainId,
+              mode: "resolver-router" as const,
+              tokenIn,
+              tokenOut,
+              amount: String(value),
+              swapper: target,
+              slippage,
+              deadline: expiry,
+            };
+            const quote = await uniswap.quote(request);
+            validateAgentSwap(quote, request, 1n);
+            return quote;
+          },
+        ).catch((error: unknown) => {
+          if (error instanceof SwapError && [404, 422].includes(error.status))
+            return undefined;
+          throw error;
+        });
+        if (candidate) {
+          candidates.push(candidate);
+          break;
+        }
+      }
+    }
+    if (!candidates.length)
+      throw new Error(
+        "No profitable Resolver opportunity at the selected ticks",
+      );
+    const { accountingToken, accountingDecimals, wrappedNative } =
+      resolverChainConfig[chainId];
+    const valueInAccounting = async (token: Address, value: bigint) => {
+      if (isAddressEqual(token, accountingToken)) return value;
+      const quote = await uniswap.price({
+        chainId,
+        mode: "resolver-router",
+        tokenIn: token,
+        tokenOut: accountingToken,
+        amount: String(value),
+        swapper: target,
+        slippage,
+      });
+      return BigInt(quote.minimumAmountOut);
+    };
+    const grossByToken = new Map<Address, bigint>();
+    for (const { surplusToken, surplus } of candidates)
+      grossByToken.set(
+        surplusToken,
+        (grossByToken.get(surplusToken) ?? 0n) + surplus,
+      );
+    const [gasUnitUsd, gross, simulation, fees] = await Promise.all([
+      valueInAccounting(wrappedNative, resolverGasUnit),
+      Promise.all(
+        [...grossByToken].map(([token, surplus]) =>
+          valueInAccounting(token, surplus),
+        ),
+      ),
+      simulateResolver(client, target, account, account, candidates),
+      client.estimateFeesPerGas(),
+      verifyResolverLiquidity(
+        client,
+        flashSource,
+        candidates.map(({ order }) => order),
+      ),
+    ]);
+    const profit = {
+      grossUsd: String(gross.reduce((sum, value) => sum + value, 0n)),
+      minimumNetUsd: String(
+        tokenAmount(input.minProfitUsd ?? "0.10", accountingDecimals),
+      ),
+      gasUnitUsd: String(gasUnitUsd),
+      bitmap: String(simulation.bitmap),
+      simulationGas: String(simulation.gas),
+    };
+    const net = resolverNetProfit(profit, simulation.gas * fees.maxFeePerGas);
+    const data = encodeFunctionData({
+      abi: resolverAbi,
+      functionName: "execute",
+      args: simulation.args,
+    });
+    if (data.length > 2 + RESOLVER_CALLDATA_LIMIT * 2)
+      throw new Error("Resolve fewer ticks to fit the execution confirmation");
+    const tick = ticks.find(({ id }) => id === candidates[0].order.tickId)!;
+    return {
+      plan: {
+        chainId,
+        account,
+        calls: [{ to: target, data, value: "0" }],
+      },
+      operation: Operation.Resolve,
+      market: {
+        asset: await this.token(tick.asset),
+        quote: await this.token(tick.quote),
+      },
+      blockNumber: String(blockNumber),
+      timestamp: String(timestamp),
+      expiresAt: Math.min(
+        deadline * 1000,
+        ...candidates.map(({ quotedAt }) => quotedAt + 40_000),
+      ),
+      resolverProfit: profit,
+      execution: {
+        atomicBatchRecommended: false,
+        approvalCalls: 0,
+        protocolCallsAtomic: false,
+        steps: [
+          "The Resolver isolates each order. Inspect per-tick receipt events for partial successes.",
+        ],
+      },
+      details: jsonSafe({
+        profitRecipient: account,
+        accountingToken,
+        grossProfitUsd: formatUnits(
+          BigInt(profit.grossUsd),
+          accountingDecimals,
+        ),
+        estimatedNetProfitUsd: formatUnits(net, accountingDecimals),
+        minimumProfitUsd: formatUnits(
+          BigInt(profit.minimumNetUsd),
+          accountingDecimals,
+        ),
+        deadline,
+        orders: candidates.map(({ order }) => ({
+          tickId: order.tickId,
+          amount: order.amount,
+          flashToken: order.flashToken,
+          flashAmount: order.flashAmount,
+        })),
+      }),
+    };
+  }
+
+  async uniswapPrice(a: Address, b: Address, apiKey: string) {
+    if (!apiKey || !registry.getMarket(this.network.id, a, b))
+      throw new Error("Uniswap reference price unavailable for this market");
+    const [token0, token1] = await Promise.all([this.token(a), this.token(b)]);
+    return uniswapReference(
+      new UniswapClient({ apiKey }),
+      this.network.chain.id,
+      token0,
+      token1,
+      this.sdk.address,
+    );
+  }
+
+  async reference(
+    input: Pick<ParsedInput<"price">, "baseTick" | "referencePrice">,
+    a: Address,
+    b: Address,
+    options: SkillsOptions,
+  ): Promise<PriceReference> {
+    const { baseTick, referencePrice } = input;
+    if (baseTick === undefined && referencePrice === undefined) {
+      try {
+        const reference = options.referencePrice
+          ? await options.referencePrice(this.sdk.chainId, a, b)
+          : options.uniswapApiKey !== undefined
+            ? await this.uniswapPrice(a, b, options.uniswapApiKey)
+            : await publicReference(this.sdk.chainId, a, b);
+        if (
+          reference.source !== "uniswap" ||
+          !Number.isSafeInteger(reference.timestamp) ||
+          reference.timestamp <= 0 ||
+          !Number.isSafeInteger(reference.baseTick) ||
+          reference.baseTick < MIN_TICK ||
+          reference.baseTick > MAX_TICK ||
+          reference.baseTick % PRODUCT_MARKET.stepTicks !== 0 ||
+          decimalFraction(reference.referencePrice)[0] <= 0n
+        )
+          throw new Error("Invalid Uniswap reference");
+        return reference;
+      } catch {
+        throw new Error(
+          "Uniswap reference price unavailable. Specify baseTick or referencePrice.",
+        );
+      }
+    }
+    const [token0, token1] = await Promise.all([this.token(a), this.token(b)]);
+    if (baseTick !== undefined) {
+      return {
+        referencePrice: humanPrice(
+          priceAtTick(baseTick),
+          token0.decimals,
+          token1.decimals,
+        ),
+        source: "explicit_base_tick",
+        timestamp: Date.now(),
+        baseTick,
+      };
+    }
+    const price = required(referencePrice, "referencePrice");
+    const [baseToken] = displayTokens({ token0, token1 });
+    const inverse = baseToken.address !== token0.address;
+    const [n, d] = decimalFraction(price);
+    const { priceTick } = snappedPrice(
+      price,
+      token0.decimals,
+      token1.decimals,
+      PRODUCT_MARKET.stepTicks,
+      inverse,
+    );
+    return {
+      referencePrice: inverse ? formatRatio(d, n, 256) : price,
+      source: "explicit_reference_price",
+      timestamp: Date.now(),
+      baseTick: priceTick,
+    };
   }
 
   async tickDetails(tick: TickState) {
@@ -319,13 +943,20 @@ class MarketReader {
       this.token(direction === 0 ? tokenB : tokenA),
     ]);
     const pairId = pairIdFor(tokenA, tokenB);
-    const { priceTick, price } = snappedPrice(
+    const { priceTick: baseTick } = snappedPrice(
       required(input.price, "price"),
+      direction === 0 ? asset.decimals : quote.decimals,
+      direction === 0 ? quote.decimals : asset.decimals,
+      PRODUCT_MARKET.stepTicks,
+      direction === 1,
+    );
+    const priceTick = direction === 0 ? baseTick : -baseTick;
+    const price = humanPrice(
+      priceAtTick(priceTick),
       asset.decimals,
       quote.decimals,
-      1,
     );
-    const durationDays = input.durationDays ?? 7;
+    const durationDays = input.durationDays ?? PRODUCT_MARKET.duration;
     const tickId = tickIdFor(pairId, direction, priceTick, durationDays);
     const amount = units(required(input.amount, "amount"), asset, true);
     const action = {
@@ -355,7 +986,10 @@ class MarketReader {
   }
 
   async action(input: ParsedInput<"prepare">): Promise<EconomicAction> {
-    const allowed: Record<typeof input.operation, readonly string[]> = {
+    const operation = input.operation;
+    if (operation === Operation.MarketSwap || operation === Operation.Resolve)
+      throw new Error("This operation uses a separate execution plan");
+    const allowed: Record<typeof operation, readonly string[]> = {
       provide: [
         "tickId",
         "tokenA",
@@ -373,23 +1007,17 @@ class MarketReader {
       collect: ["tickId"],
       settle: ["tickId"],
     };
-    for (const [key, value] of Object.entries(input)) {
-      if (
-        value !== undefined &&
-        key !== "chain" &&
-        key !== "account" &&
-        key !== "operation" &&
-        !allowed[input.operation].includes(key)
-      )
-        throw new Error(`${key} does not apply to ${input.operation}`);
-    }
+    checkOperationFields(input, allowed[operation]);
     const block = await this.sdk.publicClient.getBlock();
-    if (input.operation === "provide")
+    if (input.operation === Operation.Provide)
       return (await this.provide(input, block.number)).action;
-    if (input.operation === "repay" || input.operation === "close") {
+    if (
+      input.operation === Operation.Repay ||
+      input.operation === Operation.Close
+    ) {
       const positionId = BigInt(required(input.positionId, "positionId"));
       const position = await this.sdk.getUsePosition(positionId, block.number);
-      if (input.operation === "close") {
+      if (input.operation === Operation.Close) {
         if (block.timestamp < position.maturity)
           throw new Error("The rental can be closed at or after maturity");
         return { kind: "close", positionId };
@@ -409,7 +1037,10 @@ class MarketReader {
       };
     }
     const tickId = BigInt(required(input.tickId, "tickId"));
-    if (input.operation === "collect" || input.operation === "settle")
+    if (
+      input.operation === Operation.Collect ||
+      input.operation === Operation.Settle
+    )
       return { kind: input.operation, tickId };
     const tick = await this.sdk.getTick(tickId, block.number);
     const asset = await this.token(tick.asset);
@@ -422,8 +1053,8 @@ class MarketReader {
       throw new Error(
         "Deadline has passed. Re-quote and choose a future deadline.",
       );
-    switch (input.operation) {
-      case "rent":
+    switch (operation) {
+      case Operation.Rent:
         return {
           kind: "use",
           tickId,
@@ -434,7 +1065,7 @@ class MarketReader {
             asset,
           ),
         };
-      case "swap":
+      case Operation.Swap:
         return {
           kind: "swap",
           tickId,
@@ -445,7 +1076,7 @@ class MarketReader {
             await this.token(tick.quote),
           ),
         };
-      case "withdraw":
+      case Operation.Withdraw:
         return {
           kind: "withdraw",
           tickId,
@@ -457,6 +1088,7 @@ class MarketReader {
           ),
         };
     }
+    throw new Error("Unsupported protocol operation");
   }
 
   async quote(input: ParsedInput<"quote">) {
@@ -466,7 +1098,7 @@ class MarketReader {
       blockNumber: block.number.toString(),
       timestamp: block.timestamp.toString(),
     };
-    if (input.operation === "provide") {
+    if (input.operation === Operation.Provide) {
       const { action, details } = await this.provide(input, block.number);
       return {
         ...snapshot,
@@ -477,7 +1109,7 @@ class MarketReader {
           "Provider yield depends on subsequent usage, vesting and settlement.",
       };
     }
-    if (input.operation === "repay") {
+    if (input.operation === Operation.Repay) {
       const positionId = BigInt(required(input.positionId, "positionId"));
       const position = await this.sdk.getUsePosition(positionId, block.number);
       const details = await this.tickDetails(
@@ -532,7 +1164,7 @@ class MarketReader {
       requiredInput: tokenAmountInfo(details.quote, principal),
       expectedOutput: tokenAmountInfo(details.asset, amount),
     };
-    return input.operation === "rent"
+    return input.operation === Operation.Rent
       ? {
           ...result,
           estimatedMaturity: String(
@@ -600,7 +1232,6 @@ export function createSkills(options: SkillsOptions = {}) {
                 ? displayTokens({ token0: a.value, token1: b.value })
                 : null,
             defaultDurationDays: Number(market.defaultDuration),
-            centerTick: market.baseTick ?? null,
             stepTicks: market.stepTicks,
             tags: market.tags?.map(String) ?? [],
           };
@@ -614,41 +1245,23 @@ export function createSkills(options: SkillsOptions = {}) {
         markets,
       };
     },
+    async price(input: CommandInput<"price">) {
+      const request = commandInputs.price.parse(input);
+      const r = await reader(request.chain);
+      const [a, b] = r.pair(request.tokenA, request.tokenB);
+      return r.reference(request, a, b, options);
+    },
     async book(input: CommandInput<"book">) {
-      const {
-        chain,
-        tokenA,
-        tokenB,
-        durationDays,
-        centerTick,
-        referencePrice,
-        stepTicks,
-        radius,
-      } = commandInputs.book.parse(input);
+      const request = commandInputs.book.parse(input);
+      const { chain, tokenA, tokenB, durationDays, radius } = request;
       const r = await reader(chain);
       const [a, b] = r.pair(tokenA, tokenB);
-      const market = registry.getMarket(r.network.id, a, b);
-      const step =
-        stepTicks ?? market?.stepTicks ?? DISCOVERY_DEFAULTS.stepTicks;
-      const configuredCenter = market?.baseTick ?? 0;
-      if (centerTick !== undefined && referencePrice !== undefined)
-        throw new Error("Specify one of centerTick and referencePrice");
-      let center = centerTick ?? Math.trunc(configuredCenter / step) * step;
-      if (referencePrice !== undefined) {
-        const [aToken, bToken] = await Promise.all([r.token(a), r.token(b)]);
-        const [baseToken] = displayTokens({ token0: aToken, token1: bToken });
-        center = snappedPrice(
-          referencePrice,
-          aToken.decimals,
-          bToken.decimals,
-          step,
-          baseToken.address !== aToken.address,
-        ).priceTick;
-      }
+      const reference = await r.reference(request, a, b, options);
+      const stepTicks = PRODUCT_MARKET.stepTicks;
       const pairId = pairIdFor(a, b);
       const data = await r.sdk.discover(pairId, {
-        baseTick: center,
-        stepTicks: step,
+        baseTick: reference.baseTick,
+        stepTicks,
         radius,
         duration: durationDays,
       });
@@ -667,9 +1280,10 @@ export function createSkills(options: SkillsOptions = {}) {
         pairId: String(pairId),
         market: `${a}:${b}`,
         blockNumber: String(data.blockNumber),
+        reference,
         window: {
-          centerTick: center,
-          stepTicks: step,
+          baseTick: reference.baseTick,
+          stepTicks,
           radius,
           durationDays,
           checked: data.reads.length,
@@ -777,7 +1391,7 @@ export function createSkills(options: SkillsOptions = {}) {
               repaymentNow: repay
                 ? tokenAmountInfo(details.asset, repay.amount)
                 : null,
-              nextAction: matured ? "close" : "repay",
+              nextAction: matured ? Operation.Close : Operation.Repay,
             };
           }),
         ),
@@ -794,7 +1408,23 @@ export function createSkills(options: SkillsOptions = {}) {
     },
     async quote(input: CommandInput<"quote">) {
       const request = commandInputs.quote.parse(input);
-      return (await reader(request.chain)).quote(request);
+      const r = await reader(request.chain);
+      if (request.operation === Operation.MarketSwap)
+        return r.marketSwap(
+          request,
+          sender(request.account),
+          options.uniswapApiKey,
+          false,
+        );
+      if (request.operation === Operation.Resolve) {
+        const { plan, ...quote } = await r.resolve(
+          request,
+          sender(request.account),
+          options,
+        );
+        return quote;
+      }
+      return r.quote(request);
     },
     async prepare(
       input: CommandInput<"prepare">,
@@ -802,6 +1432,18 @@ export function createSkills(options: SkillsOptions = {}) {
       const request = commandInputs.prepare.parse(input);
       const r = await reader(request.chain);
       const account = sender(request.account);
+      if (request.operation === Operation.MarketSwap) {
+        const prepared = await r.marketSwap(
+          request,
+          account,
+          options.uniswapApiKey,
+          true,
+        );
+        if ("plan" in prepared && prepared.plan) return prepared;
+        throw new Error("Market swap plan unavailable");
+      }
+      if (request.operation === Operation.Resolve)
+        return r.resolve(request, account, options);
       const action = await r.action({ ...request, account });
       const prepared = await r.sdk.prepareWalletCalls(action, account);
       const approvalCalls = prepared.walletCalls.length - 1;
@@ -885,6 +1527,24 @@ export function createSkills(options: SkillsOptions = {}) {
       const { atomic, ...request } = commandInputs.simulate.parse(input);
       const r = await reader(request.chain);
       const account = sender(request.account);
+      if (request.operation === Operation.MarketSwap) {
+        const prepared = await api.prepare(request);
+        const simulation = await r.sdk.publicClient.simulateCalls({
+          account,
+          calls: prepared.plan.calls.map(({ to, data, value }) => ({
+            to,
+            data,
+            value: BigInt(value),
+          })),
+        });
+        if (simulation.results.some(({ status }) => status === "failure"))
+          throw new Error("Atomic market swap simulation reverted");
+        return jsonSafe({ status: "simulated", ...prepared });
+      }
+      if (request.operation === Operation.Resolve) {
+        const prepared = await r.resolve(request, account, options);
+        return jsonSafe({ status: "simulated", ...prepared });
+      }
       const action = await r.action({ ...request, account });
       const result = await r.sdk.preview(action, account, { atomic });
       const { plan, walletCalls, ...preview } = result;
@@ -960,8 +1620,72 @@ export function createSkills(options: SkillsOptions = {}) {
       });
     },
     async status(input: CommandInput<"status">): Promise<Json> {
-      const { chain, hash } = commandInputs.status.parse(input);
+      const {
+        chain,
+        hash: transactionHash,
+        userOperationHash,
+      } = commandInputs.status.parse(input);
       const r = await reader(chain);
+      if (userOperationHash) {
+        const network = getNetwork(chain).chain;
+        const bundler =
+          options.bundler?.(network) ??
+          createBundlerClient({
+            chain: network,
+            transport: http(options.bundlerRpcUrl ?? publicBundlerUrl(network.id), {
+              retryCount: 0,
+              timeout: 15_000,
+            }),
+          });
+        if ((await bundler.getChainId()) !== network.id)
+          throw new Error(`The bundler must be connected to ${network.name}`);
+        try {
+          const receipt = await bundler.getUserOperationReceipt({
+            hash: userOperationHash,
+          });
+          return jsonSafe({
+            userOperationHash,
+            transactionHash: receipt.receipt.transactionHash,
+            chainId: network.id,
+            status: receipt.success ? "confirmed" : "reverted",
+            receipt,
+            events: parseEventLogs({
+              abi: protocolAbi,
+              strict: true,
+              logs: receipt.logs.filter(
+                ({ address }) =>
+                  address.toLowerCase() === r.sdk.address.toLowerCase(),
+              ),
+            }).map(({ eventName, args }) => ({ eventName, args })),
+            ...resolverReceipt(receipt.logs, network.id),
+          });
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            error.name !== "UserOperationReceiptNotFoundError"
+          )
+            throw error;
+          try {
+            const operation = await bundler.getUserOperation({
+              hash: userOperationHash,
+            });
+            return jsonSafe({
+              userOperationHash,
+              transactionHash: operation.transactionHash,
+              chainId: network.id,
+              status: operation.transactionHash ? "receipt_pending" : "pending",
+            });
+          } catch (missing) {
+            if (
+              !(missing instanceof Error) ||
+              missing.name !== "UserOperationNotFoundError"
+            )
+              throw missing;
+            return { userOperationHash, chainId: network.id, status: "unknown" };
+          }
+        }
+      }
+      const hash = required(transactionHash, "hash");
       const client = r.sdk.publicClient;
       const receipt = await client
         .getTransactionReceipt({ hash })
@@ -1015,6 +1739,7 @@ export function createSkills(options: SkillsOptions = {}) {
           effectiveGasPrice: receipt.effectiveGasPrice,
         },
         events,
+        ...resolverReceipt(receipt.logs, r.sdk.chainId),
       });
     },
   };

@@ -14,10 +14,17 @@ const run = (...args) =>
 test("CLI help and protocol output are JSON with discoverable transaction arguments", () => {
   const help = JSON.parse(run("--help").stdout);
   assert.ok(help.commands.prepare);
+  assert.deepEqual(help.links, {
+    site: "https://yld.cx",
+    source: "https://github.com/yld-cx/yield-orders",
+  });
   const options = JSON.parse(run("prepare", "--help").stdout).options;
   assert.ok(options["--operation"].required);
   assert.ok(options["--max-quote-in"].description);
-  assert.equal(JSON.parse(run("protocol").stdout).name, "Yield Orders");
+  const protocol = JSON.parse(run("protocol").stdout);
+  assert.equal(protocol.name, "Yield Orders");
+  assert.equal(protocol.url, help.links.site);
+  assert.equal(protocol.sourceUrl, help.links.source);
 });
 
 test("CLI rejects invalid flags and amounts without an RPC request", () => {
