@@ -276,9 +276,9 @@ export const descriptions: Record<Command, string> = {
   portfolio:
     "Read paginated Limit and rental positions, claimable amounts, maturity and repayment requirements.",
   quote:
-    "Quote Provide, Swap, Rent or Repay using protocol state. For a new Provide level, use tokenA, tokenB, asset and price.",
+    "Quote Provide, Swap, Rent, Repay, Uniswap market_swap, or YieldResolver resolve. For a new Provide level, use tokenA, tokenB, asset and price.",
   prepare:
-    "Prepare unsigned calls for Provide, Rent, Swap, Repay, Withdraw, Collect, Close or Settle. Explicit caps protect cost and output.",
+    "Prepare unsigned calls for Provide, Rent, Swap, Repay, Withdraw, Collect, Close, Settle, market_swap, or resolve. Explicit caps protect cost and output.",
   simulate:
     "Prepare and dry-run an operation with the actual sender. Include approvals if the RPC supports eth_simulateV1.",
   status:

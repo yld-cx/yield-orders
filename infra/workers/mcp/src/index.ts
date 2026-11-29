@@ -77,7 +77,7 @@ const appOrigin = protocolInfo.url;
 const defaultNetwork = getNetwork(DEFAULT_NETWORK);
 const confirmation = z.strictObject({ confirm: z.boolean() });
 const instructions =
-  `Yield Orders has Limit (Provide), immediate Swap, and fixed-term Rent. Use protocol for mechanics, networks and markets for discovery, book for bid and ask liquidity, quote for costs, balances and portfolio for account state, then prepare and simulate with the actual sender. Status verifies receipts. Repay Asset plus accrued yield before maturity to recover locked Quote. A rental that expires forfeits the locked Quote. Agent Wallets pay UserOperation gas from wallet ETH or their EntryPoint deposit. Visit ${protocolInfo.url} for the app and ${protocolInfo.sourceUrl} for the source code.`;
+  `Read the Yield Orders Skill for protocol mechanics and trading workflows at ${protocolInfo.skillUrl}. Use networks and markets for discovery, book for bid and ask liquidity, quote for costs, and balances and portfolio for account state. Prepare and simulate with the actual sender, then use status to verify receipts. Set up authenticated execution at ${protocolInfo.agentWalletsUrl}. Agent Wallets pay UserOperation gas from wallet ETH or their EntryPoint deposit. Visit ${protocolInfo.url} for the app and ${protocolInfo.sourceUrl} for the source code.`;
 
 function secure(response: Response, origin?: string) {
   const headers = new Headers(response.headers);

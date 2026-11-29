@@ -17,7 +17,7 @@ import {
   swapNetwork,
 } from "@yld-cx/sdk/uniswap";
 import { resolverAbi } from "@yld-cx/sdk/ethereum";
-import { Operation, resolverDeploymentFor } from "@yld-cx/skills";
+import { descriptions, Operation, resolverDeploymentFor } from "@yld-cx/skills";
 import { base, mainnet, robinhood } from "viem/chains";
 import { createSigner, readSigner } from "../src/credentials.ts";
 import { createWorker } from "../src/index.ts";
@@ -32,6 +32,7 @@ import {
 } from "./client.ts";
 
 test("official modern and legacy MCP clients discover and use the public tools", async () => {
+  const skillUrl = "https://github.com/yld-cx/yield-orders/blob/main/skills/SKILL.md";
   const fetch = handlerFetch(createWorker());
   for (const connect of [modernClient, legacyClient]) {
     const client = await connect(fetch);
@@ -39,6 +40,7 @@ test("official modern and legacy MCP clients discover and use the public tools",
       const instructions = client.getInstructions() ?? "";
       assert.ok(instructions.includes("https://yld.cx"));
       assert.ok(instructions.includes("https://github.com/yld-cx/yield-orders"));
+      assert.ok(instructions.includes(skillUrl));
       const { tools } = await client.listTools();
       assert.deepEqual(
         tools.map(({ name }) => name),
@@ -60,16 +62,22 @@ test("official modern and legacy MCP clients discover and use the public tools",
       );
       const book = tools.find(({ name }) => name === "book")!;
       assert.ok(book.inputSchema.required?.includes("tokenA"));
+      for (const name of ["quote", "prepare"] as const)
+        assert.equal(
+          tools.find((tool) => tool.name === name)?.description,
+          descriptions[name],
+        );
       const protocol = await client.callTool({
         name: "protocol",
         arguments: {},
       });
       const info = protocol.structuredContent as
-        | { name: string; url: string; sourceUrl: string }
+        | { name: string; url: string; sourceUrl: string; skillUrl: string }
         | undefined;
       assert.equal(info?.name, "Yield Orders");
       assert.equal(info?.url, "https://yld.cx");
       assert.equal(info?.sourceUrl, "https://github.com/yld-cx/yield-orders");
+      assert.equal(info?.skillUrl, skillUrl);
       assert.match(
         JSON.stringify(protocol.structuredContent),
         /forfeits locked Quote/,

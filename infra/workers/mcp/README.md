@@ -4,6 +4,10 @@ Cloudflare Worker for Yield Orders tools and Agent Wallets over Streamable HTTP.
 
 [Yield Orders app](https://yld.cx) · [Source code](https://github.com/yld-cx/yield-orders)
 
+Read the Skill for protocol mechanics and trading workflows. [SKILL.md](https://github.com/yld-cx/yield-orders/blob/main/skills/SKILL.md)
+
+For local CLI or TypeScript usage, see the [Skills package documentation](https://github.com/yld-cx/yield-orders/tree/main/skills) and [npm package](https://www.npmjs.com/package/@yld-cx/skills).
+
 ## Local
 
 ```sh

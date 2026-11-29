@@ -284,6 +284,9 @@ export const protocolInfo = {
   name: "Yield Orders",
   url: "https://yld.cx",
   sourceUrl: "https://github.com/yld-cx/yield-orders",
+  skillUrl: "https://github.com/yld-cx/yield-orders/blob/main/skills/SKILL.md",
+  mcpUrl: "https://mcp.yld.cx",
+  agentWalletsUrl: "https://yld.cx/agents",
   assetAndQuote:
     "Asset is the token a provider supplies and a taker receives. Quote is the other token. Tick price is Quote per Asset. Bid/Ask are relative to the market display order, so the Tick Asset changes sides.",
   operations: {

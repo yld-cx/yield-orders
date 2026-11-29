@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { createPublicClient, custom } from "viem";
 import { base } from "viem/chains";
-import { createSkills } from "../dist/index.js";
+import { createSkills, descriptions } from "../dist/index.js";
 
 const path = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const run = (...args) =>
@@ -13,11 +13,22 @@ const run = (...args) =>
 
 test("CLI help and protocol output are JSON with discoverable transaction arguments", () => {
   const help = JSON.parse(run("--help").stdout);
-  assert.ok(help.commands.prepare);
   assert.deepEqual(help.links, {
     site: "https://yld.cx",
     source: "https://github.com/yld-cx/yield-orders",
+    skill: "https://github.com/yld-cx/yield-orders/blob/main/skills/SKILL.md",
+    mcp: "https://mcp.yld.cx",
+    agentWallets: "https://yld.cx/agents",
   });
+  for (const command of ["quote", "prepare"]) {
+    assert.match(help.commands[command], /market_swap/);
+    assert.match(help.commands[command], /\bresolve\b/);
+    assert.equal(help.commands[command], descriptions[command]);
+    assert.equal(
+      JSON.parse(run(command, "--help").stdout).description,
+      descriptions[command],
+    );
+  }
   const options = JSON.parse(run("prepare", "--help").stdout).options;
   assert.ok(options["--operation"].required);
   assert.ok(options["--max-quote-in"].description);
@@ -25,6 +36,10 @@ test("CLI help and protocol output are JSON with discoverable transaction argume
   assert.equal(protocol.name, "Yield Orders");
   assert.equal(protocol.url, help.links.site);
   assert.equal(protocol.sourceUrl, help.links.source);
+  assert.equal(protocol.skillUrl, help.links.skill);
+  assert.equal(protocol.mcpUrl, help.links.mcp);
+  assert.equal(protocol.agentWalletsUrl, help.links.agentWallets);
+  assert.deepEqual(createSkills().protocol(), protocol);
 });
 
 test("CLI rejects invalid flags and amounts without an RPC request", () => {

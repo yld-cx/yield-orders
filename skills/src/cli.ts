@@ -20,7 +20,13 @@ const dasherize = (value: string) =>
   value.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
 
 function help(selected?: Command) {
-  const links = { site: protocolInfo.url, source: protocolInfo.sourceUrl };
+  const links = {
+    site: protocolInfo.url,
+    source: protocolInfo.sourceUrl,
+    skill: protocolInfo.skillUrl,
+    mcp: protocolInfo.mcpUrl,
+    agentWallets: protocolInfo.agentWalletsUrl,
+  };
   if (!selected)
     return {
       usage: "yld <command> [--options]",

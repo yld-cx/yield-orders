@@ -1,7 +1,7 @@
 ---
 name: skills
-description: Discover Yield Orders markets, inspect liquidity and positions, quote Limit, Swap and Rent, and prepare or simulate unsigned transactions on supported networks.
-compatibility: Node.js 24 or later, network access, and a separate EVM wallet for transaction execution.
+description: Discover Yield Orders markets, inspect positions, and quote or prepare Limit, Swap, Rent, Uniswap market swaps, and YieldResolver arbitrage.
+compatibility: Network access and an MCP client or Node.js 24 or later. Execution requires an external wallet or an authenticated Agent Wallet.
 metadata:
   package: "@yld-cx/skills"
 ---
@@ -15,6 +15,12 @@ Yield Orders is a permissionless market for fixed-price swaps and fixed-term liq
 - **Limit (Provide)** deposits Asset at the selected price and term. A taker can swap it for Quote or borrow it in a rental. Yield depends on utilization, vesting and settlement. The marginal term rate describes the current pool and does not predict provider returns.
 - **Swap** pays Quote immediately for an exact amount of Asset. The protocol fee is deducted from Quote proceeds, so the quoted total already includes it.
 - **Rent** receives Asset and locks Quote principal. The opening fixes the full-term rental yield in Asset. To recover Quote, the owner must repay the Asset principal and accrued Asset yield **before** maturity. If the rental expires, the renter keeps the Asset already received and forfeits the locked Quote. Providers receive the Quote net of the frozen close fee.
+
+## Integrations
+
+- **MCP** offers hosted tools with Uniswap integration. The public endpoint includes `tokens` for indexed token metadata and `events` for protocol history. An authenticated Agent Wallet connection adds `wallet` to check wallet status and `execute` to request confirmation and submit. [Public MCP endpoint](https://mcp.yld.cx) · [MCP documentation](https://github.com/yld-cx/yield-orders/tree/main/infra/workers/mcp) · [Agent Wallet setup](https://yld.cx/agents)
+- **CLI** runs locally and returns JSON. Use `npx @yld-cx/skills --help` to discover commands.
+- **TypeScript API** exposes the same local operations through `createSkills()`. Use an external wallet to sign and submit plans from the CLI or API.
 
 ## Discover and quote
 
@@ -69,4 +75,4 @@ Use the transaction receipt and a refreshed portfolio to verify the result.
 
 On networks with a configured YieldResolver deployment, `resolve` can take a `tickId`, up to eight `tickIds`, or `tokenA` and `tokenB` to scan the bounded book around its reference price. It uses available Morpho flash liquidity and sends surplus to the operation account. Review the expected net profit, deadline and per-order results. Set `minProfitUsd` to require a higher estimated net result. A partial batch can spend gas and resolve fewer ticks than expected.
 
-Set up MCP execution at [yld.cx/agents](https://yld.cx/agents). MCP requires confirmation before using an Agent Wallet. For `rent`, `swap`, and `withdraw`, an omitted deadline defaults to five minutes from chain time at preview. The deadline stays fixed through approval. Call `networks` for supported networks. The wallet pays EntryPoint gas from its ETH or deposit. The signer has full onchain owner authority. Use `status` on the same chain with the returned `userOperationHash` before deciding how to handle an uncertain submission.
+MCP requires confirmation before using an Agent Wallet. For `rent`, `swap`, and `withdraw`, an omitted deadline defaults to five minutes from chain time at preview. The deadline stays fixed through approval. Call `networks` for supported networks. The wallet pays EntryPoint gas from its ETH or deposit. The signer has full onchain owner authority. Use `status` on the same chain with the returned `userOperationHash` before deciding how to handle an uncertain submission.
