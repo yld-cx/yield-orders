@@ -9,6 +9,7 @@
   "observability": { "enabled": true },
   "d1_databases": [{ "binding": "DB", "database_name": "yld-data" }],
   "vars": {
+    "DATA_ORIGIN": "https://md.yld.cx",
     "RESOLVER_ENABLED": "true",
     "DRY_RUN": "false",
     "NETWORKS": "[\"base\"]",

@@ -63,7 +63,12 @@ import {
   swapNetwork,
   UniswapClient,
   uniswapReference,
+  enrichReferenceTokens,
+  marketReference,
+  parseReferenceMetadata,
+  referenceMetadataPath,
   validateAgentSwap,
+  capAgentSwapDeadline,
   boundedJson,
   SwapError,
 } from "@yld-cx/sdk/uniswap";
@@ -142,9 +147,26 @@ export const MAX_AGENT_DEADLINE_SECONDS = 600;
 
 export interface PriceReference {
   referencePrice: string;
+  baseToken: Address;
+  quoteToken: Address;
   source: "uniswap" | "explicit_base_tick" | "explicit_reference_price";
   timestamp: number;
   baseTick: number;
+}
+
+async function publicTokenMetadata(
+  chainId: number,
+  addresses: readonly Address[],
+) {
+  const response = await fetch(
+    `https://md.yld.cx${referenceMetadataPath(chainId, addresses)}`,
+    {
+      redirect: "error",
+      signal: AbortSignal.timeout(5_000),
+    },
+  );
+  if (!response.ok) throw new Error("Token metadata unavailable");
+  return boundedJson(response, 256 * 1024);
 }
 
 async function publicReference(
@@ -175,6 +197,10 @@ export interface SkillsOptions {
   uniswapApiKey?: string;
   bundlerRpcUrl?: string;
   bundler?: (chain: Chain) => ReturnType<typeof createBundlerClient>;
+  tokenMetadata?: (
+    chainId: number,
+    addresses: readonly Address[],
+  ) => Promise<unknown>;
   referencePrice?: (
     chainId: number,
     tokenA: Address,
@@ -446,7 +472,7 @@ class MarketReader {
       slippage: input.slippage ?? DEFAULT_SWAP_SLIPPAGE,
       deadline,
     };
-    const uniswap = new UniswapClient({ apiKey, protocols: ["V2", "V3"] });
+    const uniswap = new UniswapClient({ apiKey });
     if (!executable) {
       const result = await uniswap.price(swap);
       return {
@@ -466,13 +492,15 @@ class MarketReader {
       quote,
       true,
     );
-    const result = await uniswap.quote(swap);
-    validateAgentSwap(result, swap, minimum);
+    const result = capAgentSwapDeadline(await uniswap.quote(swap), deadline);
+    const { exactPermit } = validateAgentSwap(result, swap, minimum);
     const calls = await swapCalls(
       this.sdk.publicClient,
       result,
       account,
       this.sdk.chainId,
+      undefined,
+      { exactPermit },
     );
     return {
       plan: {
@@ -620,7 +648,6 @@ class MarketReader {
     );
     const uniswap = new UniswapClient({
       apiKey: options.uniswapApiKey,
-      protocols: ["V2", "V3"],
       signal: AbortSignal.timeout(25_000),
     });
     const slippage = input.slippage ?? DEFAULT_SWAP_SLIPPAGE;
@@ -657,9 +684,8 @@ class MarketReader {
               slippage,
               deadline: expiry,
             };
-            const quote = await uniswap.quote(request);
-            validateAgentSwap(quote, request, 1n);
-            return quote;
+            // YieldResolver bounds each route with single-token approvals and balance checks.
+            return uniswap.quote(request);
           },
         ).catch((error: unknown) => {
           if (error instanceof SwapError && [404, 422].includes(error.status))
@@ -779,13 +805,26 @@ class MarketReader {
     };
   }
 
-  async uniswapPrice(a: Address, b: Address, apiKey: string) {
+  async uniswapPrice(
+    a: Address,
+    b: Address,
+    apiKey: string,
+    tokenMetadata = publicTokenMetadata,
+  ) {
     if (!apiKey || !registry.getMarket(this.network.id, a, b))
       throw new Error("Uniswap reference price unavailable for this market");
-    const [token0, token1] = await Promise.all([this.token(a), this.token(b)]);
+    const chainId = this.network.chain.id;
+    const [tokens, metadata] = await Promise.all([
+      Promise.all([this.token(a), this.token(b)]),
+      tokenMetadata(chainId, [a, b]).catch(() => undefined),
+    ]);
+    const [token0, token1] = enrichReferenceTokens(
+      tokens,
+      parseReferenceMetadata(metadata, chainId),
+    );
     return uniswapReference(
       new UniswapClient({ apiKey }),
-      this.network.chain.id,
+      chainId,
       token0,
       token1,
       this.sdk.address,
@@ -804,10 +843,17 @@ class MarketReader {
         const reference = options.referencePrice
           ? await options.referencePrice(this.sdk.chainId, a, b)
           : options.uniswapApiKey !== undefined
-            ? await this.uniswapPrice(a, b, options.uniswapApiKey)
+            ? await this.uniswapPrice(
+                a,
+                b,
+                options.uniswapApiKey,
+                options.tokenMetadata,
+              )
             : await publicReference(this.sdk.chainId, a, b);
         if (
           reference.source !== "uniswap" ||
+          !isAddressEqual(reference.baseToken, a) ||
+          !isAddressEqual(reference.quoteToken, b) ||
           !Number.isSafeInteger(reference.timestamp) ||
           reference.timestamp <= 0 ||
           !Number.isSafeInteger(reference.baseTick) ||
@@ -826,34 +872,15 @@ class MarketReader {
     }
     const [token0, token1] = await Promise.all([this.token(a), this.token(b)]);
     if (baseTick !== undefined) {
-      return {
-        referencePrice: humanPrice(
-          priceAtTick(baseTick),
-          token0.decimals,
-          token1.decimals,
-        ),
-        source: "explicit_base_tick",
-        timestamp: Date.now(),
+      return marketReference(this.network.chain.id, token0, token1, {
         baseTick,
-      };
+        source: "explicit_base_tick",
+      });
     }
-    const price = required(referencePrice, "referencePrice");
-    const [baseToken] = displayTokens({ token0, token1 });
-    const inverse = baseToken.address !== token0.address;
-    const [n, d] = decimalFraction(price);
-    const { priceTick } = snappedPrice(
-      price,
-      token0.decimals,
-      token1.decimals,
-      PRODUCT_MARKET.stepTicks,
-      inverse,
-    );
-    return {
-      referencePrice: inverse ? formatRatio(d, n, 256) : price,
+    return marketReference(this.network.chain.id, token0, token1, {
+      referencePrice: required(referencePrice, "referencePrice"),
       source: "explicit_reference_price",
-      timestamp: Date.now(),
-      baseTick: priceTick,
-    };
+    });
   }
 
   async tickDetails(tick: TickState) {

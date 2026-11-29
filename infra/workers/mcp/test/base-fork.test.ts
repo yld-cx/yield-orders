@@ -5,6 +5,7 @@ import {
   createPublicClient,
   createTestClient,
   createWalletClient,
+  decodeFunctionData,
   encodeFunctionData,
   erc20Abi,
   getAddress,
@@ -12,6 +13,7 @@ import {
   parseAbi,
   parseEther,
   parseUnits,
+  zeroAddress,
   type Address,
   type EIP1193RequestFn,
   type Hex,
@@ -20,10 +22,12 @@ import {
 import { base, mainnet, robinhood } from "viem/chains";
 import {
   coinbaseBatch,
+  coinbaseEntryPointDeposit,
   coinbaseOwnerBytes,
   coinbaseWalletAbi,
   coinbaseWalletDeployment,
   coinbaseWalletFactoryAbi,
+  coinbaseWithdrawDeposit,
   isCoinbaseOwner,
   verifyCoinbaseWallet,
 } from "@yld-cx/sdk/coinbase";
@@ -31,11 +35,11 @@ import { entryPoint06Abi, entryPoint06Address } from "viem/account-abstraction";
 import { getNetwork } from "@yld-cx/sdk/ethereum";
 import { TRANSACTION_DEFAULTS } from "@yld-cx/sdk";
 import { forkBundler } from "./bundler.ts";
-import { mockUniswapOnFork } from "./uniswap.ts";
 import { createWorker } from "../src/index.ts";
 import { handlerFetch, modernClient, newSigner, testEnv } from "./client.ts";
 
 const forkUrl = process.env.YLD_FORK_RPC_URL;
+const uniswapApiKey = process.env.UNISWAP_API_KEY?.trim();
 const weth = "0x4200000000000000000000000000000000000006";
 const usdc = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 const { factory } = coinbaseWalletDeployment;
@@ -89,7 +93,12 @@ async function tool<T>(
 
 test(
   "Base fork: official MCP client executes the protocol and three independent Coinbase v1.1 wallet lifecycles",
-  { skip: !forkUrl, timeout: 180_000 },
+  {
+    skip: !forkUrl
+      ? "Set YLD_FORK_RPC_URL"
+      : !uniswapApiKey && "Set UNISWAP_API_KEY",
+    timeout: 180_000,
+  },
   async (t) => {
     const url = new URL(forkUrl!);
     assert.equal(url.protocol, "http:");
@@ -173,11 +182,48 @@ test(
         return hash;
       },
     );
-    t.mock.method(
-      globalThis,
-      "fetch",
-      mockUniswapOnFork(rpc as PublicClient, globalThis.fetch),
-    );
+    const upstream = globalThis.fetch;
+    let v4Routes = 0;
+    let customHookRoutes = 0;
+    const fetchV4: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.origin !== "https://trade-api.gateway.uniswap.org")
+        return upstream(input, init);
+      if (url.pathname.endsWith("/quote")) {
+        const body = JSON.parse(String(init?.body));
+        return upstream(input, {
+          ...init,
+          body: JSON.stringify({ ...body, protocols: ["V4"] }),
+        });
+      }
+      const response = await upstream(input, init);
+      if (response.ok && url.pathname.endsWith("/swap")) {
+        const route = (await response.clone().json()) as {
+          swap: { data: Hex };
+        };
+        const {
+          args: [commands],
+        } = decodeFunctionData({
+          abi: parseAbi(["function execute(bytes,bytes[],uint256) payable"]),
+          data: route.swap.data,
+        });
+        assert.ok(commands.slice(2).match(/../g)?.includes("10"));
+        v4Routes++;
+        const request = JSON.parse(String(init?.body)) as {
+          quote: { route: { hooks?: Address }[][] };
+        };
+        if (
+          request.quote.route
+            .flat()
+            .some(
+              ({ hooks }) => hooks && hooks.toLowerCase() !== zeroAddress,
+            )
+        )
+          customHookRoutes++;
+      }
+      return response;
+    };
+    t.mock.method(globalThis, "fetch", fetchV4);
     const mockWorker = createWorker({
       client: () => rpc as PublicClient,
       executionClient: rpc as PublicClient,
@@ -186,7 +232,7 @@ test(
     const fetch = handlerFetch(mockWorker, {
       ...testEnv,
       EXECUTION_ENABLED: "true",
-      UNISWAP_API_KEY: "local-fork",
+      UNISWAP_API_KEY: uniswapApiKey,
     });
     const clients: Client[] = [];
     t.after(async () => {
@@ -721,6 +767,28 @@ test(
       args: [subs[1]],
     });
     assert.ok(depositRemaining < parseEther("0.03"));
+    const withdrawn = parseEther("0.001");
+    const mainBalance = await rpc.getBalance({ address: main });
+    await send(
+      owner,
+      call(
+        main,
+        coinbaseBatch([
+          call(
+            subs[1],
+            coinbaseBatch([coinbaseWithdrawDeposit(main, withdrawn)]),
+          ),
+        ]),
+      ),
+    );
+    assert.equal(
+      await rpc.getBalance({ address: main }),
+      mainBalance + withdrawn,
+    );
+    assert.equal(
+      await coinbaseEntryPointDeposit(rpc as PublicClient, subs[1]),
+      depositRemaining - withdrawn,
+    );
     await send(
       owner,
       call(
@@ -749,6 +817,8 @@ test(
       await rpc.getBalance({ address: maker.credential.address }),
       0n,
     );
+    assert.ok(v4Routes >= 2);
+    assert.ok(customHookRoutes > 0, "Expected a real V4 custom-hook route");
   },
 );
 

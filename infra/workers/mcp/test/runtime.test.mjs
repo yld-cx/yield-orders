@@ -162,18 +162,32 @@ test("workerd routes price through loopback and metadata through the Data servic
   const weth = "0x4200000000000000000000000000000000000006";
   const usdc = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
   const publicRpc = "https://base-rpc.invalid/";
+  const dataOrigin = "https://data.invalid";
   const bound = [];
   const mf = runtime({
     bindings: {
       ...config.vars,
       RPC_URLS: JSON.stringify({ base: [publicRpc] }),
+      DATA_ORIGIN: dataOrigin,
       UNISWAP_API_KEY: "runtime-fixture",
     },
     serviceBindings: {
       DATA: async (request) => {
-        bound.push(new URL(request.url).search);
+        const url = new URL(request.url);
+        assert.equal(url.origin, dataOrigin);
+        bound.push(url.search);
         return Response.json(
-          { tokens: [{ address: weth, symbol: "WETH" }] },
+          {
+            tokens: [
+              {
+                address: weth,
+                chainId: 8453,
+                symbol: "WETH",
+                status: "available",
+                geckoTerminal: { attributes: { price_usd: "2000" } },
+              },
+            ],
+          },
           {
             headers: { "Cache-Control": "public, max-age=3600" },
           },
@@ -183,7 +197,9 @@ test("workerd routes price through loopback and metadata through the Data servic
     outboundService: async (request) => {
       const payload = await request.json();
       if (new URL(request.url).hostname === "trade-api.gateway.uniswap.org") {
-        const amount = "3000000";
+        assert.equal(request.headers.get("x-api-key"), "runtime-fixture");
+        assert.equal(payload.amount, "5000000000000000");
+        const amount = "15000000";
         return Response.json({
           routing: "CLASSIC",
           permitData: null,
@@ -202,7 +218,7 @@ test("workerd routes price through loopback and metadata through the Data servic
               {
                 token: payload.tokenOut,
                 amount,
-                minAmount: "2990000",
+                minAmount: "14950000",
                 recipient: payload.swapper,
                 bps: 10000,
               },
@@ -271,7 +287,81 @@ test("workerd routes price through loopback and metadata through the Data servic
         arguments: { chainId: 8453, addresses: [weth] },
       });
       assert.equal(tokens.structuredContent.tokens[0].symbol, "WETH");
-      assert.deepEqual(bound, [`?addresses=${weth}&chainId=8453`]);
+      const pair = `?addresses=${weth}%2C${usdc}&chainId=8453`;
+      assert.ok(bound.includes(pair));
+      assert.equal(bound.at(-1), `?addresses=${weth}&chainId=8453`);
+    } finally {
+      await client.close();
+    }
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("workerd picks the network-specific bundler before the legacy override", async () => {
+  const networks = { ethereum: 1, base: 8453, robinhood: 4663 };
+  const checked = [];
+  const mf = runtime({
+    bindings: {
+      ...config.vars,
+      RPC_URLS: JSON.stringify(
+        Object.fromEntries(
+          Object.keys(networks).map((slug) => [
+            slug,
+            [`https://${slug}.rpc.invalid/`],
+          ]),
+        ),
+      ),
+      BUNDLER_RPC_ETHEREUM: "https://ethereum.bundler.invalid/",
+      BUNDLER_RPC_BASE: "https://base.bundler.invalid/",
+      BUNDLER_RPC_ROBINHOOD: "https://robinhood.bundler.invalid/",
+      BUNDLER_RPC_URL: "https://legacy.bundler.invalid/",
+    },
+    outboundService: async (request) => {
+      const [slug, type] = new URL(request.url).hostname.split(".");
+      const payload = await request.json();
+      const answer = ({ id, method }) => {
+        if (type === "bundler" && method === "eth_chainId") checked.push(slug);
+        assert.ok(
+          [
+            "eth_chainId",
+            "eth_getUserOperationReceipt",
+            "eth_getUserOperationByHash",
+          ].includes(method),
+        );
+        return {
+          jsonrpc: "2.0",
+          id,
+          result:
+            method === "eth_chainId"
+              ? `0x${networks[slug].toString(16)}`
+              : null,
+        };
+      };
+      return Response.json(
+        Array.isArray(payload) ? payload.map(answer) : answer(payload),
+      );
+    },
+  });
+  try {
+    const worker = await mf.getWorker();
+    const client = await modernClient((url, init) =>
+      worker.fetch(new Request(url, init)),
+    );
+    try {
+      for (const chain of Object.keys(networks)) {
+        const response = await client.callTool({
+          name: "status",
+          arguments: { chain, userOperationHash: `0x${"ab".repeat(32)}` },
+        });
+        assert.equal(
+          response.isError ?? false,
+          false,
+          JSON.stringify(response),
+        );
+        assert.equal(response.structuredContent.chainId, networks[chain]);
+      }
+      assert.deepEqual(checked, Object.keys(networks));
     } finally {
       await client.close();
     }

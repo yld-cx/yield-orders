@@ -11,6 +11,7 @@ import type { RpcEnv } from "../../rpc.ts";
 
 export interface Env extends RpcEnv {
   DB: D1Database;
+  DATA_ORIGIN?: string;
   RESOLVER_ENABLED?: string;
   DRY_RUN?: string;
   NETWORKS?: string;

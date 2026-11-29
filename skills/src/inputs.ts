@@ -1,6 +1,11 @@
 import { isAddress, type Address, type Hex } from "viem";
 import { z } from "zod";
-import { MAX_TICK, MIN_TICK, PRODUCT_MARKET } from "@yld-cx/sdk";
+import {
+  MAX_DECIMAL_INPUT_LENGTH,
+  MAX_TICK,
+  MIN_TICK,
+  PRODUCT_MARKET,
+} from "@yld-cx/sdk";
 import { DEFAULT_NETWORK } from "@yld-cx/sdk/ethereum";
 import { DEFAULT_SWAP_SLIPPAGE, MAX_SWAP_SLIPPAGE } from "@yld-cx/sdk/uniswap";
 
@@ -72,10 +77,13 @@ const referenceInput = {
     .describe(
       "Canonical grid-aligned price tick. Use instead of referencePrice.",
     ),
-  referencePrice: decimal
+  referencePrice: z
+    .string()
+    .max(MAX_DECIMAL_INPUT_LENGTH)
+    .regex(/^(?:0|[1-9]\d*)(?:\.\d+)?$/)
     .optional()
     .describe(
-      "Indicative price in market Quote per market base token. Use instead of baseTick.",
+      "Indicative price in quote tokens per base token, with the lower token address as base. Use instead of baseTick.",
     ),
 };
 const oneReference = (input: { baseTick?: number; referencePrice?: string }) =>

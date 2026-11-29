@@ -162,6 +162,9 @@ test("high-impact reference quotes retry smaller amounts without relaxing the im
       price: async ({ amount }: { amount: string }) => {
         amounts.push(amount);
         return {
+          tokenIn: A,
+          tokenOut: Q,
+          estimatedAmountOut: "10",
           amountIn: amount,
           priceImpact: amounts.length === 1 ? 0.11 : 0.1,
         };

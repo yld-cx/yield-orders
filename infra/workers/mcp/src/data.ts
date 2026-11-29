@@ -34,13 +34,19 @@ export const eventsInput = z.strictObject({
   referrer: address.optional(),
 });
 
+export interface DataBindings {
+  DATA?: Fetcher;
+  DATA_ORIGIN?: string;
+}
+
 export async function dataRequest(
-  binding: Fetcher | undefined,
+  { DATA, DATA_ORIGIN }: DataBindings,
   path: "/tokens" | "/events",
   input: z.infer<typeof tokensInput> | z.infer<typeof eventsInput>,
 ) {
-  if (!binding) throw new Error("Data Worker service binding is unavailable");
-  const url = new URL(path, "https://data");
+  if (!DATA) throw new Error("Data Worker service binding is unavailable");
+  if (!DATA_ORIGIN) throw new Error("Data Worker origin is unavailable");
+  const url = new URL(path, DATA_ORIGIN);
   for (const [key, value] of Object.entries(input)) {
     if (value === undefined) continue;
     if (Array.isArray(value)) {
@@ -66,7 +72,7 @@ export async function dataRequest(
     }
   }
   url.searchParams.sort();
-  const response = await binding.fetch(new Request(url));
+  const response = await DATA.fetch(new Request(url));
   const body = (await response.json()) as { error?: string };
   if (!response.ok) throw new Error(body.error ?? "Data Worker request failed");
   return body;

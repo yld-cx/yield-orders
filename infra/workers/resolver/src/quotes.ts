@@ -1,5 +1,6 @@
 import {
   SwapError,
+  referenceQuote,
   type UniswapClient,
   type SwapChain,
 } from "@yld-cx/sdk/uniswap";
@@ -74,19 +75,19 @@ export class Quotes {
     amount: bigint,
     maximumImpact: number,
   ) {
-    let reference = await this.price(input, output, amount);
-    for (
-      let attempt = 0;
-      attempt < 2 &&
-      amount > 1n &&
-      reference.priceImpact !== undefined &&
-      reference.priceImpact > maximumImpact;
-      attempt++
-    ) {
-      amount = amount / 10n || 1n;
-      reference = await this.price(input, output, amount);
-    }
-    return reference;
+    return referenceQuote(
+      { price: (request) => this.price(input, output, BigInt(request.amount)) },
+      {
+        chainId: this.chainId,
+        mode: "resolver-router",
+        tokenIn: input,
+        tokenOut: output,
+        amount: String(amount),
+        swapper: this.resolver,
+        slippage: this.slippage,
+      },
+      { maximumImpact },
+    );
   }
   async candidate(
     tick: Tick,

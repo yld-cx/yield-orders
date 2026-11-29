@@ -18,6 +18,10 @@ import { createRpcFallbackTransport } from "@yld-cx/sdk/ethereum/rpc";
 import {
   UniswapClient,
   address,
+  boundedJson,
+  enrichReferenceTokens,
+  parseReferenceMetadata,
+  referenceMetadataPath,
   swapNetwork,
   type SwapChain,
   type SwapPriceResult,
@@ -236,6 +240,33 @@ export async function resolveChain(
         : [];
     }),
   );
+  const usdMetadata = await (async () => {
+    if (!env.DATA_ORIGIN || !tokenDecimals.size || !withinBudget()) return [];
+    try {
+      const path = referenceMetadataPath(
+        chainId,
+        [...tokenDecimals.keys()].slice(0, 30),
+      );
+      const response = await subrequests.fetch(new URL(path, env.DATA_ORIGIN), {
+        redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]),
+      });
+      if (response.ok)
+        return parseReferenceMetadata(
+          await boundedJson(response, 256 * 1024),
+          chainId,
+        );
+    } catch {
+      // Quote sizing can fall back to onchain decimals.
+    }
+    return [];
+  })();
+  const referenceTokens = new Map(
+    enrichReferenceTokens(
+      [...tokenDecimals].map(([address, decimals]) => ({ address, decimals })),
+      usdMetadata,
+    ).map((token) => [token.address, token]),
+  );
   const references = new Map<string, Promise<SwapPriceResult>>();
   const reference = (input: Address, output: Address) => {
     const key = `${input}:${output}`;
@@ -245,7 +276,10 @@ export async function resolveChain(
         .reference(
           input,
           output,
-          referenceAmount(tokenDecimals.get(input) ?? NaN),
+          referenceAmount(
+            tokenDecimals.get(input) ?? NaN,
+            referenceTokens.get(input)?.priceUsd,
+          ),
           LIMITS.referencePriceImpact,
         )
         .then((price) => {

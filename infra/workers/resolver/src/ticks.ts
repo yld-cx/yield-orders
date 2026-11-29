@@ -1,5 +1,10 @@
 import { quotePrincipal } from "@yld-cx/sdk/ethereum";
-import { address, same, type SwapPriceResult } from "@yld-cx/sdk/uniswap";
+import {
+  address,
+  referenceAmount as sizeReference,
+  same,
+  type SwapPriceResult,
+} from "@yld-cx/sdk/uniswap";
 import type { Address } from "viem";
 import { LIMITS } from "./config.ts";
 import { errorKind, log } from "./shared.ts";
@@ -96,11 +101,10 @@ export function estimatedSurplus(
   return proceeds - quotePrincipal(amount, tick.priceX128);
 }
 
-export function referenceAmount(decimals: number) {
+export function referenceAmount(decimals: number, priceUsd?: string) {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 30)
     throw new Error("Unsupported token decimals");
-  // A thousandth of a token, rounded up for low-decimal assets.
-  return 10n ** BigInt(Math.max(0, decimals - 3));
+  return sizeReference({ decimals, priceUsd });
 }
 
 export { fundedSizes, quotePrincipal, sizes } from "@yld-cx/sdk/ethereum";

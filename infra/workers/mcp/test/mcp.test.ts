@@ -10,7 +10,12 @@ import {
   type Address,
   type Hex,
 } from "viem";
-import { DEFAULT_SWAP_SLIPPAGE, PERMIT2, swapNetwork } from "@yld-cx/sdk/uniswap";
+import {
+  DEFAULT_SWAP_SLIPPAGE,
+  PERMIT2,
+  permit2Abi,
+  swapNetwork,
+} from "@yld-cx/sdk/uniswap";
 import { resolverAbi } from "@yld-cx/sdk/ethereum";
 import { Operation, resolverDeploymentFor } from "@yld-cx/skills";
 import { base, mainnet, robinhood } from "viem/chains";
@@ -267,9 +272,11 @@ test("execution firewall rejects arbitrary transfers, unsupported targets, and u
 });
 
 test("Data tools forward normalized filters and cursors through the service binding", async () => {
+  const dataOrigin = "https://data.test";
   const requests: URL[] = [];
   const fetch = handlerFetch(createWorker(), {
     ...testEnv,
+    DATA_ORIGIN: dataOrigin,
     DATA: {
       async fetch(input: Request) {
         const url = new URL(input.url);
@@ -294,6 +301,7 @@ test("Data tools forward normalized filters and cursors through the service bind
       },
     });
     assert.equal(tokens.isError, undefined);
+    assert.equal(requests[0].origin, dataOrigin);
     assert.equal(requests[0].pathname, "/tokens");
     assert.equal(
       requests[0].searchParams.get("addresses"),
@@ -309,6 +317,7 @@ test("Data tools forward normalized filters and cursors through the service bind
       },
     });
     assert.equal(events.isError, true);
+    assert.equal(requests[1].origin, dataOrigin);
     assert.match(JSON.stringify(events.structuredContent), /Invalid cursor/);
     assert.equal(
       requests[1].search,
@@ -467,7 +476,111 @@ test("market execution validates recipient, approved token, exact input, minimum
     { commands: "0x0b" as Hex },
     { approvalToken: quote.address },
   ])
-    assert.throws(() => validatePlan(make(change), account, deployment, base.id));
+    assert.throws(() =>
+      validatePlan(make(change), account, deployment, base.id),
+    );
+
+  const v4Params = parseAbiParameters(
+    "((address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks) poolKey,bool zeroForOne,uint128 amountIn,uint128 amountOutMinimum,uint256 minHopPriceX36,bytes hookData) swap",
+  );
+  const bundleParams = parseAbiParameters("bytes,bytes[]");
+  const settleParams = parseAbiParameters("address,uint256,bool");
+  const takeParams = parseAbiParameters("address,address,uint256");
+  const v4 = ({
+    split = false,
+    payer = true,
+    recipient = account,
+    settlementToken = asset.address,
+    permitAmount = 1000n,
+    permit = true,
+    actions = "0x060b0e" as Hex,
+    minimum = split ? 4975n : 9950n,
+  }: {
+    split?: boolean;
+    payer?: boolean;
+    recipient?: Address;
+    settlementToken?: Address;
+    permitAmount?: bigint;
+    permit?: boolean;
+    actions?: Hex;
+    minimum?: bigint;
+  } = {}) => {
+    const plan = make();
+    const input = split ? 500n : 1000n;
+    const encoded = encodeAbiParameters(bundleParams, [
+      actions,
+      [
+        encodeAbiParameters(v4Params, [
+          {
+            poolKey: {
+              currency0: asset.address,
+              currency1: quote.address,
+              fee: 0x800000,
+              tickSpacing: 100,
+              hooks: deployment,
+            },
+            zeroForOne: true,
+            amountIn: input,
+            amountOutMinimum: minimum,
+            minHopPriceX36: 0n,
+            hookData: "0x1234",
+          },
+        ]),
+        encodeAbiParameters(settleParams, [settlementToken, 0n, payer]),
+        encodeAbiParameters(takeParams, [quote.address, recipient, 0n]),
+      ],
+    ]);
+    const refund = encodeAbiParameters(takeParams, [zeroAddress, account, 0n]);
+    const v2 = encodeAbiParameters(swapParams, [
+      account,
+      500n,
+      4975n,
+      [asset.address, quote.address],
+      true,
+      [],
+    ]);
+    const routerCall = plan.plan.calls.at(-1)!;
+    routerCall.data = encodeFunctionData({
+      abi: routerAbi,
+      functionName: "execute",
+      args: [
+        split ? "0x081004" : "0x1004",
+        split ? [v2, encoded, refund] : [encoded, refund],
+        BigInt(deadline),
+      ],
+    });
+    if (permit) {
+      plan.plan.calls.splice(-1, 0, {
+        to: PERMIT2,
+        value: "0",
+        data: encodeFunctionData({
+          abi: permit2Abi,
+          functionName: "approve",
+          args: [
+            asset.address,
+            router,
+            permitAmount,
+            Math.ceil(plan.expiresAt / 1000),
+          ],
+        }),
+      });
+      plan.execution.approvalCalls++;
+    }
+    return plan;
+  };
+  assert.ok(validatePlan(v4(), account, deployment, base.id));
+  assert.ok(validatePlan(v4({ split: true }), account, deployment, base.id));
+  for (const change of [
+    { payer: false },
+    { recipient: deployment },
+    { settlementToken: quote.address },
+    { actions: "0x080b0e" as Hex },
+    { permit: false },
+    { permitAmount: 1001n },
+    { minimum: 9949n },
+    { split: true, minimum: 4974n },
+  ])
+    assert.throws(() => validatePlan(v4(change), account, deployment, base.id));
 });
 
 test("Resolver validation uses the network deployment and rejects a different profit recipient", () => {

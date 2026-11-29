@@ -31,7 +31,7 @@ npx wrangler login
 npx wrangler deploy --var DRY_RUN:true
 ```
 
-Settings in `wrangler.jsonc` include `RESOLVER_ENABLED`, `DRY_RUN`, `NETWORKS` (defaults to Base), `RPC_URLS`, and `MIN_EXPECTED_NET_USD` (defaults to `0`). The optional secrets `PRIVATE_RPC_ETHEREUM`, `PRIVATE_RPC_BASE`, and `PRIVATE_RPC_ROBINHOOD` take priority over public RPC URLs. A chain is eligible only when its resolver address and runtime code hash are configured. [Resolver deployment manifest](../../../protocol/ethereum/deployments/resolver.json)
+Settings in `wrangler.jsonc` include `RESOLVER_ENABLED`, `DRY_RUN`, `NETWORKS` (defaults to Base), `RPC_URLS`, `DATA_ORIGIN` (token metadata), and `MIN_EXPECTED_NET_USD` (defaults to `0`). The optional secrets `PRIVATE_RPC_ETHEREUM`, `PRIVATE_RPC_BASE`, and `PRIVATE_RPC_ROBINHOOD` take priority over public RPC URLs. A chain is eligible only when its resolver address and runtime code hash are configured. [Resolver deployment manifest](../../../protocol/ethereum/deployments/resolver.json)
 
 Before broadcasting, the resolver records the transaction in D1 under `resolver:pending:<chainId>:<lowercase wallet>`. After three blocks it checks for a receipt and conditionally clears the record. Nonce checks still guard against pending transactions visible to the RPC provider.
 

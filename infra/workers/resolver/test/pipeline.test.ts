@@ -162,6 +162,8 @@ for (const [name, options] of Object.entries({
     const requests: { endpoint: string; body: Record<string, unknown> }[] = [];
     const { db, putTick, sqlite } = testDatabase();
     const sent: Hex[] = [];
+    const dataOrigin = "https://data.test";
+    let metadataReads = 0;
     let assetPrice = 2n;
     const block = 100n;
     t.mock.method(
@@ -169,6 +171,24 @@ for (const [name, options] of Object.entries({
       "fetch",
       async (url: string | URL, options?: RequestInit) => {
         const requestUrl = new URL(String(url));
+        if (requestUrl.origin === dataOrigin) {
+          metadataReads++;
+          assert.equal(requestUrl.pathname, "/tokens");
+          assert.equal(requestUrl.searchParams.get("chainId"), "1");
+          assert.ok(
+            requestUrl.searchParams.get("addresses")?.includes(A.toLowerCase()),
+          );
+          return Response.json({
+            tokens: freshReference
+              ? [{
+                  chainId: 1,
+                  address: A,
+                  status: "available",
+                  geckoTerminal: { attributes: { price_usd: "5000" } },
+                }]
+              : [],
+          });
+        }
         if (["rpc.test", "fallback.rpc.test"].includes(requestUrl.host)) {
           const [request] = JSON.parse(String(options?.body));
           assert.equal(request.method, "eth_sendRawTransaction");
@@ -195,6 +215,7 @@ for (const [name, options] of Object.entries({
           new URL(String(url)).origin,
           "https://trade-api.gateway.uniswap.org",
         );
+        assert.equal(new Headers(options?.headers).get("x-api-key"), "test-key");
         const body = JSON.parse(String(options?.body)) as Record<
           string,
           unknown
@@ -466,6 +487,7 @@ for (const [name, options] of Object.entries({
     } as unknown as PublicClient;
     const env: Env = {
       DB: db,
+      DATA_ORIGIN: dataOrigin,
       RPC_URLS: ambiguousBroadcast
         ? JSON.stringify({
             ethereum: ["https://rpc.test/", "https://fallback.rpc.test/"],
@@ -547,8 +569,9 @@ for (const [name, options] of Object.entries({
     assert.ok(requests.length <= LIMITS.quoteRequests);
     assert.equal(
       subrequests.remaining,
-      requestBudget - requests.length - sent.length,
+      requestBudget - requests.length - sent.length - metadataReads,
     );
+    assert.equal(metadataReads, empty || initialPending !== 7 ? 0 : 1);
     if (empty || initialPending !== 7) {
       assert.deepEqual(groups, []);
       assert.equal(requests.length, 0);
@@ -605,6 +628,7 @@ for (const [name, options] of Object.entries({
       assert.equal(fresh[0].endpoint, "quote");
       assert.equal(fresh[0].body.tokenIn, A);
       assert.equal(fresh[0].body.tokenOut, Q);
+      assert.equal(fresh[0].body.amount, "2000000000000000");
       assert.deepEqual(
         reads,
         [[tick.id]],

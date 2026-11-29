@@ -37,7 +37,12 @@ import { createBundlerClient } from "viem/account-abstraction";
 import { DEFAULT_NETWORK, getNetwork, networks } from "@yld-cx/sdk/ethereum";
 import { canonicalPair } from "@yld-cx/sdk/registry";
 import { address as tokenAddress } from "@yld-cx/sdk/uniswap";
-import { dataRequest, eventsInput, tokensInput } from "./data.ts";
+import {
+  dataRequest,
+  eventsInput,
+  tokensInput,
+  type DataBindings,
+} from "./data.ts";
 import { z } from "zod";
 import { rpcUrls, type RpcEnv } from "../../rpc.ts";
 import {
@@ -56,14 +61,16 @@ import {
   type AgentBundler,
 } from "./execution.ts";
 
-interface Env extends RpcEnv {
+interface Env extends RpcEnv, DataBindings {
   MCP_RATE_LIMIT: RateLimit;
   SIGNER_RATE_LIMIT: RateLimit;
   SIGNER_ENCRYPTION_KEY: string;
   EXECUTION_ENABLED?: string;
   UNISWAP_API_KEY?: string;
   BUNDLER_RPC_URL?: string;
-  DATA?: Fetcher;
+  BUNDLER_RPC_ETHEREUM?: string;
+  BUNDLER_RPC_BASE?: string;
+  BUNDLER_RPC_ROBINHOOD?: string;
 }
 
 const appOrigin = protocolInfo.url;
@@ -130,9 +137,18 @@ function executionClient(
 }
 
 function executionBundler(env: Env, chain: Chain, client?: PublicClient) {
+  const { slug } = getNetwork(`eip155:${chain.id}`);
+  const overrides = {
+    ethereum: env.BUNDLER_RPC_ETHEREUM,
+    base: env.BUNDLER_RPC_BASE,
+    robinhood: env.BUNDLER_RPC_ROBINHOOD,
+  };
   const override =
-    chain.id === defaultNetwork.chain.id ? env.BUNDLER_RPC_URL : undefined;
-  const url = new URL(override ?? publicBundlerUrl(chain.id));
+    overrides[slug]?.trim() ||
+    (chain.id === defaultNetwork.chain.id
+      ? env.BUNDLER_RPC_URL?.trim()
+      : undefined);
+  const url = new URL(override || publicBundlerUrl(chain.id));
   if (
     url.protocol !== "https:" &&
     !(
@@ -192,6 +208,8 @@ function createServer(
     account: wallet?.account,
     referencePrice,
     uniswapApiKey: env.UNISWAP_API_KEY ?? "",
+    tokenMetadata: (chainId: number, addresses: readonly string[]) =>
+      dataRequest(env, "/tokens", tokensInput.parse({ chainId, addresses })),
     bundler: (chain: Chain) => bundler ?? executionBundler(env, chain),
   };
   const api = createSkills(skillsOptions);
@@ -243,7 +261,7 @@ function createServer(
     },
     async (input) => {
       try {
-        return result(await dataRequest(env.DATA, "/tokens", input));
+        return result(await dataRequest(env, "/tokens", input));
       } catch (error) {
         return failure(error);
       }
@@ -259,7 +277,7 @@ function createServer(
     },
     async (input) => {
       try {
-        return result(await dataRequest(env.DATA, "/events", input));
+        return result(await dataRequest(env, "/events", input));
       } catch (error) {
         return failure(error);
       }
@@ -470,6 +488,12 @@ export function createWorker(
               options.client ??
               ((chain) => readClient(env, chain) as PublicClient),
             uniswapApiKey: env.UNISWAP_API_KEY ?? "",
+            tokenMetadata: (chainId, addresses) =>
+              dataRequest(
+                env,
+                "/tokens",
+                tokensInput.parse({ chainId, addresses }),
+              ),
           });
           const reference = await api.price({
             chain: price.network.slug,

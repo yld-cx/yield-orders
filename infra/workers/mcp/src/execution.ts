@@ -136,7 +136,7 @@ function validateExternalPlan(
       typeof details.deadline !== "number"
     )
       rejectPlan();
-    validateAgentSwap(
+    const { exactPermit } = validateAgentSwap(
       {
         chainId,
         mode: "wallet-router",
@@ -178,7 +178,9 @@ function validateExternalPlan(
           !isAddressEqual(token, market.asset.address) ||
           !isAddressEqual(spender, router) ||
           limit !== BigInt(amount) ||
-          expiration < Math.ceil(prepared.expiresAt / 1000)
+          (exactPermit
+            ? expiration !== Math.ceil(prepared.expiresAt / 1000)
+            : expiration < Math.ceil(prepared.expiresAt / 1000))
         )
           rejectPlan();
         permitted = true;
@@ -205,6 +207,7 @@ function validateExternalPlan(
         approvals++;
       }
     }
+    if (exactPermit && !permitted) rejectPlan();
   } else {
     const deployment = resolverDeploymentFor(chainId);
     if (

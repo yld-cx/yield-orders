@@ -2,6 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getMarketPrice } from "@/server/market-price";
 import { GET } from "@/app/api/market-price/route";
 import { displayReference, referenceAmount } from "@/lib/market-reference";
+import {
+  enrichReferenceTokens,
+  marketReference,
+  parseReferenceMetadata,
+  uniswapReference,
+} from "@yld-cx/sdk/uniswap";
 const a = "0x4200000000000000000000000000000000000006",
   b = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 const mocks = vi.hoisted(() => ({
@@ -35,6 +41,63 @@ beforeEach(() => {
   }));
 });
 describe("indicative references", () => {
+  it("shares USD sizing and canonical ticks between Product and SDK callers", async () => {
+    const base = { address: a, decimals: 18 } as const;
+    const quote = { address: b, decimals: 6 } as const;
+    const meta = (address: string, price_usd: string) => ({
+      address,
+      chainId: 8453,
+      status: "available",
+      geckoTerminal: { attributes: { price_usd, decimals: 2 } },
+    });
+    const metadata = parseReferenceMetadata(
+      { tokens: [{ ...meta(b, "1"), stale: true }, meta(a, "0.0002")] },
+      8453,
+    );
+    mocks.metadata.mockResolvedValue(metadata);
+    const [enrichedBase, enrichedQuote] = enrichReferenceTokens(
+      [base, quote],
+      metadata,
+    );
+    expect(enrichedBase).toEqual({ ...base, priceUsd: "0.0002" });
+    expect(referenceAmount(enrichedBase)).toBe(50_000n * 10n ** 18n);
+    expect(referenceAmount(enrichedQuote)).toBe(1000n);
+    mocks.price.mockImplementation(async ({ amount }) => ({
+      tokenIn: a,
+      tokenOut: b,
+      amountIn: amount,
+      estimatedAmountOut: String(BigInt(amount) / 5_000_000_000_000_000n),
+      priceImpact: 2,
+      quotedAt: 123,
+    }));
+    const fromProduct = await getMarketPrice("base", b, a);
+    const fromSdk = await uniswapReference(
+      { price: mocks.price },
+      8453,
+      enrichedQuote,
+      enrichedBase,
+      a,
+    );
+    expect(mocks.price.mock.calls.map(([request]) => request.amount)).toEqual(
+      [50_000n, 5000n, 500n, 50_000n, 5000n, 500n].map((amount) =>
+        String(amount * 10n ** 18n),
+      ),
+    );
+    expect(fromProduct).toMatchObject({
+      price: { amm: "0.0002" },
+      baseToken: a,
+      quoteToken: b,
+      source: "uniswap",
+      timestamp: 123,
+      baseTick: fromSdk.baseTick,
+    });
+    expect(
+      marketReference(8453, quote, base, {
+        referencePrice: fromSdk.referencePrice,
+        source: "explicit_reference_price",
+      }).baseTick,
+    ).toBe(fromSdk.baseTick);
+  });
   it("coalesces in-flight loads without retaining completed results", async () => {
     const values = await Promise.all(
       Array.from({ length: 8 }, () => getMarketPrice("base", a, b)),
@@ -46,8 +109,8 @@ describe("indicative references", () => {
     expect(values[0]).not.toHaveProperty("transaction");
     expect(values[0]).not.toHaveProperty("permitTransaction");
   });
-  it.each([undefined, -100, 1.99, 85.21])(
-    "prefers the AMM reference over metadata regardless of impact annotation %s",
+  it.each([undefined, -100, 0.99])(
+    "prefers the AMM reference over metadata at impact %s",
     async (impact) => {
       mocks.price.mockResolvedValue({
         tokenIn: a,

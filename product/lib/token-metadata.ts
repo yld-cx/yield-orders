@@ -1,5 +1,6 @@
 import type { NetworkId, TokenReference } from "@yld-cx/sdk";
 import { getNetwork } from "@yld-cx/sdk/ethereum";
+import { metadataUsdPrice, referenceMetadataPath } from "@yld-cx/sdk/uniswap";
 import { isAddress } from "viem";
 import { METADATA_ORIGIN } from "./endpoints";
 
@@ -62,9 +63,6 @@ export function compactToken(
   const address = meta.address.toLowerCase();
   const text = (v: unknown, max: number) =>
     typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined;
-  const gecko = meta.geckoTerminal as
-    { attributes?: { price_usd?: unknown } } | undefined;
-  const price = gecko?.attributes?.price_usd;
   return {
     ...fallbackToken(network, address),
     status:
@@ -74,14 +72,7 @@ export function compactToken(
     symbol: text(meta.symbol, 64) ?? fallbackToken(network, address).symbol,
     name: text(meta.name, 256) ?? "Token",
     imageUrl: tokenImageUrl(meta.imageUrl),
-    priceUsd:
-      typeof price === "string" &&
-      price.length <= 128 &&
-      /^\d+(\.\d+)?$/.test(price) &&
-      Number(price) > 0 &&
-      Number.isFinite(Number(price))
-        ? price
-        : undefined,
+    priceUsd: metadataUsdPrice(meta),
     fetchedAt: typeof meta.fetchedAt === "number" ? meta.fetchedAt : undefined,
     retryAfter:
       typeof meta.retryAfter === "number" ? meta.retryAfter : undefined,
@@ -112,7 +103,7 @@ export async function fetchTokenMetadata(
       groups.map(async (group) => {
         try {
           const response = await fetcher(
-            `${endpoint}/tokens?${new URLSearchParams({ chainId: String(chainId), addresses: group.join(",") })}`,
+            `${endpoint}${referenceMetadataPath(chainId, group)}`,
             { signal: AbortSignal.timeout(6000), cache: "no-store" },
           );
           if (!response.ok) throw new Error("Metadata unavailable");

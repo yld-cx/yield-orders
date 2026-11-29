@@ -8,6 +8,8 @@ const usdc = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 test("price and book use baseTick and fail when Uniswap is unavailable", async () => {
   const reference = {
     referencePrice: "3000",
+    baseToken: weth,
+    quoteToken: usdc,
     source: "uniswap",
     timestamp: Date.now(),
     baseTick: -196000,
@@ -50,5 +52,41 @@ test("price and book use baseTick and fail when Uniswap is unavailable", async (
       },
     }).book({ tokenA: weth, tokenB: usdc }),
     /Specify baseTick or referencePrice/,
+  );
+});
+
+test("a full-precision canonical reference round-trips in either token order", async () => {
+  const api = createSkills({
+    client: () => ({
+      getChainId: async () => 8453,
+      readContract: async ({ address, functionName }) => {
+        if (functionName === "decimals")
+          return address.toLowerCase() === weth ? 18 : 6;
+        return "Test token";
+      },
+    }),
+  });
+  const value = await api.price({
+    tokenA: weth,
+    tokenB: usdc,
+    baseTick: -196000,
+  });
+  assert.equal(value.baseToken, weth);
+  assert.equal(value.quoteToken.toLowerCase(), usdc);
+  const price = {
+    tokenA: usdc,
+    tokenB: weth,
+    referencePrice: value.referencePrice,
+  };
+  assert.equal((await api.price(price)).baseTick, value.baseTick);
+  const unrounded = value.referencePrice + "0".repeat(200);
+  assert.equal(
+    commandInputs.book.parse({ ...price, referencePrice: unrounded })
+      .referencePrice,
+    unrounded,
+  );
+  assert.equal(
+    (await api.price({ ...price, referencePrice: unrounded })).baseTick,
+    value.baseTick,
   );
 });

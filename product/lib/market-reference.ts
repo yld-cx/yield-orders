@@ -2,6 +2,9 @@ import { decimalFraction, formatRatio } from "@yld-cx/sdk/ethereum";
 export { referenceAmount } from "@yld-cx/sdk/uniswap";
 
 export interface MarketReference {
+  baseToken?: string;
+  quoteToken?: string;
+  source?: "uniswap" | "metadata" | "configured";
   price: {
     amm?: string;
     meta?: string;

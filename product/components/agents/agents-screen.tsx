@@ -20,9 +20,11 @@ import {
 } from "viem";
 import {
   coinbaseBatch,
+  coinbaseEntryPointDeposit,
   coinbaseOwnerBytes,
   coinbaseWalletAbi,
   coinbaseWalletFunds,
+  coinbaseWithdrawDeposit,
   isCoinbaseOwner,
 } from "@yld-cx/sdk/coinbase";
 import { explainError, getNetwork, tokenAmount } from "@yld-cx/sdk/ethereum";
@@ -432,29 +434,32 @@ function WalletAction({
   const wallet = useWalletClient({ chainId: chain.id });
   const [amount, setAmount] = useState("");
   const [asset, setAsset] = useState("");
-  const [eth, setEth] = useState(true);
+  const [fundingAsset, setFundingAsset] = useState<
+    "native" | "erc20" | "entrypoint"
+  >("native");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [hash, setHash] = useState<Hex>();
   const locked = useRef(false);
   const confirm = useRef<() => Promise<void>>(undefined);
   const funding = ["Deposit", "Withdraw"].includes(action);
-  const native = eth;
+  const fromEntryPoint = fundingAsset === "entrypoint";
+  const native = fundingAsset !== "erc20";
   const isToken = !native && isAddress(asset) && asset !== zeroAddress;
   const token = useToken(network.slug, asset, funding && isToken);
   const source = action === "Withdraw" ? account : main;
   const destination = action === "Deposit" ? account : main;
   const balance = useQuery({
-    queryKey: queryKeys.balance(
-      network.slug,
-      native ? zeroAddress : asset,
-      source,
-    ),
+    queryKey: fromEntryPoint
+      ? queryKeys.agentWalletDeposit(network.slug, account)
+      : queryKeys.balance(network.slug, native ? zeroAddress : asset, source),
     enabled: funding && (native || isToken),
     queryFn: () =>
-      native
-        ? rpc.getBalance({ address: source })
-        : sdk.balance(asset as Address, source),
+      fromEntryPoint
+        ? coinbaseEntryPointDeposit(rpc, account)
+        : native
+          ? rpc.getBalance({ address: source })
+          : sdk.balance(asset as Address, source),
   });
   const decimals = native
     ? chain.nativeCurrency.decimals
@@ -544,24 +549,28 @@ function WalletAction({
         if (decimals === undefined || !destination)
           throw new Error("Select the asset and destination");
         const raw = tokenAmount(amount, decimals);
-        const available = native
-          ? await rpc.getBalance({ address: source })
-          : await sdk.balance(asset as Address, source);
+        const available = fromEntryPoint
+          ? await coinbaseEntryPointDeposit(rpc, account, blockNumber)
+          : native
+            ? await rpc.getBalance({ address: source })
+            : await sdk.balance(asset as Address, source);
         if (raw <= 0n || raw > available)
           throw new Error(
             "Enter a positive amount within the available balance",
           );
-        const transfer = native
-          ? { to: destination, value: raw, data: "0x" as const }
-          : {
-              to: asset as Address,
-              value: 0n,
-              data: encodeFunctionData({
-                abi: erc20Abi,
-                functionName: "transfer",
-                args: [destination, raw],
-              }),
-            };
+        const transfer = fromEntryPoint
+          ? coinbaseWithdrawDeposit(main, raw)
+          : native
+            ? { to: destination, value: raw, data: "0x" as const }
+            : {
+                to: asset as Address,
+                value: 0n,
+                data: encodeFunctionData({
+                  abi: erc20Abi,
+                  functionName: "transfer",
+                  args: [destination, raw],
+                }),
+              };
         if (!native) {
           const { data } = await rpc.call({ account: source, ...transfer });
           if (
@@ -703,19 +712,27 @@ function WalletAction({
         {creation && <code className="break-all text-sm">{account}</code>}
         {funding && (
           <>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button
-                variant={eth ? "default" : "outline"}
-                onClick={() => setEth(true)}
+                variant={fundingAsset === "native" ? "default" : "outline"}
+                onClick={() => setFundingAsset("native")}
               >
                 {chain.nativeCurrency.symbol}
               </Button>
               <Button
-                variant={eth ? "outline" : "default"}
-                onClick={() => setEth(false)}
+                variant={fundingAsset === "erc20" ? "default" : "outline"}
+                onClick={() => setFundingAsset("erc20")}
               >
                 ERC-20
               </Button>
+              {action === "Withdraw" && (
+                <Button
+                  variant={fromEntryPoint ? "default" : "outline"}
+                  onClick={() => setFundingAsset("entrypoint")}
+                >
+                  EntryPoint deposit
+                </Button>
+              )}
             </div>
             {!native && (
               <TokenSelector

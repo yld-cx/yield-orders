@@ -10,7 +10,7 @@ import {
 import { entryPoint06Abi, entryPoint06Address } from "viem/account-abstraction";
 import { networks } from "./ethereum/networks.ts";
 
-// Published Coinbase Smart Wallet v1.1 deployment, verified against Base.
+// Coinbase Smart Wallet v1.1
 export const coinbaseWalletDeployment = {
   version: "1.1",
   factory: "0xBA5ED110eFDBa3D005bfC882d75358ACBbB85842",
@@ -149,15 +149,35 @@ export async function coinbaseWalletFunds(
 ) {
   const [balance, deposit] = await Promise.all([
     client.getBalance({ address, blockNumber }),
-    client.readContract({
-      address: entryPoint06Address,
-      abi: entryPoint06Abi,
-      functionName: "balanceOf",
-      args: [address],
-      blockNumber,
-    }),
+    coinbaseEntryPointDeposit(client, address, blockNumber),
   ]);
   return { balance, deposit };
+}
+
+export function coinbaseEntryPointDeposit(
+  client: PublicClient,
+  address: Address,
+  blockNumber?: bigint,
+) {
+  return client.readContract({
+    address: entryPoint06Address,
+    abi: entryPoint06Abi,
+    functionName: "balanceOf",
+    args: [address],
+    blockNumber,
+  });
+}
+
+export function coinbaseWithdrawDeposit(recipient: Address, amount: bigint) {
+  return {
+    to: entryPoint06Address,
+    value: 0n,
+    data: encodeFunctionData({
+      abi: entryPoint06Abi,
+      functionName: "withdrawTo",
+      args: [recipient, amount],
+    }),
+  };
 }
 
 export function coinbaseBatch(
