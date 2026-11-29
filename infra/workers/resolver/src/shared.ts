@@ -10,7 +10,7 @@ import { SwapError } from "@yld-cx/sdk/uniswap";
 import type { RpcEnv } from "../../rpc.ts";
 
 export interface Env extends RpcEnv {
-  DB: D1Database;
+  DATA?: Fetcher;
   DATA_ORIGIN?: string;
   RESOLVER_ENABLED?: string;
   DRY_RUN?: string;

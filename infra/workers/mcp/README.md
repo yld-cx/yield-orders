@@ -57,7 +57,11 @@ Connect `yld-cx/yield-orders` through Cloudflare Workers & Pages → GitHub and 
 
 [Cloudflare build watch paths](https://developers.cloudflare.com/workers/ci-cd/builds/build-watch-paths/)
 
-Connect to `https://mcp.yld.cx` for market discovery, price and book tools, balances, portfolio, quote, preparation, simulation and status. The `tokens` and `events` tools read indexed data through the Data Worker. Token metadata keeps its existing one-hour cache policy, event pages are cached for five minutes, and the canonical Uniswap reference behind `GET /price?chainId=8453&tokenA=...&tokenB=...` is cached for 30 seconds. `price` and `book` use that reference through a Worker loopback. Returned `referencePrice` values are `quoteToken` per `baseToken` in ascending address order. Pass the returned price or `baseTick` back into a request in either token order. Each book is a live bounded window.
+Connect to `https://mcp.yld.cx` for market discovery, prices, balances, portfolio, quotes, unsigned plans, simulation, and status. Use `markets` to discover markets and `book` to read a live liquidity window.
+
+Public and authenticated clients both get the optional Skills data tools. `tokens` reads metadata and indicative USD prices, `events` reads indexed history with cursor pagination, and `ticks` scans active indexed liquidity across chains and directional markets with page wraparound. Confirm indexed results with `book` and simulation before execution. Token metadata keeps its one-hour cache policy, and successful event and tick pages are cached for five minutes. [Data Worker API and tick parameters](../data/README.md#active-ticks)
+
+The canonical Uniswap reference behind `GET /price?chainId=8453&tokenA=...&tokenB=...` is cached for 30 seconds. `price` and `book` use that reference through a Worker loopback. Returned `referencePrice` values are `quoteToken` per `baseToken` in ascending address order. Pass the returned price or `baseTick` back into a request in either token order.
 
 | Request | Quota | Key |
 | --- | --- | --- |

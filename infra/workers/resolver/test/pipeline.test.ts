@@ -17,10 +17,7 @@ import core from "@yld-cx/ethereum-protocol/deployments/config.json" with { type
 import { chainConfig, LIMITS } from "../src/config.ts";
 import manifest from "@yld-cx/ethereum-protocol/deployments/resolver.json" with { type: "json" };
 import { resolveChain } from "../src/execute.ts";
-import { reservePending } from "../src/pending.ts";
 import { Subrequests } from "../src/subrequests.ts";
-import { discoverTicks } from "../src/ticks.ts";
-import { testDatabase } from "./database.ts";
 import type { Env } from "../src/shared.ts";
 
 const A = "0x1111111111111111111111111111111111111111" as const,
@@ -96,11 +93,9 @@ for (const [name, options] of Object.entries({
   empty: { empty: true },
   live: { live: true, withKey: true },
   limitedBudget: { live: true, withKey: true, requestBudget: 22 },
-  expiredPending: { live: true, withKey: true, expired: true },
   existingPending: {
     live: true,
     withKey: true,
-    expired: true,
     initialPending: 8,
   },
   changedNonce: { live: true, withKey: true, finalNonce: 8 },
@@ -108,7 +103,7 @@ for (const [name, options] of Object.entries({
   ranked: { competing: true },
   freshReference: { freshReference: true },
 }))
-  test(`D1 resolver pipeline: ${name}`, async (t) => {
+  test(`Stateless resolver pipeline: ${name}`, async (t) => {
     const now = Date.now();
     t.mock.method(Date, "now", () => now);
     const {
@@ -123,7 +118,6 @@ for (const [name, options] of Object.entries({
       withKey = false,
       live = false,
       requestBudget = LIMITS.externalRequests,
-      expired = false,
       initialPending = 7,
       finalNonce = 7,
       ambiguousBroadcast = false,
@@ -141,7 +135,6 @@ for (const [name, options] of Object.entries({
       withKey?: boolean;
       live?: boolean;
       requestBudget?: number;
-      expired?: boolean;
       initialPending?: number;
       finalNonce?: number;
       ambiguousBroadcast?: boolean;
@@ -160,55 +153,83 @@ for (const [name, options] of Object.entries({
       metrics.push(JSON.parse(line)),
     );
     const requests: { endpoint: string; body: Record<string, unknown> }[] = [];
-    const { db, putTick, sqlite } = testDatabase();
     const sent: Hex[] = [];
     const dataOrigin = "https://data.test";
     let metadataReads = 0;
     let assetPrice = 2n;
-    const block = 100n;
+    let nonceChecks = 0;
+    let rpcRequests = 0;
     t.mock.method(
       globalThis,
       "fetch",
       async (url: string | URL, options?: RequestInit) => {
         const requestUrl = new URL(String(url));
-        if (requestUrl.origin === dataOrigin) {
-          metadataReads++;
-          assert.equal(requestUrl.pathname, "/tokens");
-          assert.equal(requestUrl.searchParams.get("chainId"), "1");
-          assert.ok(
-            requestUrl.searchParams.get("addresses")?.includes(A.toLowerCase()),
-          );
-          return Response.json({
-            tokens: freshReference
-              ? [{
-                  chainId: 1,
-                  address: A,
-                  status: "available",
-                  geckoTerminal: { attributes: { price_usd: "5000" } },
-                }]
-              : [],
-          });
-        }
         if (["rpc.test", "fallback.rpc.test"].includes(requestUrl.host)) {
-          const [request] = JSON.parse(String(options?.body));
-          assert.equal(request.method, "eth_sendRawTransaction");
-          const signed = request.params[0] as Hex;
-          assert.equal(parseTransaction(signed).nonce, 7);
           assert.equal(
-            parseTransaction(signed).to?.toLowerCase(),
-            RESOLVER.toLowerCase(),
+            requestUrl.host,
+            "rpc.test",
+            "nonce checks and broadcast use the primary endpoint",
           );
-          const record = sqlite.prepare("SELECT meta FROM state").get();
-          const pending = JSON.parse(String(record?.meta));
-          assert.equal(pending.hash, keccak256(signed));
-          assert.equal(pending.nonce, 7);
-          assert.equal(pending.submittedBlock, block.toString());
-          sent.push(signed);
-          if (ambiguousBroadcast)
-            return new Response("Ambiguous", { status: 503 });
-          return Response.json([
-            { jsonrpc: "2.0", id: request.id, result: keccak256(signed) },
-          ]);
+          rpcRequests++;
+          const requests = JSON.parse(String(options?.body));
+          const phase = nonceChecks;
+          if (
+            requests.some(
+              ({ method }: { method: string }) =>
+                method === "eth_getTransactionCount",
+            )
+          )
+            nonceChecks++;
+          if (requests[0].method === "eth_sendRawTransaction") {
+            assert.equal(requests.length, 1);
+            const signed = requests[0].params[0] as Hex;
+            assert.equal(parseTransaction(signed).nonce, 7);
+            assert.equal(
+              parseTransaction(signed).to?.toLowerCase(),
+              RESOLVER.toLowerCase(),
+            );
+            sent.push(signed);
+            if (ambiguousBroadcast)
+              return new Response("Ambiguous", { status: 503 });
+            return Response.json([
+              { jsonrpc: "2.0", id: requests[0].id, result: keccak256(signed) },
+            ]);
+          }
+          return Response.json(
+            requests.map(
+              ({
+                id,
+                method,
+                params,
+              }: {
+                id: number;
+                method: string;
+                params: string[];
+              }) => {
+                let result: string;
+                if (method === "eth_chainId") result = "0x1";
+                else if (method === "eth_getBalance")
+                  result = "0xde0b6b3a7640000";
+                else {
+                  assert.equal(method, "eth_getTransactionCount");
+                  assert.equal(
+                    params[0].toLowerCase(),
+                    privateKeyToAccount(TEST_KEY).address.toLowerCase(),
+                  );
+                  const nonce =
+                    (ambiguousBroadcast && sent.length) || phase === 0
+                      ? params[1] === "pending"
+                        ? sent.length
+                          ? 8
+                          : initialPending
+                        : 7
+                      : finalNonce;
+                  result = `0x${nonce.toString(16)}`;
+                }
+                return { jsonrpc: "2.0", id, result };
+              },
+            ),
+          );
         }
         const endpoint = requestUrl.pathname.split("/").at(-1)!;
         assert.equal(
@@ -332,7 +353,6 @@ for (const [name, options] of Object.entries({
       priceX128: priceAtTick(promising ? 6700 : 7000),
       availableSupply: 10n ** 20n,
     };
-    if (!empty) putTick(1, tick);
     const other = {
       ...tick,
       id: 98n,
@@ -340,29 +360,14 @@ for (const [name, options] of Object.entries({
       priceX128: priceAtTick(-1000),
       availableSupply: 10n ** 18n,
     };
-    if (competing) putTick(1, other, true, 1);
-    putTick(8453, { ...tick, id: 100n });
-    putTick(1, { ...tick, id: 101n, availableSupply: 0n });
     const reads: bigint[][] = [];
     const groups: string[][] = [];
     let simulations = 0;
-    let nonceReads = 0;
     const rpc = {
       getChainId: async () => 1,
       getCode: async () => "0x6000",
       getBalance: async () => 10n ** 18n,
-      getBlockNumber: async () => block,
-      getTransactionCount: async ({ blockTag }: { blockTag: string }) => {
-        const phase = Math.floor(nonceReads++ / 2);
-        return phase === 0
-          ? blockTag === "pending"
-            ? initialPending
-            : 7
-          : finalNonce;
-      },
-      getTransactionReceipt: async () => {
-        throw new Error("No known receipt");
-      },
+      getBlockNumber: async () => 100n,
       estimateFeesPerGas: async () => ({
         maxFeePerGas: 1000000n,
         maxPriorityFeePerGas: 1n,
@@ -486,7 +491,28 @@ for (const [name, options] of Object.entries({
       estimateContractGas: async () => 2500000n,
     } as unknown as PublicClient;
     const env: Env = {
-      DB: db,
+      DATA: {
+        async fetch(request: Request) {
+          const url = new URL(request.url);
+          metadataReads++;
+          assert.equal(url.origin, dataOrigin);
+          assert.equal(url.pathname, "/tokens");
+          assert.equal(url.searchParams.get("chainId"), "1");
+          assert.ok(url.searchParams.get("addresses")?.includes(A));
+          return Response.json({
+            tokens: freshReference
+              ? [
+                  {
+                    chainId: 1,
+                    address: A,
+                    status: "available",
+                    geckoTerminal: { attributes: { price_usd: "5000" } },
+                  },
+                ]
+              : [],
+          });
+        },
+      } as Fetcher,
       DATA_ORIGIN: dataOrigin,
       RPC_URLS: ambiguousBroadcast
         ? JSON.stringify({
@@ -498,65 +524,48 @@ for (const [name, options] of Object.entries({
       MIN_EXPECTED_NET_USD: threshold,
       ...(withKey ? { RESOLVER_SIGNING_KEY: TEST_KEY } : {}),
     };
-    if (expired) {
-      assert.ok(
-        await reservePending(db, 1, privateKeyToAccount(TEST_KEY).address, {
-          hash: `0x${"a".repeat(64)}`,
-          nonce: 7,
-          submittedBlock: (block - 3n).toString(),
-          createdAt: now,
-          resolver: RESOLVER,
-          expectedBitmap: "1",
-          expectedGross: "100",
-          expectedGasCost: "10",
-        }),
-      );
-    }
     const subrequests = new Subrequests(requestBudget);
-    const run = async (budget = subrequests) => {
-      const selected = await discoverTicks(db, [1], 0);
-      await resolveChain(
+    const run = (budget = subrequests) =>
+      resolveChain(
         env,
         "ethereum",
-        selected.map(({ tick }) => tick),
+        empty ? [] : competing ? [other, tick] : [tick],
         { client: rpc, subrequests: budget },
       );
-    };
     if (failedImmutable) {
       await assert.rejects(run, /Resolver immutable mismatch/);
       assert.equal(requests.length, 0);
       assert.equal(sent.length, 0);
       return;
     }
-    if (ambiguousBroadcast) {
-      await assert.rejects(run, { status: 503 });
-      assert.equal(sent.length, 2);
-      assert.equal(sent[0], sent[1]);
-      const count = nonceReads;
-      await run();
-      assert.equal(sent.length, 2);
-      assert.equal(
-        nonceReads,
-        count,
-        "ambiguous journal blocks even before a new nonce read",
-      );
-    } else {
-      await run();
-      assert.equal(
-        sent.length,
-        live && initialPending === 7 && finalNonce === 7 ? 1 : 0,
-      );
-    }
+    await run();
     assert.equal(
-      sqlite.prepare("SELECT count(*) AS n FROM state").get()?.n,
-      sent.length ? 1 : 0,
+      sent.length,
+      live && initialPending === 7 && finalNonce === 7 ? 1 : 0,
     );
-    if (expired)
-      assert.ok(
-        metrics.some(
-          (m) => m.type === "resolver_receipt" && m.status === "unresolved",
-        ),
+    if (sent.length) {
+      const submission = metrics.find(
+        ({ type }) =>
+          type ===
+          (ambiguousBroadcast
+            ? "resolver_submission_uncertain"
+            : "resolver_submitted"),
       );
+      assert.equal(submission?.hash, keccak256(sent[0]));
+      assert.equal(submission?.nonce, 7);
+      assert.ok(BigInt(String(submission?.net)) > 0n);
+    }
+    if (ambiguousBroadcast) {
+      const count = nonceChecks;
+      await run();
+      assert.equal(sent.length, 1);
+      assert.equal(
+        nonceChecks,
+        count + 1,
+        "a later attempt checks the pending nonce again",
+      );
+      assert.ok(metrics.some(({ type }) => type === "external_pending_nonce"));
+    }
     const swapCount = requests.filter((r) => r.endpoint === "swap").length;
     const eligible =
       promising &&
@@ -569,7 +578,7 @@ for (const [name, options] of Object.entries({
     assert.ok(requests.length <= LIMITS.quoteRequests);
     assert.equal(
       subrequests.remaining,
-      requestBudget - requests.length - sent.length - metadataReads,
+      requestBudget - requests.length - rpcRequests - metadataReads,
     );
     assert.equal(metadataReads, empty || initialPending !== 7 ? 0 : 1);
     if (empty || initialPending !== 7) {

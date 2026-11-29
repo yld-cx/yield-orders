@@ -8,6 +8,7 @@ import {
 } from "@yld-cx/sdk";
 import { DEFAULT_NETWORK } from "@yld-cx/sdk/ethereum";
 import { DEFAULT_SWAP_SLIPPAGE, MAX_SWAP_SLIPPAGE } from "@yld-cx/sdk/uniswap";
+import { dataInputs } from "./data.ts";
 
 export const Operation = {
   Provide: "provide",
@@ -250,6 +251,7 @@ export function commandInputsFor(defaultChain: string) {
         ({ hash, userOperationHash }) => !!hash !== !!userOperationHash,
         "Specify one transaction or UserOperation hash",
       ),
+    ...dataInputs,
   };
 }
 
@@ -283,4 +285,9 @@ export const descriptions: Record<Command, string> = {
     "Prepare and dry-run an operation with the actual sender. Include approvals if the RPC supports eth_simulateV1.",
   status:
     "Read a transaction receipt and protocol events, or check whether its hash is pending or unknown.",
+  tokens: "Read indexed token metadata, logos and indicative USD prices.",
+  events:
+    "Read filtered indexed Yield Orders history. Use nextCursor to paginate.",
+  ticks:
+    "Scan indexed active liquidity across markets. Use markets for market discovery and book for live liquidity.",
 };

@@ -7,7 +7,10 @@ import {
 } from "@yld-cx/sdk/uniswap";
 import type { Address } from "viem";
 import { LIMITS } from "./config.ts";
-import { errorKind, log } from "./shared.ts";
+import { errorKind, log, type Env } from "./shared.ts";
+import { readData } from "./data.ts";
+import type { Subrequests } from "./subrequests.ts";
+import type { TicksResponse } from "../../../../skills/src/data-query.ts";
 
 export interface Tick {
   id: bigint;
@@ -18,67 +21,58 @@ export interface Tick {
 }
 
 export async function discoverTicks(
-  db: D1Database,
+  env: Env,
+  subrequests: Subrequests,
   chainIds: number[],
-  slot: number,
+  page: number,
+  signal: AbortSignal,
 ): Promise<{ chainId: number; tick: Tick }[]> {
   if (!chainIds.length) return [];
-  const pageSize = LIMITS.batch;
-  // The data worker stores uint256 values as canonical decimal strings.
-  const { results } = await db
-    .prepare(
-      `WITH ranked AS (
-        SELECT id, chain_id, meta,
-          lower(json_extract(meta, '$.asset')) AS asset,
-          lower(json_extract(meta, '$.quote')) AS quote,
-          ROW_NUMBER() OVER (
-            PARTITION BY chain_id,
-              lower(json_extract(meta, '$.asset')),
-              lower(json_extract(meta, '$.quote'))
-            ORDER BY length(json_extract(meta, '$.priceX128')),
-              json_extract(meta, '$.priceX128'), id
-          ) AS rank
-        FROM ticks
-        WHERE chain_id IN (${chainIds.map(() => "?").join(", ")})
-          AND json_extract(meta, '$.active') = 1
-          AND json_extract(meta, '$.availableSupply') <> '0'
-      ), candidates AS (
-        SELECT id, chain_id, meta,
-          ROW_NUMBER() OVER (ORDER BY rank, chain_id, asset, quote) - 1 AS position,
-          COUNT(*) OVER () AS total
-        FROM ranked
-      )
-      SELECT id, chain_id, meta FROM candidates
-      WHERE position / ${pageSize} = ? % ((total + ${pageSize} - 1) / ${pageSize})
-      ORDER BY position LIMIT ${pageSize}`,
-    )
-    .bind(...chainIds, slot)
-    .all<{ id: string; chain_id: number; meta: string }>();
-  return results.flatMap(({ id, chain_id: chainId, meta }) => {
-    try {
-      const tick = JSON.parse(meta);
-      return [
-        {
-          chainId,
-          tick: {
-            id: BigInt(tick.tickId),
-            asset: address(tick.asset),
-            quote: address(tick.quote),
-            priceX128: BigInt(tick.priceX128),
-            availableSupply: BigInt(tick.availableSupply),
+  const { ticks } = (await readData(
+    env,
+    subrequests,
+    "/ticks",
+    {
+      chainIds,
+      page,
+      groupBy: "market",
+      sort: "priceX128",
+      order: "asc",
+      limit: LIMITS.batch,
+    },
+    signal,
+  )) as TicksResponse;
+  if (!Array.isArray(ticks) || ticks.length > LIMITS.batch)
+    throw new Error("Invalid tick page");
+  return ticks.flatMap(
+    ({ tickId, chainId, asset, quote, priceX128, availableSupply, active }) => {
+      if (!chainIds.includes(chainId) || active !== true) return [];
+      try {
+        const supply = BigInt(availableSupply);
+        if (supply <= 0n) return [];
+        return [
+          {
+            chainId,
+            tick: {
+              id: BigInt(tickId),
+              asset: address(asset),
+              quote: address(quote),
+              priceX128: BigInt(priceX128),
+              availableSupply: supply,
+            },
           },
-        },
-      ];
-    } catch (error) {
-      log({
-        type: "tick_index_row_skipped",
-        chainId,
-        id,
-        error: errorKind(error),
-      });
-      return [];
-    }
-  });
+        ];
+      } catch (error) {
+        log({
+          type: "tick_index_row_skipped",
+          chainId,
+          id: tickId,
+          error: errorKind(error),
+        });
+        return [];
+      }
+    },
+  );
 }
 
 export function estimatedSurplus(

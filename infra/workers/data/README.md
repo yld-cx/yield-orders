@@ -1,12 +1,10 @@
 # YLD data Worker
 
-Cloudflare Worker + D1 for token metadata, prices, and protocol events on [supported networks](../../../protocol/ethereum/README.md#deployments). Requires Node.js 24+.
+Cloudflare Worker + D1 for token metadata, prices, protocol events, and active ticks on [supported networks](../../../protocol/ethereum/README.md#deployments). Requires Node.js 24+.
 
 Indexing runs on the `triggers.crons` schedule in `wrangler.jsonc` and rotates through the chains in the deployment manifest, one chain per invocation. Each run uses a per-chain lease and shares a 50-subrequest budget across RPC and D1, with capacity reserved for persistence, retention and lease release.
 
 A fresh database starts at each chain's first observed head unless `startBlock` is set. Each chunk saves events, changed ticks, and its checkpoint together. Failed log requests can retry with smaller ranges, and later runs resume from the saved checkpoint. Each turn deletes one batch of expired events for the selected chain.
-
-The `ticks` table stores complete `getTick()` snapshots keyed by `chainId:tickId`. The Worker deduplicates affected IDs across each chunk and reads them via multicall at the confirmed end block. The row timestamp comes from that block. Bigints are stored as decimal strings, and ticks with zero available supply are retained with `active: false`. Existing installations fill the index as relevant events are synchronized after their saved checkpoint, without resuming earlier ranges.
 
 ## Local
 
@@ -63,7 +61,7 @@ Connect `yld-cx/yield-orders` through Cloudflare Workers & Pages → GitHub. Cho
 | Branch         | `main`                                                                                     |
 | Preview builds | Disabled                                                                                   |
 | Root directory | `infra/workers/data`                                                                       |
-| Watch paths    | `infra/workers/data/*`, `infra/workers/rpc.ts`, `product/packages/sdk/src/ethereum/rpc.ts` |
+| Watch paths    | `infra/workers/data/*`, `infra/workers/rpc.ts`, `product/packages/sdk/src/ethereum/rpc.ts`, `skills/src/data-query.ts` |
 | Build command  | `npm run check`                                                                            |
 | Deploy command | `npm run deploy`                                                                           |
 | Node version   | 24 (`.node-version`)                                                                       |
@@ -91,4 +89,12 @@ curl --request POST \
 
 Keep SQL parameterized and cache query results on the server. There is no custom SQL endpoint in the Worker.
 
-Successful event pages are served with a five-minute cache lifetime. The cache key includes filters and the pagination cursor.
+Successful event and tick pages are cached for five minutes.
+
+### Active ticks
+
+`GET /ticks` lists indexed ticks with available supply. Check live liquidity with `book` before trading.
+
+```sh
+curl -L 'http://localhost:8787/ticks?chainIds=8453&sort=priceX128&order=asc&groupBy=market&limit=8&page=0'
+```

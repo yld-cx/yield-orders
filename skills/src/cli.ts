@@ -81,14 +81,23 @@ try {
     const input = Object.fromEntries(
       Object.entries(properties).flatMap(([key, field]) => {
         const value = values[dasherize(key)];
+        const schema =
+          typeof field === "object" && field.type === "array"
+            ? field.items
+            : field;
+        const numeric =
+          typeof schema === "object" &&
+          !Array.isArray(schema) &&
+          (schema.type === "integer" || schema.type === "number");
         return value === undefined
           ? []
           : [
               [
                 key,
-                typeof field === "object" &&
-                (field.type === "integer" || field.type === "number")
-                  ? Number(value)
+                numeric
+                  ? Array.isArray(value)
+                    ? value.map(Number)
+                    : Number(value)
                   : value,
               ],
             ];

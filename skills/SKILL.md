@@ -18,7 +18,7 @@ Yield Orders is a permissionless market for fixed-price swaps and fixed-term liq
 
 ## Integrations
 
-- **MCP** offers hosted tools with Uniswap integration. The public endpoint includes `tokens` for indexed token metadata and `events` for protocol history. An authenticated Agent Wallet connection adds `wallet` to check wallet status and `execute` to request confirmation and submit. [Public MCP endpoint](https://mcp.yld.cx) · [MCP documentation](https://github.com/yld-cx/yield-orders/tree/main/infra/workers/mcp) · [Agent Wallet setup](https://yld.cx/agents)
+- **MCP** offers hosted tools with Uniswap integration. An authenticated Agent Wallet connection adds `wallet` to check wallet status and `execute` to request confirmation and submit. [Public MCP endpoint](https://mcp.yld.cx) · [MCP documentation](https://github.com/yld-cx/yield-orders/tree/main/infra/workers/mcp) · [Agent Wallet setup](https://yld.cx/agents)
 - **CLI** runs locally and returns JSON. Use `npx @yld-cx/skills --help` to discover commands.
 - **TypeScript API** exposes the same local operations through `createSkills()`. Use an external wallet to sign and submit plans from the CLI or API.
 
@@ -43,6 +43,16 @@ npx @yld-cx/skills quote --chain base --operation rent --tick-id "$TICK_ID" --am
 The book scans an explicit price grid and term. Inspect `window.complete`, bids, asks and each level's available quantity. A successful empty window means no discovered ticks in that window. Defaults are 100 ticks per step and seven days. The example uses an illustrative base tick. Omit it to use a live reference when available. Change `--base-tick`, `--radius` or `--duration-days` to explore more levels. Canonical ticks use ascending token-address order. Direction 1 uses the negative of the canonical tick. Pass negative values with `=`, as in `--base-tick=-196000`. A returned `referencePrice` is `quoteToken` per `baseToken` in ascending address order. Pass it through `--reference-price` or use the returned `--base-tick` in either token order. A new Limit quote takes `--token-a`, `--token-b`, `--asset`, `--price`, `--duration-days` and `--amount` in place of `--tick-id`. The price is in Quote per deposited Asset.
 
 Use Swap and Rent quotes to evaluate the same liquidity with different outcomes. Choose explicit caps after reviewing a quote. For Repay, quote by `--position-id` and leave headroom for the increase in accrued yield until inclusion. The latest chain timestamp determines availability. Quotes can change with settlement or competing transactions.
+
+### Optional indexed data
+
+All three integrations offer `tokens` for metadata and indicative USD prices, `events` for indexed protocol history with `nextCursor`, and `ticks` to scan indexed active liquidity across markets. Event and tick pages are cached for five minutes. Tick pages start at zero and wrap. Use `groupBy: "market"` to interleave directional markets by rank. Confirm any candidate with `book` and simulation before trading. [Tick filters and pagination](https://github.com/yld-cx/yield-orders/tree/main/infra/workers/data#active-ticks)
+
+```sh
+npx @yld-cx/skills tokens --chain-id 8453 --addresses "$ASSET"
+npx @yld-cx/skills events --chain-id 8453 --event-names Supplied --limit 10
+npx @yld-cx/skills ticks --chain-ids 8453 --group-by market --limit 8 --page 0
+```
 
 ## Prepare, simulate and submit
 

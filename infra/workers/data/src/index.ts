@@ -1,5 +1,6 @@
 import { getTokens } from "./tokens.ts";
 import { getEvents } from "./events.ts";
+import { canonicalTicks, getTicks, tickQuery } from "./ticks.ts";
 import { synchronize } from "./sync.ts";
 import { errorKind, HttpError, log, type Env } from "./shared.ts";
 
@@ -60,6 +61,17 @@ export default {
         const events = await getEvents(url.searchParams, env);
         headers.set("cache-control", "public, max-age=300, s-maxage=300");
         return response(events);
+      }
+      if (url.pathname === "/ticks") {
+        const query = tickQuery(url.searchParams);
+        const canonical = canonicalTicks(query);
+        if (url.search !== `?${canonical}`) {
+          headers.set("location", `/ticks?${canonical}`);
+          return new Response(null, { status: 308, headers });
+        }
+        const ticks = await getTicks(query, env);
+        headers.set("cache-control", "public, max-age=300, s-maxage=300");
+        return response(ticks);
       }
       return response({ error: "Not found" }, 404);
     } catch (error) {

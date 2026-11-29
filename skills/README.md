@@ -4,7 +4,7 @@ Yield Orders agent instructions, CLI, and TypeScript API. Read the Skill for pro
 
 [Yield Orders app](https://yld.cx) · [Source code](https://github.com/yld-cx/yield-orders)
 
-- **Hosted MCP** connects agents to Yield Orders and Uniswap without a local API key. It adds indexed metadata and history through `tokens` and `events`. An authenticated Agent Wallet connection adds `wallet` and `execute` for optional execution with confirmation. [Public MCP endpoint](https://mcp.yld.cx) · [MCP documentation](https://github.com/yld-cx/yield-orders/tree/main/infra/workers/mcp) · [Agent Wallet setup](https://yld.cx/agents)
+- **Hosted MCP** connects agents to Yield Orders and Uniswap without a local API key. It shares the `tokens`, `events`, and `ticks` tools with the CLI and TypeScript API. An authenticated Agent Wallet connection adds `wallet` and `execute` for optional execution with confirmation. [Public MCP endpoint](https://mcp.yld.cx) · [MCP documentation](https://github.com/yld-cx/yield-orders/tree/main/infra/workers/mcp) · [Agent Wallet setup](https://yld.cx/agents)
 - **CLI** is a local JSON interface for scripts and agents.
 - **TypeScript API** provides the same operations in Node.js and Cloudflare Workers via `createSkills()`. Both package interfaces produce unsigned plans for an external wallet.
 
@@ -27,6 +27,8 @@ const liquidity = await yld.book({
 ```
 
 The API and CLI provide `protocol`, `networks`, `markets`, `price`, `book`, `balances`, `portfolio`, `quote`, `prepare`, `simulate` and `status`. `createSkills` uses the selected chain's viem default RPC unless you supply a custom public client. The CLI tries `YLD_RPC_URL` first and falls back to viem's default on remote RPC failures. Loopback endpoints stay pinned for local fork work. Skills returns ordered unsigned calls with JSON-safe amounts. Use an external wallet to authorize and submit them.
+
+`tokens` reads indexed metadata and indicative USD prices. `events` returns indexed history and `nextCursor`. Use `ticks` for an optional scan of active tick snapshots across markets. Its zero-based pages wrap, and successful event and tick pages are cached for five minutes. Verify liquidity with `book` and simulation before trading. The API defaults to the public Data Worker. Supply `dataFetch` and optionally `dataOrigin` to use a different transport. [Data API and tick parameters](https://github.com/yld-cx/yield-orders/tree/main/infra/workers/data#active-ticks)
 
 Skills uses a locally configured Uniswap API key with USD metadata from the public Data Worker. When a local key is absent, it reads indicative prices from hosted MCP. Set `UNISWAP_API_KEY` for local Uniswap calls in the CLI or pass `uniswapApiKey` to `createSkills()` to quote, prepare, or simulate `market_swap` and `resolve`.
 

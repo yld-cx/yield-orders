@@ -20,6 +20,7 @@ import {
   publicBundlerUrl,
   type Command,
   type CommandInput,
+  type DataOptions,
   type SkillsOptions,
   type PriceReference,
 } from "@yld-cx/skills";
@@ -37,12 +38,6 @@ import { createBundlerClient } from "viem/account-abstraction";
 import { DEFAULT_NETWORK, getNetwork, networks } from "@yld-cx/sdk/ethereum";
 import { canonicalPair } from "@yld-cx/sdk/registry";
 import { address as tokenAddress } from "@yld-cx/sdk/uniswap";
-import {
-  dataRequest,
-  eventsInput,
-  tokensInput,
-  type DataBindings,
-} from "./data.ts";
 import { z } from "zod";
 import { rpcUrls, type RpcEnv } from "../../rpc.ts";
 import {
@@ -63,7 +58,9 @@ import {
   type WalletAuthorization,
 } from "./execution.ts";
 
-interface Env extends RpcEnv, DataBindings {
+interface Env extends RpcEnv {
+  DATA?: Fetcher;
+  DATA_ORIGIN?: string;
   MCP_RATE_LIMIT: RateLimit;
   SIGNER_RATE_LIMIT: RateLimit;
   ACCOUNT_RATE_LIMIT: RateLimit;
@@ -207,6 +204,17 @@ type AuthorizedWallet = ConnectedWallet & {
   authorization: WalletAuthorization;
 };
 
+function dataOptions(env: Env): DataOptions {
+  return {
+    dataOrigin: env.DATA_ORIGIN ?? "",
+    dataFetch: async (request) => {
+      if (!env.DATA)
+        throw new Error("Data Worker service binding is unavailable");
+      return env.DATA.fetch(request);
+    },
+  };
+}
+
 function createServer(
   env: Env,
   modern: boolean,
@@ -224,8 +232,7 @@ function createServer(
     account: wallet?.account,
     referencePrice,
     uniswapApiKey: env.UNISWAP_API_KEY ?? "",
-    tokenMetadata: (chainId: number, addresses: readonly string[]) =>
-      dataRequest(env, "/tokens", tokensInput.parse({ chainId, addresses })),
+    ...dataOptions(env),
     bundler: (chain: Chain) => bundler ?? executionBundler(env, chain),
   };
   const api = createSkills(skillsOptions);
@@ -267,38 +274,6 @@ function createServer(
       },
     );
   }
-  server.registerTool(
-    "tokens",
-    {
-      description:
-        "Read indexed token metadata, logos and indicative USD prices.",
-      inputSchema: tokensInput,
-      annotations: { readOnlyHint: true },
-    },
-    async (input) => {
-      try {
-        return result(await dataRequest(env, "/tokens", input));
-      } catch (error) {
-        return failure(error);
-      }
-    },
-  );
-  server.registerTool(
-    "events",
-    {
-      description:
-        "Read filtered historical Yield Orders events from the Data Worker. Use its cursor to paginate.",
-      inputSchema: eventsInput,
-      annotations: { readOnlyHint: true },
-    },
-    async (input) => {
-      try {
-        return result(await dataRequest(env, "/events", input));
-      } catch (error) {
-        return failure(error);
-      }
-    },
-  );
   if (!wallet) return server;
   const { network } = wallet;
   const { chain } = network;
@@ -521,12 +496,7 @@ export function createWorker(
               options.client ??
               ((chain) => readClient(env, chain) as PublicClient),
             uniswapApiKey: env.UNISWAP_API_KEY ?? "",
-            tokenMetadata: (chainId, addresses) =>
-              dataRequest(
-                env,
-                "/tokens",
-                tokensInput.parse({ chainId, addresses }),
-              ),
+            ...dataOptions(env),
           });
           const reference = await api.price({
             chain: price.network.slug,

@@ -73,6 +73,7 @@ test("official modern and legacy MCP clients discover and use the public tools",
           "status",
           "tokens",
           "events",
+          "ticks",
         ],
       );
       const book = tools.find(({ name }) => name === "book")!;
@@ -305,26 +306,42 @@ test("execution firewall rejects arbitrary transfers, unsupported targets, and u
   assert.throws(() => validatePlan(make(deployment), account, deployment, base.id));
 });
 
-test("Data tools forward normalized filters and cursors through the service binding", async () => {
+test("public and authenticated data tools share queries, results and errors with Skills", async () => {
   const dataOrigin = "https://data.test";
+  const account = "0x0000000000000000000000000000000000000001";
+  const owners = new Set<string>();
   const requests: URL[] = [];
-  const fetch = handlerFetch(createWorker(), {
-    ...testEnv,
-    DATA_ORIGIN: dataOrigin,
-    DATA: {
-      async fetch(input: Request) {
-        const url = new URL(input.url);
-        requests.push(url);
-        if (url.pathname === "/events" && url.searchParams.has("cursor"))
-          return Response.json(
-            { error: "Invalid cursor for these filters" },
-            { status: 400 },
-          );
-        return Response.json({ nextCursor: "next", events: [], tokens: [] });
-      },
-    } as unknown as Fetcher,
-  });
+  const fetch = handlerFetch(
+    createWorker({ client: walletClient(new Map([[account, owners]])) }),
+    {
+      ...testEnv,
+      DATA_ORIGIN: dataOrigin,
+      DATA: {
+        async fetch(input: Request) {
+          const url = new URL(input.url);
+          requests.push(url);
+          if (url.pathname === "/ticks")
+            return Response.json({
+              ticks: [],
+              page: 0,
+              limit: 8,
+              total: 0,
+              totalPages: 0,
+            });
+          if (url.pathname === "/events" && url.searchParams.has("cursor"))
+            return Response.json(
+              { error: "Invalid cursor for these filters" },
+              { status: 400 },
+            );
+          return Response.json({ nextCursor: "next", events: [], tokens: [] });
+        },
+      } as unknown as Fetcher,
+    },
+  );
   const client = await modernClient(fetch);
+  const signer = await newSigner(fetch);
+  owners.add(signer.address.toLowerCase());
+  const agent = await modernClient(fetch, `/base/${account}/${signer.secret}`);
   try {
     const supplier = "0xABCDEFabcdefABCDEFabcdefABCDEFabcdefabcd";
     const tokens = await client.callTool({
@@ -358,8 +375,30 @@ test("Data tools forward normalized filters and cursors through the service bind
       "?chainId=8453&cursor=0xScopedCursor&eventNames=Supplied%2CWithdrawn&supplier=" +
         supplier.toLowerCase(),
     );
+    for (const connection of [client, agent]) {
+      const ticks = await connection.callTool({
+        name: "ticks",
+        arguments: {
+          chainIds: [8453, 1],
+          asset: supplier,
+          groupBy: "market",
+          limit: 8,
+        },
+      });
+      assert.deepEqual(ticks.structuredContent, {
+        ticks: [],
+        page: 0,
+        limit: 8,
+        total: 0,
+        totalPages: 0,
+      });
+      assert.equal(
+        requests.at(-1)?.search,
+        `?asset=${supplier.toLowerCase()}&chainIds=1%2C8453&groupBy=market&limit=8&order=asc&page=0&sort=priceX128`,
+      );
+    }
   } finally {
-    await client.close();
+    await Promise.all([client.close(), agent.close()]);
   }
 });
 

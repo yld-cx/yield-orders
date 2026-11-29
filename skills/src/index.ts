@@ -66,7 +66,6 @@ import {
   enrichReferenceTokens,
   marketReference,
   parseReferenceMetadata,
-  referenceMetadataPath,
   validateAgentSwap,
   capAgentSwapDeadline,
   boundedJson,
@@ -84,6 +83,15 @@ import {
   type ParsedInput,
 } from "./inputs.ts";
 import { createSkillsClient } from "./rpc.ts";
+import { dataOperations, type DataOptions } from "./data.ts";
+
+export type {
+  DataOptions,
+  EventsResponse,
+  IndexedTick,
+  TicksResponse,
+  TokensResponse,
+} from "./data.ts";
 
 export {
   commandInputs,
@@ -154,21 +162,6 @@ export interface PriceReference {
   baseTick: number;
 }
 
-async function publicTokenMetadata(
-  chainId: number,
-  addresses: readonly Address[],
-) {
-  const response = await fetch(
-    `https://md.yld.cx${referenceMetadataPath(chainId, addresses)}`,
-    {
-      redirect: "error",
-      signal: AbortSignal.timeout(5_000),
-    },
-  );
-  if (!response.ok) throw new Error("Token metadata unavailable");
-  return boundedJson(response, 256 * 1024);
-}
-
 async function publicReference(
   chainId: number,
   tokenA: Address,
@@ -188,7 +181,7 @@ async function publicReference(
   return (await boundedJson(response, 4096)) as PriceReference;
 }
 
-export interface SkillsOptions {
+export interface SkillsOptions extends DataOptions {
   /** Supply a read-only client for custom RPCs, forks, or fetch implementations. */
   client?: (chain: Chain) => PublicClient | undefined;
   /** Prefer this endpoint when using the built-in read-only client. */
@@ -812,14 +805,17 @@ class MarketReader {
     a: Address,
     b: Address,
     apiKey: string,
-    tokenMetadata = publicTokenMetadata,
+    options: SkillsOptions,
   ) {
     if (!apiKey || !registry.getMarket(this.network.id, a, b))
       throw new Error("Uniswap reference price unavailable for this market");
     const chainId = this.network.chain.id;
+    const metadataRequest = options.tokenMetadata
+      ? options.tokenMetadata(chainId, [a, b])
+      : dataOperations(options).tokens({ chainId, addresses: [a, b] });
     const [tokens, metadata] = await Promise.all([
       Promise.all([this.token(a), this.token(b)]),
-      tokenMetadata(chainId, [a, b]).catch(() => undefined),
+      metadataRequest.catch(() => undefined),
     ]);
     const [token0, token1] = enrichReferenceTokens(
       tokens,
@@ -846,12 +842,7 @@ class MarketReader {
         const reference = options.referencePrice
           ? await options.referencePrice(this.sdk.chainId, a, b)
           : options.uniswapApiKey !== undefined
-            ? await this.uniswapPrice(
-                a,
-                b,
-                options.uniswapApiKey,
-                options.tokenMetadata,
-              )
+            ? await this.uniswapPrice(a, b, options.uniswapApiKey, options)
             : await publicReference(this.sdk.chainId, a, b);
         if (
           reference.source !== "uniswap" ||
@@ -1239,6 +1230,7 @@ export function createSkills(options: SkillsOptions = {}) {
         deployment: deploymentFor(id),
       })),
     }),
+    ...dataOperations(options),
     async markets(input: CommandInput<"markets"> = {}) {
       const { chain, token, offset, limit } =
         commandInputs.markets.parse(input);
