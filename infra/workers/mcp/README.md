@@ -59,10 +59,20 @@ Connect `yld-cx/yield-orders` through Cloudflare Workers & Pages → GitHub and 
 
 Connect to `https://mcp.yld.cx` for market discovery, price and book tools, balances, portfolio, quote, preparation, simulation and status. The `tokens` and `events` tools read indexed data through the Data Worker. Token metadata keeps its existing one-hour cache policy, event pages are cached for five minutes, and the canonical Uniswap reference behind `GET /price?chainId=8453&tokenA=...&tokenB=...` is cached for 30 seconds. `price` and `book` use that reference through a Worker loopback. Returned `referencePrice` values are `quoteToken` per `baseToken` in ascending address order. Pass the returned price or `baseTick` back into a request in either token order. Each book is a live bounded window.
 
+| Request | Quota | Key |
+| --- | --- | --- |
+| Public MCP and public `/price` | 60 requests/minute, shared | Client IP |
+| Authenticated MCP | 60 requests/minute | Chain ID and Agent Wallet address, shared by its signers |
+| Internal `/price` loopback | Covered by the calling MCP request | |
+| Signer generation | 8 requests/minute | Client IP |
+| Invalid authentication | 20 requests/minute | Client IP |
+
+MCP checks onchain ownership for every authenticated request. First-time or recently inactive wallet and signer pairs share a separate budget of 20 onchain checks per minute per IP. Recently verified pairs use a check budget scoped to the wallet and signer. Public `/price` checks the IP quota before accessing the same 30-second Worker cache used by MCP tools. On HTTP 429, wait for `Retry-After` before retrying. Cloudflare applies these quotas per location. [Cloudflare Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
+
 Set up your Agent Wallet at [yld.cx/agents](https://yld.cx/agents) and use the MCP URL it provides. Tools default to the network in the URL. Treat the full URL as a bearer credential. The signer has full onchain owner authority, and removing it revokes future execution access on that network.
 
 Authenticated clients get `wallet` and `execute` on supported networks. Broadcasting requires a Coinbase Smart Wallet v1.1, a funded Agent Wallet or EntryPoint deposit, an active signer, and a client that supports MCP form confirmation. The signer can have zero ETH. Approvals and a validated `market_swap` execute together through Universal Router 2.1.2 and Permit2. Direct swaps accept supported exact-input V2, V3 and V4 ERC-20 routes, including compatible hook pools and splits. Set `slippage` as a percentage up to 1%. The default is 0.5%. Use `minAmountOut` to set an explicit output floor when preparing or executing a swap. `resolve` uses the verified YieldResolver deployment and its own simulation and profitability checks. Check the Resolver's per-order events for partial fills. [YieldResolver deployments](../../../protocol/ethereum/deployments/resolver.json)
 
-Use `wallet` to check `signer.authorized`, wallet ETH, the EntryPoint deposit, and `broadcastingEnabled`. In Product, choose **Withdraw → EntryPoint deposit** on the Agent Wallet to return unused gas funds to your main wallet. For `rent`, `swap`, and `withdraw`, `execute` defaults to a deadline five minutes from chain time at preview and keeps that deadline through approval.
+Use `wallet` to check wallet ETH, the EntryPoint deposit, and `broadcastingEnabled`. A revoked signer receives HTTP 401. In Product, choose **Withdraw → EntryPoint deposit** on the Agent Wallet to return unused gas funds to your main wallet. For `rent`, `swap`, and `withdraw`, `execute` defaults to a deadline five minutes from chain time at preview and keeps that deadline through approval.
 
 Use `status` with `userOperationHash` after submitting or receiving an uncertain response. It returns the transaction hash and receipt when available. Transactions submitted by an external wallet can be checked with `hash`. Executable quotes, simulations, authenticated responses and credentials are uncached.

@@ -56,14 +56,18 @@ import {
   broadcastExecution,
   confirmationState,
   simulateExecution,
+  walletAuthorization,
   walletStatus,
   type ConnectedWallet,
   type AgentBundler,
+  type WalletAuthorization,
 } from "./execution.ts";
 
 interface Env extends RpcEnv, DataBindings {
   MCP_RATE_LIMIT: RateLimit;
   SIGNER_RATE_LIMIT: RateLimit;
+  ACCOUNT_RATE_LIMIT: RateLimit;
+  AUTH_FAILURE_RATE_LIMIT: RateLimit;
   SIGNER_ENCRYPTION_KEY: string;
   EXECUTION_ENABLED?: string;
   UNISWAP_API_KEY?: string;
@@ -186,16 +190,28 @@ function priceUrl(chainId: number, a: string, b: string) {
   return { url, network, tokenA, tokenB };
 }
 
-async function rateLimited(request: Request, limiter: RateLimit) {
-  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
-  return !(await limiter.limit({ key: ip })).success;
+async function rateLimited(limiter: RateLimit, key: string) {
+  return !(await limiter.limit({ key })).success;
 }
+
+function limitResponse(error: string, origin?: string) {
+  return secure(
+    Response.json({ error }, { status: 429, headers: { "Retry-After": "60" } }),
+    origin,
+  );
+}
+
+type PriceProps = { referencePrice?: true };
+type PriceLoopback = (options: { props: PriceProps }) => Fetcher;
+type AuthorizedWallet = ConnectedWallet & {
+  authorization: WalletAuthorization;
+};
 
 function createServer(
   env: Env,
   modern: boolean,
   client: SkillsOptions["client"],
-  wallet?: ConnectedWallet,
+  wallet?: AuthorizedWallet,
   useExecutionClient?: PublicClient,
   bundler?: AgentBundler,
   referencePrice?: SkillsOptions["referencePrice"],
@@ -300,6 +316,7 @@ function createServer(
           ...(await walletStatus(
             client?.(chain) ?? readClient(env, chain),
             wallet,
+            wallet.authorization,
           )),
           broadcastingEnabled: env.EXECUTION_ENABLED === "true" && modern,
         });
@@ -434,14 +451,17 @@ export function createWorker(
     bundler?: AgentBundler;
   } = {},
 ) {
+  // This only selects the verification budget. Each request still checks onchain ownership.
+  const recentlyVerified = new Map<string, number>();
   return {
     async fetch(
       request: Request,
       env: Env,
-      context?: ExecutionContext,
+      context?: ExecutionContext<PriceProps>,
     ): Promise<Response> {
       const url = new URL(request.url);
       const origin = request.headers.get("Origin");
+      const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
       const respond = (body: object, status: number, cors?: string) =>
         secure(Response.json(body, { status }), cors);
       if (
@@ -452,37 +472,50 @@ export function createWorker(
         return respond({ error: "HTTPS required" }, 400);
       if (origin && origin !== appOrigin && origin !== url.origin)
         return respond({ error: "Origin is not allowed" }, 403);
+      const priceLoopback = (
+        context?.exports as { default?: PriceLoopback } | undefined
+      )?.default;
+      const fetchPrice = (url: URL) => {
+        if (!priceLoopback)
+          throw new Error("Reference price loopback binding unavailable");
+        return priceLoopback({ props: { referencePrice: true } }).fetch(
+          new Request(url),
+        );
+      };
       if (url.pathname === "/price") {
-        if (request.method !== "GET")
-          return respond({ error: "Use GET /price" }, 405);
-        let price: ReturnType<typeof priceUrl>;
+        const internal = context?.props?.referencePrice === true;
         try {
-          const params = url.searchParams;
-          if (
-            [...params.keys()].length !== 3 ||
-            ["chainId", "tokenA", "tokenB"].some(
-              (key) => params.getAll(key).length !== 1,
+          if (!internal && (await rateLimited(env.MCP_RATE_LIMIT, ip)))
+            return limitResponse("Public MCP rate limit reached");
+          if (request.method !== "GET")
+            return respond({ error: "Use GET /price" }, 405);
+          let price: ReturnType<typeof priceUrl>;
+          try {
+            const params = url.searchParams;
+            if (
+              [...params.keys()].length !== 3 ||
+              ["chainId", "tokenA", "tokenB"].some(
+                (key) => params.getAll(key).length !== 1,
+              )
             )
-          )
-            throw new Error("Invalid reference query");
-          price = priceUrl(
-            Number(params.get("chainId")),
-            params.get("tokenA")!,
-            params.get("tokenB")!,
-          );
-        } catch {
-          return respond({ error: "Invalid price request" }, 400);
-        }
-        if (url.search !== price.url.search)
-          return secure(
-            new Response(null, {
-              status: 308,
-              headers: { Location: price.url.pathname + price.url.search },
-            }),
-          );
-        try {
-          if (await rateLimited(request, env.MCP_RATE_LIMIT))
-            return respond({ error: "MCP rate limit reached" }, 429);
+              throw new Error("Invalid reference query");
+            price = priceUrl(
+              Number(params.get("chainId")),
+              params.get("tokenA")!,
+              params.get("tokenB")!,
+            );
+          } catch {
+            return respond({ error: "Invalid price request" }, 400);
+          }
+          if (url.search !== price.url.search)
+            return secure(
+              new Response(null, {
+                status: 308,
+                headers: { Location: price.url.pathname + price.url.search },
+              }),
+            );
+          // Meter the public ingress before reaching the cacheable loopback response.
+          if (!internal && context) return secure(await fetchPrice(price.url));
           const api = createSkills({
             client:
               options.client ??
@@ -500,12 +533,13 @@ export function createWorker(
             tokenA: tokenAddress(price.tokenA),
             tokenB: tokenAddress(price.tokenB),
           });
-          return Response.json(reference, {
+          const response = Response.json(reference, {
             headers: {
               "Cache-Control": "public, max-age=30, s-maxage=30",
               "X-Content-Type-Options": "nosniff",
             },
           });
+          return internal ? response : secure(response);
         } catch {
           return respond({ error: "Uniswap reference price unavailable" }, 503);
         }
@@ -531,10 +565,9 @@ export function createWorker(
               400,
               origin ?? undefined,
             );
-          if (await rateLimited(request, env.SIGNER_RATE_LIMIT))
-            return respond(
-              { error: "Signer rate limit reached" },
-              429,
+          if (await rateLimited(env.SIGNER_RATE_LIMIT, ip))
+            return limitResponse(
+              "Signer rate limit reached",
               origin ?? undefined,
             );
           return respond(
@@ -551,16 +584,24 @@ export function createWorker(
         }
       }
       try {
-        if (await rateLimited(request, env.MCP_RATE_LIMIT))
-          return respond({ error: "MCP rate limit reached" }, 429);
-        let wallet: ConnectedWallet | undefined;
-        if (url.pathname !== "/") {
+        const read =
+          options.client ?? ((chain) => readClient(env, chain) as PublicClient);
+        let wallet: AuthorizedWallet | undefined;
+        let client: SkillsOptions["client"] = read;
+        if (url.pathname === "/") {
+          if (await rateLimited(env.MCP_RATE_LIMIT, ip))
+            return limitResponse("Public MCP rate limit reached");
+        } else {
+          const authFailure = async (error: string, status: number) =>
+            (await rateLimited(env.AUTH_FAILURE_RATE_LIMIT, ip))
+              ? limitResponse("Authentication failure rate limit reached")
+              : respond({ error }, status);
           const match = /^\/(0x[0-9a-fA-F]{40})\/(v1\.[0-9A-Za-z_-]{80})$/.exec(
             path,
           );
           if (!network || !match)
-            return respond(
-              { error: "Unknown MCP endpoint or invalid credential" },
+            return await authFailure(
+              "Unknown MCP endpoint or invalid credential",
               404,
             );
           const account = getAddress(match[1].toLowerCase());
@@ -574,25 +615,52 @@ export function createWorker(
           } catch (error) {
             if (error instanceof EncryptionKeyError)
               return respond({ error: "Signer credentials unavailable" }, 503);
-            return respond({ error: "Invalid signer credential" }, 401);
+            return await authFailure("Invalid signer credential", 401);
           }
           if (
             isAddressEqual(account, signer.address) ||
             account === zeroAddress
           )
-            return respond({ error: "Use the Agent Wallet address" }, 400);
-          wallet = { account, signer, network };
+            return await authFailure("Use the Agent Wallet address", 400);
+          const accountKey = `${network.chain.id}:${account.toLowerCase()}`;
+          const verificationKey = `${accountKey}:${signer.address.toLowerCase()}`;
+          const known =
+            (recentlyVerified.get(verificationKey) ?? 0) > Date.now();
+          if (
+            known
+              ? await rateLimited(
+                  env.ACCOUNT_RATE_LIMIT,
+                  `verify:${verificationKey}`,
+                )
+              : await rateLimited(env.AUTH_FAILURE_RATE_LIMIT, `verify:${ip}`)
+          )
+            return limitResponse(
+              known
+                ? "Agent Wallet rate limit reached"
+                : "Authentication check rate limit reached",
+            );
+          const rpc = read(network.chain) ?? readClient(env, network.chain);
+          const connected = { account, signer, network };
+          const authorization = await walletAuthorization(rpc, connected);
+          recentlyVerified.delete(verificationKey);
+          if (!authorization)
+            return await authFailure(
+              "The signer is not an authorized owner of this Agent Wallet",
+              401,
+            );
+          if (recentlyVerified.size >= 1024)
+            recentlyVerified.delete(recentlyVerified.keys().next().value!);
+          recentlyVerified.set(verificationKey, Date.now() + 60_000);
+          if (await rateLimited(env.ACCOUNT_RATE_LIMIT, accountKey))
+            return limitResponse("Agent Wallet rate limit reached");
+          wallet = { ...connected, authorization };
+          client = (chain) =>
+            chain.id === network.chain.id ? rpc : read(chain);
         }
-        const client =
-          options.client ?? ((chain) => readClient(env, chain) as PublicClient);
-        const loopback = (context?.exports as { default?: Fetcher } | undefined)
-          ?.default;
         const referencePrice: SkillsOptions["referencePrice"] = context
           ? async (chainId, a, b) => {
-              if (!loopback)
-                throw new Error("Reference price loopback binding unavailable");
               const { url } = priceUrl(chainId, a, b);
-              const response = await loopback.fetch(new Request(url));
+              const response = await fetchPrice(url);
               if (!response.ok)
                 throw new Error("Uniswap reference price unavailable");
               return (await response.json()) as PriceReference;

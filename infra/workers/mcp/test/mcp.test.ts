@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  createPublicClient,
+  custom,
   encodeAbiParameters,
   encodeFunctionData,
   erc20Abi,
@@ -8,6 +10,7 @@ import {
   parseAbiParameters,
   zeroAddress,
   type Address,
+  type Chain,
   type Hex,
 } from "viem";
 import {
@@ -29,7 +32,19 @@ import {
   newSigner,
   testEnv,
   testKey,
+  walletRpc,
 } from "./client.ts";
+
+const walletClient =
+  (wallets: Map<string, Set<string>>, onOwnerRead?: () => void) =>
+  (chain: Chain) =>
+    createPublicClient({
+      chain,
+      transport: custom({
+        request: async (input) =>
+          walletRpc(chain.id, wallets, onOwnerRead)(input),
+      }),
+    });
 
 test("official modern and legacy MCP clients discover and use the public tools", async () => {
   const skillUrl = "https://github.com/yld-cx/yield-orders/blob/main/skills/SKILL.md";
@@ -128,10 +143,17 @@ test("signer credentials are randomized, authenticated, and rejected under a dif
 });
 
 test("Agent Wallet URLs set the tool network and reject credentials from another chain", async () => {
-  const fetch = handlerFetch(createWorker());
   const account = "0x0000000000000000000000000000000000000001";
-  for (const [slug, chain] of [["ethereum", mainnet], ["robinhood", robinhood]] as const) {
+  const owners = new Set<string>();
+  const fetch = handlerFetch(
+    createWorker({ client: walletClient(new Map([[account, owners]])) }),
+  );
+  for (const [slug, chain] of [
+    ["ethereum", mainnet],
+    ["robinhood", robinhood],
+  ] as const) {
     const signer = await newSigner(fetch, slug);
+    owners.add(signer.address.toLowerCase());
     assert.equal((await readSigner(testKey, signer.secret, chain.id)).address, signer.address);
     const wrongChain = await fetch(`https://mcp.yld.cx/base/${account}/${signer.secret}`, {
       method: "POST",
@@ -159,9 +181,12 @@ test("Agent Wallet URLs set the tool network and reject credentials from another
 });
 
 test("signer and authenticated MCP routes return no-store and fail closed", async () => {
-  const worker = createWorker();
-  const fetch = handlerFetch(worker);
   const account = "0x0000000000000000000000000000000000000001";
+  const owners = new Set<string>();
+  const worker = createWorker({
+    client: walletClient(new Map([[account, owners]])),
+  });
+  const fetch = handlerFetch(worker);
   const signerEndpoint = "https://mcp.yld.cx/base/signer";
   const signerResponse = await fetch(signerEndpoint, {
     method: "POST",
@@ -174,6 +199,7 @@ test("signer and authenticated MCP routes return no-store and fail closed", asyn
     "https://yld.cx",
   );
   const signer = await newSigner(fetch);
+  owners.add(signer.address.toLowerCase());
   const path = `/base/${account}/${signer.secret}`;
   for (const unsupported of [
     "/signer",

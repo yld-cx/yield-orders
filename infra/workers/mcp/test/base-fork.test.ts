@@ -34,6 +34,7 @@ import {
 import { entryPoint06Abi, entryPoint06Address } from "viem/account-abstraction";
 import { getNetwork } from "@yld-cx/sdk/ethereum";
 import { TRANSACTION_DEFAULTS } from "@yld-cx/sdk";
+import { resolverDeploymentFor } from "@yld-cx/skills";
 import { forkBundler } from "./bundler.ts";
 import { createWorker } from "../src/index.ts";
 import { handlerFetch, modernClient, newSigner, testEnv } from "./client.ts";
@@ -351,21 +352,20 @@ test(
     for (const sub of subs) {
       const credential = await newSigner(fetch);
       const path = `/base/${sub}/${credential.secret}`;
+      assert.equal(
+        (await fetch(`https://mcp.yld.cx${path}`, { method: "POST" })).status,
+        401,
+      );
+      await send(
+        owner,
+        call(main, coinbaseBatch([addOwner(sub, credential.address)])),
+      );
       const agent = await connect(path, (message) => {
         assert.match(message, /on Base through Agent Wallet/);
         assert.ok(message.includes(sub));
         assert.match(message, /Estimated gas budget/);
         return true;
       });
-      const info = await tool<{ signer: { authorized: boolean } }>(
-        agent,
-        "wallet",
-      );
-      assert.equal(info.signer.authorized, false);
-      await send(
-        owner,
-        call(main, coinbaseBatch([addOwner(sub, credential.address)])),
-      );
       const unfunded = await tool<{
         signer: { authorized: boolean };
         balance: { eth: string };
@@ -429,10 +429,14 @@ test(
       (await tool<{ status: string }>(unsupported, "execute", limit)).status,
       "preparation_only",
     );
-    const bad = await connect(`/base/${outsider}/${maker.credential.secret}`);
     assert.equal(
-      (await bad.callTool({ name: "wallet", arguments: {} })).isError,
-      true,
+      (
+        await fetch(
+          `https://mcp.yld.cx/base/${outsider}/${maker.credential.secret}`,
+          { method: "POST" },
+        )
+      ).status,
+      401,
     );
 
     async function perform(
@@ -732,22 +736,19 @@ test(
         ]),
       ),
     );
-    const next = await connect(`/base/${subs[0]}/${replacement.secret}`, () => true);
+    const replacementPath = `/base/${subs[0]}/${replacement.secret}`;
+    const next = await connect(replacementPath, () => true);
     const replaced = await tool<{
       account: Address;
       signer: { authorized: boolean };
     }>(next, "wallet");
     assert.equal(replaced.account, subs[0]);
     assert.equal(replaced.signer.authorized, true);
-    const revoked = await maker.agent.callTool({
-      name: "execute",
-      arguments: limit,
+    const revoked = await fetch(`https://mcp.yld.cx${maker.path}`, {
+      method: "POST",
     });
-    assert.equal(revoked.isError, true);
-    assert.match(
-      JSON.stringify(revoked.structuredContent),
-      /not an authorized owner/,
-    );
+    assert.equal(revoked.status, 401);
+    assert.match(await revoked.text(), /not an authorized owner/);
     assert.equal(
       (await tool<{ provides: { tickId: string }[] }>(next, "portfolio"))
         .provides[0].tickId,
@@ -797,9 +798,9 @@ test(
       ),
     );
     assert.equal(
-      (await tool<{ signer: { authorized: boolean } }>(next, "wallet")).signer
-        .authorized,
-      false,
+      (await fetch(`https://mcp.yld.cx${replacementPath}`, { method: "POST" }))
+        .status,
+      401,
     );
     const subBalance = await rpc.getBalance({ address: subs[0] });
     await send(owner, call(subs[0], "0x", parseEther("0.01")));
@@ -823,6 +824,9 @@ test(
 );
 
 for (const [slug, chain, fork, wrapped, stable] of [
+  [
+    "base", base, forkUrl, weth, usdc,
+  ],
   [
     "ethereum", mainnet, process.env.YLD_ETHEREUM_FORK_RPC_URL,
     "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
@@ -878,6 +882,8 @@ for (const [slug, chain, fork, wrapped, stable] of [
       bundler,
     }), { ...testEnv, EXECUTION_ENABLED: "true" });
     const signer = await newSigner(fetch, slug);
+    const path = `/${slug}/${account}/${signer.secret}`;
+    assert.equal((await fetch(`https://mcp.yld.cx${path}`, { method: "POST" })).status, 401);
     await send(account, encodeFunctionData({
       abi: coinbaseWalletAbi,
       functionName: "addOwnerAddress",
@@ -890,7 +896,7 @@ for (const [slug, chain, fork, wrapped, stable] of [
       args: [account, parseEther("0.02")],
     }));
     await send(account, "0x", parseEther("0.5"));
-    const agent = await modernClient(fetch, `/${slug}/${account}/${signer.secret}`, (message) => {
+    const agent = await modernClient(fetch, path, (message) => {
       assert.ok(message.includes(getNetwork(slug).name));
       return true;
     });
@@ -898,15 +904,17 @@ for (const [slug, chain, fork, wrapped, stable] of [
     const info = await tool<{ chainId: number; signer: { authorized: boolean } }>(agent, "wallet");
     assert.equal(info.chainId, chain.id);
     assert.equal(info.signer.authorized, true);
-    const resolve = await agent.callTool({
-      name: "execute",
-      arguments: { operation: "resolve", tickId: "1" },
-    });
-    assert.equal(resolve.isError, true);
-    assert.match(
-      JSON.stringify(resolve.structuredContent),
-      /YieldResolver is not configured/,
-    );
+    if (!resolverDeploymentFor(chain.id)) {
+      const resolve = await agent.callTool({
+        name: "execute",
+        arguments: { operation: "resolve", tickId: "1" },
+      });
+      assert.equal(resolve.isError, true);
+      assert.match(
+        JSON.stringify(resolve.structuredContent),
+        /YieldResolver is not configured/,
+      );
+    }
     const operation = await tool<{ status: string; chainId: number; userOperationHash: Hex }>(agent, "execute", {
       operation: "provide",
       tokenA: wrapped,
@@ -924,6 +932,12 @@ for (const [slug, chain, fork, wrapped, stable] of [
     assert.equal(receipt.status, "confirmed");
     assert.ok(receipt.events.some(({ eventName }) => eventName === "Supplied"));
     assert.equal(await rpc.getBalance({ address: signer.address }), 0n);
+    await send(account, encodeFunctionData({
+      abi: coinbaseWalletAbi,
+      functionName: "removeOwnerAtIndex",
+      args: [1n, coinbaseOwnerBytes(signer.address)],
+    }));
+    assert.equal((await fetch(`https://mcp.yld.cx${path}`, { method: "POST" })).status, 401);
   });
 }
 

@@ -10,7 +10,7 @@ import {
   erc20Abi,
   multicall3Abi,
 } from "viem";
-import { modernClient, newSigner, testKey } from "./client.ts";
+import { modernClient, newSigner, testKey, walletRpc } from "./client.ts";
 
 const config = experimental_readRawConfig({
   config: fileURLToPath(new URL("../wrangler.jsonc", import.meta.url)),
@@ -40,15 +40,54 @@ test("the Wrangler bundle works in workerd and excludes bearer credentials from 
     "SIGNER_ENCRYPTION_KEY",
     "UNISWAP_API_KEY",
   ]);
+  assert.deepEqual(
+    config.ratelimits.map(({ name, simple }) => [
+      name,
+      simple.limit,
+      simple.period,
+    ]),
+    [
+      ["MCP_RATE_LIMIT", 60, 60],
+      ["SIGNER_RATE_LIMIT", 8, 60],
+      ["ACCOUNT_RATE_LIMIT", 60, 60],
+      ["AUTH_FAILURE_RATE_LIMIT", 20, 60],
+    ],
+  );
+  assert.equal(
+    new Set(config.ratelimits.map(({ namespace_id }) => namespace_id)).size,
+    4,
+  );
   const logs = [];
+  const account = "0x0000000000000000000000000000000000000001";
+  const owners = new Set();
+  const rpc = walletRpc(8453, new Map([[account, owners]]));
+  const rpcUrl = "https://auth-rpc.invalid/";
   const mf = runtime({
+    bindings: {
+      ...config.vars,
+      SIGNER_ENCRYPTION_KEY: testKey,
+      RPC_URLS: JSON.stringify({ base: [rpcUrl] }),
+    },
+    outboundService: async (request) => {
+      assert.equal(request.url, rpcUrl);
+      const payload = await request.json();
+      const answer = (input) => ({
+        jsonrpc: "2.0",
+        id: input.id,
+        result: rpc(input),
+      });
+      return Response.json(
+        Array.isArray(payload) ? payload.map(answer) : answer(payload),
+      );
+    },
     handleStructuredLogs: (entry) => logs.push(entry.message),
   });
   try {
     const worker = await mf.getWorker();
     const fetch = (url, init) => worker.fetch(new Request(url, init));
     const credential = await newSigner(fetch);
-    const path = `/base/0x0000000000000000000000000000000000000001/${credential.secret}`;
+    owners.add(credential.address.toLowerCase());
+    const path = `/base/${account}/${credential.secret}`;
     const client = await modernClient(fetch, path);
     try {
       const { tools } = await client.listTools();
@@ -271,10 +310,22 @@ test("workerd routes price through loopback and metadata through the Data servic
     assert.equal(response.status, 200, await response.clone().text());
     assert.equal(
       response.headers.get("Cache-Control"),
-      "public, max-age=30, s-maxage=30",
+      "no-store, private, max-age=0",
     );
     const { baseTick } = await response.json();
-    const client = await modernClient(fetch);
+    for (let i = 1; i < 60; i++)
+      assert.equal((await fetch("https://mcp.yld.cx/price")).status, 400);
+    const blocked = await fetch(
+      `https://mcp.yld.cx/price?chainId=8453&tokenA=${weth}&tokenB=${usdc}`,
+      { headers: { "X-Internal-Price": "true", "X-Reference-Price": "true" } },
+    );
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.headers.get("Retry-After"), "60");
+    const client = await modernClient((url, init) => {
+      const headers = new Headers(init?.headers);
+      headers.set("CF-Connecting-IP", "192.0.2.5");
+      return fetch(url, { ...init, headers });
+    });
     try {
       const result = await client.callTool({
         name: "price",

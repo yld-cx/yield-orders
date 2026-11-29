@@ -22,6 +22,7 @@ import {
   verifyCoinbaseWallet,
 } from "@yld-cx/sdk/coinbase";
 import {
+  BaseError,
   decodeFunctionData,
   decodeAbiParameters,
   encodeAbiParameters,
@@ -490,20 +491,47 @@ async function agentAccount(client: PublicClient, wallet: ConnectedWallet) {
   };
 }
 
-export async function walletStatus(
+export async function walletAuthorization(
   client: PublicClient,
   wallet: ConnectedWallet,
 ) {
   const { account, signer, network } = wallet;
-  const { implementation, blockNumber } = await verifyCoinbaseWallet(
+  const verified = await verifyCoinbaseWallet(
     client,
     account,
     network.chain.id,
+  ).catch((error: unknown) => {
+    if (error instanceof BaseError) throw error;
+    return undefined;
+  });
+  if (!verified) return;
+  if (
+    !(await isCoinbaseOwner(
+      client,
+      account,
+      signer.address,
+      verified.blockNumber,
+    ))
+  )
+    return;
+  return verified;
+}
+
+export type WalletAuthorization = NonNullable<
+  Awaited<ReturnType<typeof walletAuthorization>>
+>;
+
+export async function walletStatus(
+  client: PublicClient,
+  wallet: ConnectedWallet,
+  { implementation, blockNumber }: WalletAuthorization,
+) {
+  const { account, signer, network } = wallet;
+  const { balance, deposit } = await coinbaseWalletFunds(
+    client,
+    account,
+    blockNumber,
   );
-  const [authorized, { balance, deposit }] = await Promise.all([
-    isCoinbaseOwner(client, account, signer.address, blockNumber),
-    coinbaseWalletFunds(client, account, blockNumber),
-  ]);
   return {
     chain: network.slug,
     chainId: network.chain.id,
@@ -513,7 +541,7 @@ export async function walletStatus(
     entryPoint: entryPoint06Address,
     balance: { wei: String(balance), eth: formatEther(balance) },
     entryPointDeposit: { wei: String(deposit), eth: formatEther(deposit) },
-    signer: { address: signer.address, authorized },
+    signer: { address: signer.address, authorized: true },
     blockNumber: String(blockNumber),
   };
 }

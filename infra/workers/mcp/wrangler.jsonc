@@ -25,6 +25,16 @@
       "namespace_id": "8453002",
       "simple": { "limit": 8, "period": 60 },
     },
+    {
+      "name": "ACCOUNT_RATE_LIMIT",
+      "namespace_id": "8453003",
+      "simple": { "limit": 60, "period": 60 },
+    },
+    {
+      "name": "AUTH_FAILURE_RATE_LIMIT",
+      "namespace_id": "8453004",
+      "simple": { "limit": 20, "period": 60 },
+    },
   ],
   "vars": {
     "DATA_ORIGIN": "https://md.yld.cx",

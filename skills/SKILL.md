@@ -22,6 +22,8 @@ Yield Orders is a permissionless market for fixed-price swaps and fixed-term liq
 - **CLI** runs locally and returns JSON. Use `npx @yld-cx/skills --help` to discover commands.
 - **TypeScript API** exposes the same local operations through `createSkills()`. Use an external wallet to sign and submit plans from the CLI or API.
 
+Public MCP and public `/price` share 60 requests per minute per IP. Authenticated MCP has 60 requests per minute per Agent Wallet and chain, shared by its signers. Internal price lookup is covered by the calling MCP request. Signer generation allows 8 requests per minute per IP. Invalid authentication and first-time onchain authorization checks each have a separate limit of 20 per minute per IP. On HTTP 429, wait for `Retry-After` before retrying.
+
 ## Discover and quote
 
 Run `npx @yld-cx/skills --help` and `npx @yld-cx/skills <command> --help` for JSON command and option schemas. Amounts, raw amounts, and IDs use decimal strings. Onchain timestamps and transaction deadlines use Unix seconds. Reference-price timestamps, `quotedAt`, and `expiresAt` use Unix milliseconds.
