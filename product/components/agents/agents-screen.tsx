@@ -39,7 +39,7 @@ import {
 } from "@yld-cx/sdk/safe";
 import { entryPoint07Abi } from "viem/account-abstraction";
 import { explainError, getNetwork, tokenAmount } from "@yld-cx/sdk/ethereum";
-import { Bot, ExternalLink, Plus } from "lucide-react";
+import { Bot, ExternalLink, Plus, ShieldCheck } from "lucide-react";
 import { Button } from "@yld-cx/ui/components/ui/button";
 import {
   Card,
@@ -66,6 +66,7 @@ import { useNetwork } from "@/components/layout/providers";
 import { useToken } from "@/hooks/use-market";
 import { getSdk } from "@/lib/rpc";
 import { queryKeys } from "@/lib/query-keys";
+import { shortAddress } from "@/lib/utils";
 import {
   agentMcpUrl,
   requestAgentSigner,
@@ -344,23 +345,27 @@ function AgentWalletCard({
           </Button>
         </div>
         <div className="space-y-3 border-t pt-4">
-          <h3 className="font-medium">Agent signer</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="whitespace-nowrap font-medium text-muted-foreground">
+              Agent signer
+              {auth.isSuccess && signer && (
+                <>
+                  {" "}
+                  <code className="text-sm font-normal">
+                    {shortAddress(signer)}
+                  </code>
+                </>
+              )}
+            </h3>
+            {auth.isSuccess && signer && (
+              <Badge variant="outline">
+                <ShieldCheck data-icon="inline-start" aria-hidden="true" />
+                MCP
+              </Badge>
+            )}
+          </div>
           {auth.isPending && <p role="status">Checking agent authorization…</p>}
           {auth.isError && <Message error>{explainError(auth.error)}</Message>}
-          {auth.isSuccess && signer && (
-            <>
-              <div className="flex flex-wrap items-center gap-2">
-                <code className="break-all text-sm">{signer}</code>
-                <WalletCopyButton
-                  value={signer}
-                  label="Copy agent signer address"
-                  iconOnly
-                  onError={setError}
-                />
-                <Badge variant="outline">Authorized onchain</Badge>
-              </div>
-            </>
-          )}
           {auth.isSuccess && (
             <div className="flex flex-wrap gap-2">
               {signer ? (
@@ -763,7 +768,7 @@ function WalletAction({
         if (!open && !pending) close();
       }}
     >
-      <DialogContent>
+      <DialogContent className={"min-w-[min(25rem,100%)]"}>
         <DialogHeader>
           <DialogTitle>{action}</DialogTitle>
           <DialogDescription>

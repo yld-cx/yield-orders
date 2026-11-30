@@ -1076,10 +1076,15 @@ test("Agent Wallet pagination reads balances for the current ten-wallet page", a
   const wallets = Array.from({ length: 12 }, (_, index) =>
     predictAgentWallet(testMain, index + (index >= 6 ? 1 : 0)),
   );
+  const signer = "0x00000000000000000000000000000000000000b2";
+  const authorizedWallet = wallets[0].toLowerCase();
   const deployed = new Set(wallets.map((wallet) => wallet.toLowerCase()));
-  const fixture = safeRpc(8453, (address) =>
-    deployed.has(address) ? { owners: [testMain] } : undefined,
-  );
+  const fixture = safeRpc(8453, (address) => {
+    if (!deployed.has(address)) return;
+    return {
+      owners: address === authorizedWallet ? [testMain, signer] : [testMain],
+    };
+  });
   const balanceReads = new Set<string>();
   const nativeBalance = toFunctionSelector("getEthBalance(address)");
   const aggregateBalanceRequests: number[] = [];
@@ -1126,14 +1131,25 @@ test("Agent Wallet pagination reads balances for the current ten-wallet page", a
       return fixture(request);
   });
   await page.goto("/agents");
-  await page
-    .getByRole("button", { name: "Sign in", exact: true })
-    .first()
-    .click();
+  const signIn = page
+    .getByRole("main")
+    .getByRole("button", { name: "Sign in", exact: true });
+  await expect(signIn.getByText("Sign in", { exact: true })).toBeVisible();
+  await signIn.click();
   await page.getByRole("button", { name: "MetaMask", exact: true }).click();
   await page.getByRole("button", { name: "Switch network" }).click();
   await expect(page.getByText("Page 1 of 2")).toBeVisible();
   await expect(page.getByText(/Wallet balance ·/)).toHaveCount(10);
+  await expect(
+    page.getByRole("heading", {
+      name: "Agent signer 0x0000…00b2",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(page.getByText(signer, { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Copy agent signer address" }),
+  ).toHaveCount(0);
   expect(balanceReads).toEqual(
     new Set(wallets.slice(0, 10).map((address) => address.toLowerCase())),
   );
