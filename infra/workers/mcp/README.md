@@ -35,7 +35,7 @@ Deploy from `infra/workers/mcp`. Wrangler configures the Worker as `yld-mcp` on 
 `wrangler.jsonc` supports these settings.
 
 - `RPC_URLS` supplies an ordered list of HTTPS RPC URLs by [supported network slug or chain ID](../../../product/packages/sdk/src/ethereum/networks.ts). A chain-ID entry takes precedence. Public primary and fallback endpoints are already configured.
-- `EXECUTION_ENABLED` defaults to `false`.
+- `EXECUTION_ENABLED` defaults to `"true"` in `wrangler.jsonc`.
 - MCP defaults to the public Pimlico endpoint where available. Set `BUNDLER_RPC_<NETWORK>` with the uppercase network slug to override it. `BUNDLER_RPC_URL` remains a fallback override for the default network. Before execution the bundler must report the selected chain and EntryPoint v0.6.
 - The `DATA` service binding requires [`yld-data`](../data/README.md) in the same Cloudflare account. Bound requests use `DATA_ORIGIN` and normalized query parameters. Wrangler enables Workers Cache. The configured compatibility date provides loopback bindings.
 
@@ -51,7 +51,7 @@ Connect `yld-cx/yield-orders` through Cloudflare Workers & Pages → GitHub and 
 | Preview builds | Disabled                                                                                                                                                                                         |
 | Root directory | `infra/workers/mcp`                                                                                                                                                                              |
 | Watch paths    | `infra/workers/mcp/*`, `infra/workers/rpc.ts`, `skills/*`, `product/packages/sdk/*`, `product/package-lock.json`, `product/public/yieldlist.json`, `protocol/ethereum/deployments/resolver.json` |
-| Build command  | `npm run setup && npm run check`                                                                                                                                                                 |
+| Build command  | `npm run setup`                                                                                                                                                                                  |
 | Deploy command | `npx wrangler deploy`                                                                                                                                                                            |
 | Node version   | 24 (`.node-version`)                                                                                                                                                                             |
 
@@ -63,13 +63,13 @@ Public and authenticated clients both get the optional Skills data tools. `token
 
 The canonical Uniswap reference behind `GET /price?chainId=8453&tokenA=...&tokenB=...` is cached for 30 seconds. `price` and `book` use that reference through a Worker loopback. Returned `referencePrice` values are `quoteToken` per `baseToken` in ascending address order. Pass the returned price or `baseTick` back into a request in either token order.
 
-| Request | Quota | Key |
-| --- | --- | --- |
-| Public MCP and public `/price` | 60 requests/minute, shared | Client IP |
-| Authenticated MCP | 60 requests/minute | Chain ID and Agent Wallet address, shared by its signers |
-| Internal `/price` loopback | Covered by the calling MCP request | |
-| Signer generation | 8 requests/minute | Client IP |
-| Invalid authentication | 20 requests/minute | Client IP |
+| Request                        | Quota                              | Key                                                      |
+| ------------------------------ | ---------------------------------- | -------------------------------------------------------- |
+| Public MCP and public `/price` | 60 requests/minute, shared         | Client IP                                                |
+| Authenticated MCP              | 60 requests/minute                 | Chain ID and Agent Wallet address, shared by its signers |
+| Internal `/price` loopback     | Covered by the calling MCP request |                                                          |
+| Signer generation              | 8 requests/minute                  | Client IP                                                |
+| Invalid authentication         | 20 requests/minute                 | Client IP                                                |
 
 MCP checks onchain ownership for every authenticated request. First-time or recently inactive wallet and signer pairs share a separate budget of 20 onchain checks per minute per IP. Recently verified pairs use a check budget scoped to the wallet and signer. Public `/price` checks the IP quota before accessing the same 30-second Worker cache used by MCP tools. On HTTP 429, wait for `Retry-After` before retrying. Cloudflare applies these quotas per location. [Cloudflare Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
 

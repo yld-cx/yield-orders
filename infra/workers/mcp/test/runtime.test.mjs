@@ -34,8 +34,7 @@ function runtime(options) {
 }
 
 test("the Wrangler bundle works in workerd and excludes bearer credentials from logs and caches", async () => {
-  assert.equal(config.observability.enabled, false);
-  assert.equal(config.observability.logs.invocation_logs, false);
+  assert.deepEqual(config.observability, { enabled: false });
   assert.deepEqual(config.secrets.required, [
     "SIGNER_ENCRYPTION_KEY",
     "UNISWAP_API_KEY",

@@ -9,11 +9,8 @@
   "routes": [{ "pattern": "mcp.yld.cx", "custom_domain": true }],
   "cache": { "enabled": true },
   "services": [{ "binding": "DATA", "service": "yld-data" }],
-  "observability": {
-    "enabled": false,
-    "logs": { "enabled": false, "invocation_logs": false },
-    "traces": { "enabled": false },
-  },
+  "observability": { "enabled": false },
+  "send_metrics": false,
   "ratelimits": [
     {
       "name": "MCP_RATE_LIMIT",
@@ -38,7 +35,7 @@
   ],
   "vars": {
     "DATA_ORIGIN": "https://md.yld.cx",
-    "EXECUTION_ENABLED": "false",
+    "EXECUTION_ENABLED": "true",
     "RPC_URLS": "{\"ethereum\":[\"https://ethereum-rpc.publicnode.com\",\"https://gateway.tenderly.co/public/mainnet\"],\"base\":[\"https://base-rpc.publicnode.com\",\"https://mainnet.base.org\"],\"robinhood\":[\"https://robinhood-rpc.publicnode.com\",\"https://rpc.mainnet.chain.robinhood.com\"]}",
   },
   "secrets": { "required": ["SIGNER_ENCRYPTION_KEY", "UNISWAP_API_KEY"] },
