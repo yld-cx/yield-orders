@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useConnection, useWalletClient } from "wagmi";
 import {
   decodeFunctionResult,
+  InsufficientFundsError,
   encodeFunctionData,
   erc20Abi,
   formatEther,
@@ -19,14 +20,24 @@ import {
   type TransactionReceipt,
 } from "viem";
 import {
-  coinbaseBatch,
-  coinbaseEntryPointDeposit,
-  coinbaseOwnerBytes,
-  coinbaseWalletAbi,
-  coinbaseWalletFunds,
-  coinbaseWithdrawDeposit,
-  isCoinbaseOwner,
-} from "@yld-cx/sdk/coinbase";
+  agentWalletLimit,
+  assertSafeExecution,
+  assertSafeExecutionResult,
+  deployAgentWallet,
+  discoverAgentWallets,
+  readSafeAgentSigner,
+  safeDeployment,
+  safeEntryPointDeposit,
+  safeFactoryAbi,
+  safeOwnerChange,
+  safeOwnerExecution,
+  safeWalletFunds,
+  safeWithdrawDeposit,
+  verifySafeDeployment,
+  type AgentWallet,
+  type SafeCall,
+} from "@yld-cx/sdk/safe";
+import { entryPoint07Abi } from "viem/account-abstraction";
 import { explainError, getNetwork, tokenAmount } from "@yld-cx/sdk/ethereum";
 import { ExternalLink, Plus } from "lucide-react";
 import { Button } from "@yld-cx/ui/components/ui/button";
@@ -56,15 +67,9 @@ import { useToken } from "@/hooks/use-market";
 import { getSdk } from "@/lib/rpc";
 import { queryKeys } from "@/lib/query-keys";
 import {
-  agentWalletLimit,
   agentMcpUrl,
-  deployAgentWallet,
-  discoverAgentWallets,
-  readAgentSigner,
   requestAgentSigner,
   requireMainOwner,
-  wasAgentWalletCreated,
-  type AgentWallet,
 } from "@/lib/agent-wallets";
 
 const PAGE_SIZE = 10;
@@ -79,7 +84,6 @@ type Action =
   | "Connect Agent"
   | "Replace"
   | "Revoke";
-type Call = { to: Address; value: bigint; data: Hex };
 type ActionResult = { created?: boolean; address?: Address; secret?: string };
 
 export function AgentsScreen() {
@@ -120,7 +124,7 @@ function AgentWallets({ main, network }: { main: Address; network: Network }) {
   const [requestedPage, setPage] = useState(1);
   const accounts = useQuery({
     queryKey: queryKeys.agentWallets(network.slug, main),
-    queryFn: () => discoverAgentWallets(rpc, main, network.slug),
+    queryFn: () => discoverAgentWallets(rpc, main, network.chain.id),
   });
   const snapshot = accounts.data;
   const next = snapshot?.next;
@@ -155,7 +159,14 @@ function AgentWallets({ main, network }: { main: Address; network: Network }) {
           </Button>
         </>
       )}
-      {snapshot?.wallets.length === 0 && (
+      {!!snapshot?.unsupported.length && (
+        <Message error>
+          {snapshot.unsupported.length === 1
+            ? "One Agent Wallet has an unsupported Safe configuration."
+            : `${snapshot.unsupported.length} Agent Wallets have unsupported Safe configurations.`}
+        </Message>
+      )}
+      {snapshot?.wallets.length === 0 && snapshot.unsupported.length === 0 && (
         <p>No Agent Wallets found on {network.name}.</p>
       )}
       {accounts.isSuccess && !next && (
@@ -187,16 +198,19 @@ function AgentWallets({ main, network }: { main: Address; network: Network }) {
           </Button>
         </nav>
       )}
-      {snapshot?.wallets.slice(start, start + PAGE_SIZE).map(({ address }) => (
-        <AgentWalletCard
-          key={address}
-          network={network}
-          account={address}
-          main={main}
-          blockNumber={snapshot.blockNumber}
-          onWalletChanged={() => void accounts.refetch()}
-        />
-      ))}
+      {snapshot?.wallets
+        .slice(start, start + PAGE_SIZE)
+        .map(({ address, owners }) => (
+          <AgentWalletCard
+            key={address}
+            network={network}
+            account={address}
+            owners={owners}
+            main={main}
+            blockNumber={snapshot.blockNumber}
+            onWalletChanged={() => void accounts.refetch()}
+          />
+        ))}
       {creation && (
         <WalletAction
           action="Create Agent Wallet"
@@ -230,12 +244,14 @@ function AgentWallets({ main, network }: { main: Address; network: Network }) {
 function AgentWalletCard({
   network,
   account,
+  owners,
   main,
   blockNumber,
   onWalletChanged,
 }: {
   network: Network;
   account: Address;
+  owners: readonly Address[];
   main: Address;
   blockNumber: bigint;
   onWalletChanged: () => void;
@@ -255,15 +271,15 @@ function AgentWalletCard({
     ),
     staleTime: Infinity,
     queryFn: async () => {
-      const [signer, { balance, deposit }] = await Promise.all([
-        readAgentSigner(rpc, account, main, blockNumber),
-        coinbaseWalletFunds(rpc, account, blockNumber),
+      const [signer, funds] = await Promise.all([
+        readSafeAgentSigner(rpc, owners, main, blockNumber),
+        safeWalletFunds(rpc, account, blockNumber),
       ]);
-      return { signer: signer?.address, balance, deposit };
+      return { ...funds, signer };
     },
     retry: false,
   });
-  const signer = auth.data?.signer;
+  const signer = auth.data?.signer ?? undefined;
   function start(next: Action) {
     setMessage(undefined);
     setError(undefined);
@@ -456,7 +472,7 @@ function WalletAction({
     enabled: funding && (native || isToken),
     queryFn: () =>
       fromEntryPoint
-        ? coinbaseEntryPointDeposit(rpc, account)
+        ? safeEntryPointDeposit(rpc, account)
         : native
           ? rpc.getBalance({ address: source })
           : sdk.balance(asset as Address, source),
@@ -481,10 +497,12 @@ function WalletAction({
       if ((await client.getChainId()) !== chain.id)
         throw new Error(`Switch your connected wallet to ${network.name}`);
       const send = async (
-        call: Call,
+        call: SafeCall,
         onConfirmed: (receipt: TransactionReceipt) => void | Promise<void>,
+        ownerExecution = false,
       ) => {
-        await rpc.call({ account: main, ...call });
+        const simulation = await rpc.call({ account: main, ...call });
+        if (ownerExecution) assertSafeExecutionResult(simulation.data);
         const tx = await client.sendTransaction({
           account: client.account,
           chain,
@@ -525,32 +543,63 @@ function WalletAction({
             }
             confirmedReceipt = receipt;
           }
+          if (ownerExecution) {
+            try {
+              assertSafeExecution(confirmedReceipt, account);
+            } catch (error) {
+              setHash(undefined);
+              confirm.current = undefined;
+              throw error;
+            }
+          }
           await onConfirmed(confirmedReceipt);
         };
         await confirm.current();
       };
       if (creation) {
-        if ((await rpc.getChainId()) !== chain.id)
-          throw new Error(`The RPC must be connected to ${network.name}`);
-        const code = await rpc.getCode({ address: account });
+        const blockNumber = await verifySafeDeployment(rpc, chain.id);
+        const code = await rpc.getCode({ address: account, blockNumber });
         if (code && code !== "0x") {
+          await requireMainOwner(rpc, account, main, chain.id);
           onSuccess({ created: false });
           return;
         }
         await send(deployAgentWallet(main, creation.index), async (receipt) => {
-          const created = wasAgentWalletCreated(receipt.logs, creation, main);
-          if (created) await requireMainOwner(rpc, account, main, chain.id);
-          onSuccess({ created });
+          const created = parseEventLogs({
+            abi: safeFactoryAbi,
+            eventName: "ProxyCreation",
+            logs: receipt.logs.filter(({ address }) =>
+              isAddressEqual(address, safeDeployment.factory),
+            ),
+          }).some(
+            ({ args }) =>
+              isAddressEqual(args.proxy, account) &&
+              isAddressEqual(args.singleton, safeDeployment.singleton),
+          );
+          if (!created)
+            throw new Error(
+              "The transaction did not deploy the expected Safe Agent Wallet",
+            );
+          const wallet = await requireMainOwner(rpc, account, main, chain.id);
+          if (wallet.signer)
+            throw new Error(
+              "The new Safe Agent Wallet has an unexpected owner",
+            );
+          onSuccess({ created: true });
         });
         return;
       }
-      const blockNumber = await requireMainOwner(rpc, account, main, chain.id);
+      const {
+        blockNumber,
+        owners,
+        signer: current,
+      } = await requireMainOwner(rpc, account, main, chain.id);
       if (funding) {
         if (decimals === undefined || !destination)
           throw new Error("Select the asset and destination");
         const raw = tokenAmount(amount, decimals);
         const available = fromEntryPoint
-          ? await coinbaseEntryPointDeposit(rpc, account, blockNumber)
+          ? await safeEntryPointDeposit(rpc, account, blockNumber)
           : native
             ? await rpc.getBalance({ address: source })
             : await sdk.balance(asset as Address, source);
@@ -559,7 +608,7 @@ function WalletAction({
             "Enter a positive amount within the available balance",
           );
         const transfer = fromEntryPoint
-          ? coinbaseWithdrawDeposit(main, raw)
+          ? safeWithdrawDeposit(main, raw)
           : native
             ? { to: destination, value: raw, data: "0x" as const }
             : {
@@ -586,9 +635,27 @@ function WalletAction({
         }
         await send(
           action === "Withdraw"
-            ? { to: account, value: 0n, data: coinbaseBatch([transfer]) }
+            ? safeOwnerExecution(account, main, [transfer])
             : transfer,
           (receipt) => {
+            if (fromEntryPoint) {
+              const withdrawn = parseEventLogs({
+                abi: entryPoint07Abi,
+                eventName: "Withdrawn",
+                logs: receipt.logs.filter(({ address }) =>
+                  isAddressEqual(address, transfer.to),
+                ),
+              }).some(
+                ({ args }) =>
+                  isAddressEqual(args.account, account) &&
+                  isAddressEqual(args.withdrawAddress, main) &&
+                  args.amount === raw,
+              );
+              if (!withdrawn)
+                throw new Error(
+                  "The confirmed transaction did not report the EntryPoint withdrawal",
+                );
+            }
             if (!native) {
               const transferred = parseEventLogs({
                 abi: erc20Abi,
@@ -609,15 +676,15 @@ function WalletAction({
             }
             onSuccess();
           },
+          action === "Withdraw",
         );
         return;
       }
-      const current = await readAgentSigner(rpc, account, main, blockNumber);
       if (action === "Connect Agent" && current)
         throw new Error("An agent signer is already connected");
       if (
         action !== "Connect Agent" &&
-        (!current || !signer || !isAddressEqual(current.address, signer))
+        (!current || !signer || !isAddressEqual(current, signer))
       )
         throw new Error(
           "The agent signer changed. Reopen the action and try again.",
@@ -626,62 +693,48 @@ function WalletAction({
         action === "Revoke"
           ? undefined
           : await requestAgentSigner(network.slug);
-      const calls: Call[] = [];
-      if (generated)
-        calls.push({
-          to: account,
-          value: 0n,
-          data: encodeFunctionData({
-            abi: coinbaseWalletAbi,
-            functionName: "addOwnerAddress",
-            args: [generated.address],
-          }),
-        });
-      if (current)
-        calls.push({
-          to: account,
-          value: 0n,
-          data: encodeFunctionData({
-            abi: coinbaseWalletAbi,
-            functionName: "removeOwnerAtIndex",
-            args: [current.index, coinbaseOwnerBytes(current.address)],
-          }),
-        });
+      const change = safeOwnerChange(
+        account,
+        main,
+        owners,
+        generated?.address ?? null,
+      );
       await send(
-        calls.length === 1
-          ? calls[0]
-          : { to: account, value: 0n, data: coinbaseBatch(calls) },
+        safeOwnerExecution(account, main, change),
         async () => {
-          const confirmedBlock = await requireMainOwner(
+          const confirmed = await requireMainOwner(
             rpc,
             account,
             main,
             chain.id,
           );
           if (
-            current &&
-            (await isCoinbaseOwner(
-              rpc,
-              account,
-              current.address,
-              confirmedBlock,
-            ))
+            generated
+              ? !confirmed.signer ||
+                !isAddressEqual(confirmed.signer, generated.address)
+              : confirmed.signer
           )
-            throw new Error("The previous signer is still authorized");
-          if (
-            generated &&
-            !(await isCoinbaseOwner(
-              rpc,
-              account,
-              generated.address,
-              confirmedBlock,
-            ))
-          )
-            throw new Error("New signer authorization could not be verified");
+            throw new Error(
+              "The confirmed Safe owners do not match the requested change",
+            );
           onSuccess(generated);
         },
+        true,
       );
     } catch (cause) {
+      let reason = cause;
+      for (let depth = 0; depth < 10 && reason instanceof Error; depth++) {
+        if (
+          reason instanceof InsufficientFundsError ||
+          reason.name === "InsufficientFundsError"
+        ) {
+          setError(
+            `The connected wallet needs ${chain.nativeCurrency.symbol} to cover gas and the transfer value.`,
+          );
+          return;
+        }
+        reason = reason.cause;
+      }
       setError(explainError(cause));
     } finally {
       locked.current = false;
@@ -706,7 +759,7 @@ function WalletAction({
                 ? "Send available Agent Wallet assets back to your main wallet. Existing positions stay open."
                 : action === "Deposit"
                   ? `Send assets from your connected wallet to this Agent Wallet on ${network.name}.`
-                  : "The main wallet must authorize this ownership change. An agent signer has full onchain owner authority."}
+                  : "Your main wallet authorizes this ownership change. An agent signer can spend all wallet funds and remove other owners, including your main wallet."}
           </DialogDescription>
         </DialogHeader>
         {creation && <code className="break-all text-sm">{account}</code>}

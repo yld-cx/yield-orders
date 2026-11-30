@@ -5,6 +5,10 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { createPublicClient, custom } from "viem";
 import { base } from "viem/chains";
+import {
+  createBundlerClient,
+  entryPoint07Address,
+} from "viem/account-abstraction";
 import { createSkills, descriptions } from "../dist/index.js";
 
 const path = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -82,6 +86,52 @@ test("a custom RPC cannot return balances under the wrong network label", async 
         account: "0x0000000000000000000000000000000000000001",
       }),
     /RPC endpoint is not connected to Ethereum/,
+  );
+});
+
+test("UserOperation status checks the selected bundler and EntryPoint", async () => {
+  const hash = `0x${"12".repeat(32)}`;
+  const account = "0x00000000000000000000000000000000000000a2";
+  const client = createPublicClient({
+    chain: base,
+    transport: custom({ request: async () => "0x2105" }),
+  });
+  function status(entryPoints, entryPoint) {
+    const bundler = createBundlerClient({
+      chain: base,
+      transport: custom(
+        {
+          async request({ method }) {
+            if (method === "eth_chainId") return "0x2105";
+            if (method === "eth_supportedEntryPoints") return entryPoints;
+            if (method === "eth_getUserOperationReceipt") return null;
+            assert.equal(method, "eth_getUserOperationByHash");
+            return {
+              entryPoint,
+              transactionHash: null,
+              userOperation: { sender: account },
+            };
+          },
+        },
+        { retryCount: 0 },
+      ),
+    });
+    return createSkills({
+      client: () => client,
+      bundler: () => bundler,
+    }).status({ chain: "base", userOperationHash: hash });
+  }
+  assert.equal(
+    (await status([entryPoint07Address], entryPoint07Address)).status,
+    "pending",
+  );
+  await assert.rejects(
+    status([], entryPoint07Address),
+    /bundler must support EntryPoint v0.7/,
+  );
+  await assert.rejects(
+    status([entryPoint07Address], account),
+    /did not use EntryPoint v0.7/,
   );
 });
 

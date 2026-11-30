@@ -1,6 +1,6 @@
 {
   "name": "@yld-cx/skills",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Yield Orders discovery and unsigned transaction preparation for agents",
   "homepage": "https://yld.cx/agents",
   "repository": {

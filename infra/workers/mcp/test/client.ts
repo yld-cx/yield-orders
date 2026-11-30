@@ -4,20 +4,15 @@ import {
 } from "@modelcontextprotocol/client";
 import { Client as LegacyClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport as LegacyTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { type Address } from "viem";
 import {
-  coinbaseWalletAbi,
-  coinbaseWalletDeployment,
-} from "@yld-cx/sdk/coinbase";
-import {
-  decodeFunctionData,
-  encodeAbiParameters,
-  isAddressEqual,
-  toHex,
-  type Address,
-  type Hex,
-} from "viem";
-import { entryPoint06Address } from "viem/account-abstraction";
-import implementationCode from "./coinbase-implementation.json" with { type: "json" };
+  safeRpc,
+  testMain,
+} from "../../../../product/tests/fixtures/safe-rpc.ts";
+export {
+  testAgentWallet,
+  testMain,
+} from "../../../../product/tests/fixtures/safe-rpc.ts";
 import type { createWorker } from "../src/index.ts";
 
 export const testKey = btoa(
@@ -31,57 +26,22 @@ export const testEnv = {
   AUTH_FAILURE_RATE_LIMIT: { limit: async () => ({ success: true }) },
 };
 
-// The proxy and implementation match the code hashes pinned by the SDK.
-const proxyCode =
-  "0x363d3d373d3d363d7f360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc545af43d6000803e6038573d6000fd5b3d6000f3";
-
 export function walletRpc(
   chainId: number,
   wallets: Map<string, Set<string>>,
   onOwnerRead?: () => void,
 ) {
-  const { implementation } = coinbaseWalletDeployment;
-  return ({
-    method,
-    params,
-  }: {
-    method: string;
-    params?: readonly unknown[];
-  }) => {
-    switch (method) {
-      case "eth_chainId":
-        return toHex(chainId);
-      case "eth_blockNumber":
-        return "0x1";
-      case "eth_getCode": {
-        const address = params?.[0] as Address;
-        if (isAddressEqual(address, implementation)) return implementationCode;
-        return wallets.has(address.toLowerCase()) ? proxyCode : "0x";
-      }
-      case "eth_getStorageAt":
-        return encodeAbiParameters([{ type: "address" }], [implementation]);
-      case "eth_getBalance":
-        return "0x0";
-      case "eth_call": {
-        const { to, data } = params?.[0] as { to: Address; data: Hex };
-        if (isAddressEqual(to, entryPoint06Address))
-          return encodeAbiParameters([{ type: "uint256" }], [0n]);
-        const { functionName, args } = decodeFunctionData({
-          abi: coinbaseWalletAbi,
-          data,
-        });
-        if (functionName !== "isOwnerAddress")
-          throw new Error(`Unexpected contract call ${functionName}`);
-        onOwnerRead?.();
-        return encodeAbiParameters(
-          [{ type: "bool" }],
-          [wallets.get(to.toLowerCase())?.has(args[0].toLowerCase()) ?? false],
-        );
-      }
-      default:
-        throw new Error(`Unexpected RPC method ${method}`);
-    }
-  };
+  return safeRpc(
+    chainId,
+    (address) => {
+      const signers =
+        wallets.get(`${chainId}:${address}`) ?? wallets.get(address);
+      return signers
+        ? { owners: [...(signers as Set<Address>), testMain] }
+        : undefined;
+    },
+    onOwnerRead,
+  );
 }
 
 export type Worker = ReturnType<typeof createWorker>;

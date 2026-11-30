@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import {
   createPublicClient,
   createTestClient,
@@ -12,6 +13,7 @@ import {
   http,
   parseAbi,
   parseEther,
+  parseEventLogs,
   parseUnits,
   zeroAddress,
   type Address,
@@ -21,21 +23,36 @@ import {
 } from "viem";
 import { base, mainnet, robinhood } from "viem/chains";
 import {
-  coinbaseBatch,
-  coinbaseEntryPointDeposit,
-  coinbaseOwnerBytes,
-  coinbaseWalletAbi,
-  coinbaseWalletDeployment,
-  coinbaseWalletFactoryAbi,
-  coinbaseWithdrawDeposit,
-  isCoinbaseOwner,
-  verifyCoinbaseWallet,
-} from "@yld-cx/sdk/coinbase";
-import { entryPoint06Abi, entryPoint06Address } from "viem/account-abstraction";
+  assertSafeExecution,
+  deployAgentWallet,
+  discoverAgentWallets,
+  predictAgentWallet,
+  safeAgentSigner,
+  safeEntryPointDeposit,
+  safeOwnerChange,
+  safeOwnerExecution,
+  safeUserOperationData,
+  safeUserOperationNonce,
+  safeWithdrawDeposit,
+  signSafeUserOperation,
+  verifySafeWallet,
+} from "@yld-cx/sdk/safe";
+import {
+  entryPoint07Abi,
+  entryPoint07Address,
+  toPackedUserOperation,
+} from "viem/account-abstraction";
+import { readSigner } from "../src/credentials.ts";
 import { getNetwork } from "@yld-cx/sdk/ethereum";
 import { TRANSACTION_DEFAULTS } from "@yld-cx/sdk";
-import { resolverDeploymentFor } from "@yld-cx/skills";
+import {
+  commandInputs,
+  createSkills,
+  resolverDeploymentFor,
+} from "@yld-cx/skills";
+import { broadcastExecution, simulateExecution } from "../src/execution.ts";
 import { forkBundler } from "./bundler.ts";
+import { mockUniswapOnFork } from "./uniswap.ts";
 import { createWorker } from "../src/index.ts";
 import { handlerFetch, modernClient, newSigner, testEnv } from "./client.ts";
 
@@ -43,7 +60,6 @@ const forkUrl = process.env.YLD_FORK_RPC_URL;
 const uniswapApiKey = process.env.UNISWAP_API_KEY?.trim();
 const weth = "0x4200000000000000000000000000000000000006";
 const usdc = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
-const { factory } = coinbaseWalletDeployment;
 const mintAbi = parseAbi([
   "function deposit() payable",
   "function masterMinter() view returns (address)",
@@ -93,11 +109,9 @@ async function tool<T>(
 }
 
 test(
-  "Base fork: official MCP client executes the protocol and three independent Coinbase v1.1 wallet lifecycles",
+  "Base fork: official MCP client executes the protocol and three independent Safe Agent Wallet lifecycles",
   {
-    skip: !forkUrl
-      ? "Set YLD_FORK_RPC_URL"
-      : !uniswapApiKey && "Set UNISWAP_API_KEY",
+    skip: !forkUrl && "Set YLD_FORK_RPC_URL",
     timeout: 180_000,
   },
   async (t) => {
@@ -129,43 +143,52 @@ test(
       );
       return hash;
     }
-    async function makeAccount(owner: Address, nonce: bigint) {
-      const args = [[coinbaseOwnerBytes(owner)], nonce] as const;
-      const address = await rpc.readContract({
-        address: factory,
-        abi: coinbaseWalletFactoryAbi,
-        functionName: "getAddress",
-        args,
-      });
-      await send(
-        globalOwner,
-        call(
-          factory,
-          encodeFunctionData({
-            abi: coinbaseWalletFactoryAbi,
-            functionName: "createAccount",
-            args,
-          }),
-        ),
-      );
-      assert.equal(
-        (await verifyCoinbaseWallet(rpc as PublicClient, address)).implementation,
-        coinbaseWalletDeployment.implementation,
-      );
-      assert.equal(
-        await isCoinbaseOwner(rpc as PublicClient, address, owner),
-        true,
-      );
-      return address;
+    const main = predictAgentWallet(owner, 0);
+    await send(owner, deployAgentWallet(owner, 0));
+    async function sendAsMain(calls: readonly Call[]) {
+      const hash = await send(owner, safeOwnerExecution(main, owner, calls));
+      assertSafeExecution(await rpc.getTransactionReceipt({ hash }), main);
+      return hash;
     }
-
-    const globalOwner = owner;
-    const runId = BigInt(Date.now());
-    const main = await makeAccount(owner, runId);
     const subs: Address[] = [];
-    for (let i = 0n; i < 3n; i++)
-      subs.push(await makeAccount(main, runId + i));
-    assert.equal(new Set([main, ...subs]).size, 4);
+    for (const index of [0, 2, 4]) {
+      const address = predictAgentWallet(main, index);
+      await sendAsMain([deployAgentWallet(main, index)]);
+      assert.deepEqual(
+        (await verifySafeWallet(rpc as PublicClient, address, base.id)).owners,
+        [main],
+      );
+      subs.push(address);
+    }
+    const discovered = await discoverAgentWallets(
+      rpc as PublicClient,
+      main,
+      base.id,
+    );
+    assert.deepEqual(
+      discovered.wallets.map(({ address }) => address),
+      subs,
+    );
+    assert.equal(discovered.next?.index, 1);
+
+    async function changeSigner(sub: Address, next: Address | null) {
+      const { owners } = await verifySafeWallet(
+        rpc as PublicClient,
+        sub,
+        base.id,
+      );
+      const hash = await sendAsMain([
+        safeOwnerExecution(sub, main, safeOwnerChange(sub, main, owners, next)),
+      ]);
+      const receipt = await rpc.getTransactionReceipt({ hash });
+      assertSafeExecution(receipt, sub);
+      const verified = await verifySafeWallet(
+        rpc as PublicClient,
+        sub,
+        base.id,
+      );
+      assert.equal(safeAgentSigner(verified.owners, main), next);
+    }
 
     const testBundler = forkBundler(
       rpc as PublicClient,
@@ -224,7 +247,11 @@ test(
       }
       return response;
     };
-    t.mock.method(globalThis, "fetch", fetchV4);
+    t.mock.method(
+      globalThis,
+      "fetch",
+      uniswapApiKey ? fetchV4 : mockUniswapOnFork(rpc as PublicClient, upstream),
+    );
     const mockWorker = createWorker({
       client: () => rpc as PublicClient,
       executionClient: rpc as PublicClient,
@@ -233,7 +260,7 @@ test(
     const fetch = handlerFetch(mockWorker, {
       ...testEnv,
       EXECUTION_ENABLED: "true",
-      UNISWAP_API_KEY: uniswapApiKey,
+      UNISWAP_API_KEY: uniswapApiKey ?? "local-fork",
     });
     const clients: Client[] = [];
     t.after(async () => {
@@ -277,25 +304,6 @@ test(
           args: [recipient, amount],
         }),
       );
-    const addOwner = (sub: Address, address: Address) =>
-      call(
-        sub,
-        encodeFunctionData({
-          abi: coinbaseWalletAbi,
-          functionName: "addOwnerAddress",
-          args: [address],
-        }),
-      );
-    const removeOwner = (sub: Address, address: Address, index: bigint) =>
-      call(
-        sub,
-        encodeFunctionData({
-          abi: coinbaseWalletAbi,
-          functionName: "removeOwnerAtIndex",
-          args: [index, coinbaseOwnerBytes(address)],
-        }),
-      );
-
     await send(
       owner,
       call(
@@ -335,17 +343,11 @@ test(
       ),
     );
     await local.stopImpersonatingAccount({ address: master });
-    await send(
-      owner,
-      call(
-        main,
-        coinbaseBatch(
-          subs.flatMap((sub, i) => [
-            transfer(weth, sub, parseEther(String((i + 1) / 10))),
-            transfer(usdc, sub, parseUnits(String((i + 1) * 100), 6)),
-          ]),
-        ),
-      ),
+    await sendAsMain(
+      subs.flatMap((sub, i) => [
+        transfer(weth, sub, parseEther(String((i + 1) / 10))),
+        transfer(usdc, sub, parseUnits(String((i + 1) * 100), 6)),
+      ]),
     );
 
     const signers = [];
@@ -356,10 +358,7 @@ test(
         (await fetch(`https://mcp.yld.cx${path}`, { method: "POST" })).status,
         401,
       );
-      await send(
-        owner,
-        call(main, coinbaseBatch([addOwner(sub, credential.address)])),
-      );
+      await changeSigner(sub, credential.address);
       const agent = await connect(path, (message) => {
         assert.match(message, /on Base through Agent Wallet/);
         assert.ok(message.includes(sub));
@@ -409,9 +408,9 @@ test(
     await send(
       owner,
       call(
-        entryPoint06Address,
+        entryPoint07Address,
         encodeFunctionData({
-          abi: entryPoint06Abi,
+          abi: entryPoint07Abi,
           functionName: "depositTo",
           args: [subs[1]],
         }),
@@ -676,10 +675,11 @@ test(
       parseUnits(cost.requiredInput.amount, 6),
     );
 
-    await perform(renter.agent, { ...rentRequest, deadline: await deadline() });
+    assert.ok((await perform(renter.agent, { ...rentRequest, deadline: await deadline() })).includes("UseOpened"));
     const active = await tool<{
       rentals: { positionId: string; maturity: string }[];
     }>(renter.agent, "portfolio");
+    assert.notEqual(active.rentals[0].positionId, renterPositions.rentals[0].positionId);
     await local.increaseTime({
       seconds:
         Number(active.rentals[0].maturity) -
@@ -721,20 +721,12 @@ test(
     });
 
     const replacement = await newSigner(fetch);
-    await send(
-      owner,
-      call(
-        main,
-        coinbaseBatch([
-          call(
-            subs[0],
-            coinbaseBatch([
-              addOwner(subs[0], replacement.address),
-              removeOwner(subs[0], maker.credential.address, 1n),
-            ]),
-          ),
-        ]),
-      ),
+    await changeSigner(subs[0], replacement.address);
+    assert.deepEqual(
+      (
+        await discoverAgentWallets(rpc as PublicClient, main, base.id)
+      ).wallets.map(({ address }) => address),
+      subs,
     );
     const replacementPath = `/base/${subs[0]}/${replacement.secret}`;
     const next = await connect(replacementPath, () => true);
@@ -762,41 +754,30 @@ test(
     );
     assert.equal(await rpc.getBalance({ address: subs[1] }), 0n);
     const depositRemaining = await rpc.readContract({
-      address: entryPoint06Address,
-      abi: entryPoint06Abi,
+      address: entryPoint07Address,
+      abi: entryPoint07Abi,
       functionName: "balanceOf",
       args: [subs[1]],
     });
     assert.ok(depositRemaining < parseEther("0.03"));
     const withdrawn = parseEther("0.001");
     const mainBalance = await rpc.getBalance({ address: main });
-    await send(
-      owner,
-      call(
-        main,
-        coinbaseBatch([
-          call(
-            subs[1],
-            coinbaseBatch([coinbaseWithdrawDeposit(main, withdrawn)]),
-          ),
-        ]),
-      ),
+    const depositTx = await sendAsMain([
+      safeOwnerExecution(subs[1], main, [safeWithdrawDeposit(main, withdrawn)]),
+    ]);
+    assertSafeExecution(
+      await rpc.getTransactionReceipt({ hash: depositTx }),
+      subs[1],
     );
     assert.equal(
       await rpc.getBalance({ address: main }),
       mainBalance + withdrawn,
     );
     assert.equal(
-      await coinbaseEntryPointDeposit(rpc as PublicClient, subs[1]),
+      await safeEntryPointDeposit(rpc as PublicClient, subs[1]),
       depositRemaining - withdrawn,
     );
-    await send(
-      owner,
-      call(
-        main,
-        coinbaseBatch([removeOwner(subs[0], replacement.address, 2n)]),
-      ),
-    );
+    await changeSigner(subs[0], null);
     assert.equal(
       (await fetch(`https://mcp.yld.cx${replacementPath}`, { method: "POST" }))
         .status,
@@ -804,22 +785,22 @@ test(
     );
     const subBalance = await rpc.getBalance({ address: subs[0] });
     await send(owner, call(subs[0], "0x", parseEther("0.01")));
-    await send(
-      owner,
-      call(
-        main,
-        coinbaseBatch([
-          call(subs[0], coinbaseBatch([call(main, "0x", parseEther("0.01"))])),
-        ]),
-      ),
+    const nativeTx = await sendAsMain([
+      safeOwnerExecution(subs[0], main, [call(main, "0x", parseEther("0.01"))]),
+    ]);
+    assertSafeExecution(
+      await rpc.getTransactionReceipt({ hash: nativeTx }),
+      subs[0],
     );
     assert.equal(await rpc.getBalance({ address: subs[0] }), subBalance);
     assert.equal(
       await rpc.getBalance({ address: maker.credential.address }),
       0n,
     );
-    assert.ok(v4Routes >= 2);
-    assert.ok(customHookRoutes > 0, "Expected a real V4 custom-hook route");
+    if (uniswapApiKey) {
+      assert.ok(v4Routes >= 2);
+      assert.ok(customHookRoutes > 0, "Expected a real V4 custom-hook route");
+    }
   },
 );
 
@@ -838,107 +819,367 @@ for (const [slug, chain, fork, wrapped, stable] of [
     "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
   ],
 ] as const) {
-  test(`${chain.name} fork: a connected wallet creates and authorizes an Agent Wallet`, {
-    skip: !fork,
-    timeout: 90_000,
-  }, async (t) => {
-    const url = new URL(fork!);
-    assert.equal(url.protocol, "http:");
-    assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
-    const transport = http(url.toString(), { retryCount: 0 });
-    const rpc = createPublicClient({ chain, transport, cacheTime: 0 });
-    const local = createTestClient({ chain, mode: "hardhat", transport });
-    const wallet = createWalletClient({ chain, transport });
-    assert.equal((await forkMetadata(local.request)).forkedNetwork?.chainId, chain.id);
-    assert.equal(await rpc.getChainId(), chain.id);
-    const snapshot = await local.snapshot();
-    t.after(() => local.revert({ id: snapshot }));
-    const [owner] = await wallet.getAddresses();
-    async function send(to: Address, data: Hex, value = 0n) {
-      const hash = await wallet.sendTransaction({ account: owner, to, data, value });
-      assert.equal((await rpc.waitForTransactionReceipt({ hash })).status, "success");
-      return hash;
-    }
-    const args = [[coinbaseOwnerBytes(owner)], BigInt(Date.now())] as const;
-    const account = await rpc.readContract({
-      address: factory,
-      abi: coinbaseWalletFactoryAbi,
-      functionName: "getAddress",
-      args,
-    });
-    await send(factory, encodeFunctionData({
-      abi: coinbaseWalletFactoryAbi,
-      functionName: "createAccount",
-      args,
-    }));
-    assert.equal(await isCoinbaseOwner(rpc as PublicClient, account, owner), true);
-    const { bundler } = forkBundler(rpc as PublicClient, chain, owner, send);
-    const fetch = handlerFetch(createWorker({
-      client: (requested) => {
-        assert.equal(requested.id, chain.id);
-        return rpc as PublicClient;
-      },
-      executionClient: rpc as PublicClient,
-      bundler,
-    }), { ...testEnv, EXECUTION_ENABLED: "true" });
-    const signer = await newSigner(fetch, slug);
-    const path = `/${slug}/${account}/${signer.secret}`;
-    assert.equal((await fetch(`https://mcp.yld.cx${path}`, { method: "POST" })).status, 401);
-    await send(account, encodeFunctionData({
-      abi: coinbaseWalletAbi,
-      functionName: "addOwnerAddress",
-      args: [signer.address],
-    }));
-    await send(wrapped, encodeFunctionData({ abi: mintAbi, functionName: "deposit" }), parseEther("0.02"));
-    await send(wrapped, encodeFunctionData({
-      abi: erc20Abi,
-      functionName: "transfer",
-      args: [account, parseEther("0.02")],
-    }));
-    await send(account, "0x", parseEther("0.5"));
-    const agent = await modernClient(fetch, path, (message) => {
-      assert.ok(message.includes(getNetwork(slug).name));
-      return true;
-    });
-    t.after(() => agent.close());
-    const info = await tool<{ chainId: number; signer: { authorized: boolean } }>(agent, "wallet");
-    assert.equal(info.chainId, chain.id);
-    assert.equal(info.signer.authorized, true);
-    if (!resolverDeploymentFor(chain.id)) {
-      const resolve = await agent.callTool({
-        name: "execute",
-        arguments: { operation: "resolve", tickId: "1" },
-      });
-      assert.equal(resolve.isError, true);
-      assert.match(
-        JSON.stringify(resolve.structuredContent),
-        /YieldResolver is not configured/,
+  test(
+    `${chain.name} fork: a connected wallet creates and authorizes an Agent Wallet`,
+    {
+      skip: !fork,
+      timeout: 90_000,
+    },
+    async (t) => {
+      const url = new URL(fork!);
+      assert.equal(url.protocol, "http:");
+      assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
+      const transport = http(url.toString(), { retryCount: 0 });
+      const rpc = createPublicClient({ chain, transport, cacheTime: 0 });
+      const local = createTestClient({ chain, mode: "hardhat", transport });
+      const wallet = createWalletClient({ chain, transport });
+      assert.equal(
+        (await forkMetadata(local.request)).forkedNetwork?.chainId,
+        chain.id,
       );
-    }
-    const operation = await tool<{ status: string; chainId: number; userOperationHash: Hex }>(agent, "execute", {
-      operation: "provide",
-      tokenA: wrapped,
-      tokenB: stable,
-      asset: wrapped,
-      price: "3000",
-      amount: "0.01",
-    });
-    assert.equal(operation.status, "submitted");
-    assert.equal(operation.chainId, chain.id);
-    const receipt = await tool<{ status: string; chainId: number; events: { eventName: string }[] }>(agent, "status", {
-      userOperationHash: operation.userOperationHash,
-    });
-    assert.equal(receipt.chainId, chain.id);
-    assert.equal(receipt.status, "confirmed");
-    assert.ok(receipt.events.some(({ eventName }) => eventName === "Supplied"));
-    assert.equal(await rpc.getBalance({ address: signer.address }), 0n);
-    await send(account, encodeFunctionData({
-      abi: coinbaseWalletAbi,
-      functionName: "removeOwnerAtIndex",
-      args: [1n, coinbaseOwnerBytes(signer.address)],
-    }));
-    assert.equal((await fetch(`https://mcp.yld.cx${path}`, { method: "POST" })).status, 401);
-  });
+      assert.equal(await rpc.getChainId(), chain.id);
+      const snapshot = await local.snapshot();
+      t.after(() => local.revert({ id: snapshot }));
+      const [owner] = await wallet.getAddresses();
+      async function send(to: Address, data: Hex, value = 0n) {
+        const hash = await wallet.sendTransaction({
+          account: owner,
+          to,
+          data,
+          value,
+        });
+        assert.equal(
+          (await rpc.waitForTransactionReceipt({ hash })).status,
+          "success",
+        );
+        return hash;
+      }
+      const smartMain = chain.id === base.id;
+      const main = smartMain ? predictAgentWallet(owner, 0) : owner;
+      if (smartMain) {
+        const deployment = deployAgentWallet(owner, 0);
+        await send(deployment.to, deployment.data);
+      }
+      async function sendAsMain(call: Call) {
+        if (!smartMain) return send(call.to, call.data, call.value);
+        const outer = safeOwnerExecution(main, owner, [call]);
+        const hash = await send(outer.to, outer.data, outer.value);
+        assertSafeExecution(await rpc.getTransactionReceipt({ hash }), main);
+        return hash;
+      }
+      const account = predictAgentWallet(main, 0);
+      for (const index of [0, 2])
+        await sendAsMain(deployAgentWallet(main, index));
+      assert.deepEqual(
+        (await verifySafeWallet(rpc as PublicClient, account, chain.id)).owners,
+        [main],
+      );
+      const discovered = await discoverAgentWallets(
+        rpc as PublicClient,
+        main,
+        chain.id,
+      );
+      assert.deepEqual(
+        discovered.wallets.map(({ address }) => address),
+        [account, predictAgentWallet(main, 2)],
+      );
+      assert.equal(discovered.next?.index, 1);
+      async function changeSigner(
+        current: readonly Address[],
+        next: Address | null,
+      ) {
+        const change = safeOwnerExecution(
+          account,
+          main,
+          safeOwnerChange(account, main, current, next),
+        );
+        const hash = await sendAsMain(change);
+        assertSafeExecution(await rpc.getTransactionReceipt({ hash }), account);
+      }
+      const { bundler } = forkBundler(rpc as PublicClient, chain, owner, send);
+      const fetch = handlerFetch(
+        createWorker({
+          client: (requested) => {
+            assert.equal(requested.id, chain.id);
+            return rpc as PublicClient;
+          },
+          executionClient: rpc as PublicClient,
+          bundler,
+        }),
+        { ...testEnv, EXECUTION_ENABLED: "true" },
+      );
+      const signer = await newSigner(fetch, slug);
+      const path = `/${slug}/${account}/${signer.secret}`;
+      assert.equal(
+        (await fetch(`https://mcp.yld.cx${path}`, { method: "POST" })).status,
+        401,
+      );
+      await changeSigner([main], signer.address);
+      // A second connect prepared from the same snapshot must leave the first agent in place.
+      const concurrent = await newSigner(fetch, slug);
+      await assert.rejects(
+        changeSigner([main], concurrent.address),
+        /revert|execution failed/i,
+      );
+      assert.equal(
+        safeAgentSigner(
+          (await verifySafeWallet(rpc as PublicClient, account, chain.id))
+            .owners,
+          main,
+        ),
+        signer.address,
+      );
+      await send(
+        wrapped,
+        encodeFunctionData({ abi: mintAbi, functionName: "deposit" }),
+        parseEther("0.02"),
+      );
+      await send(
+        wrapped,
+        encodeFunctionData({
+          abi: erc20Abi,
+          functionName: "transfer",
+          args: [account, parseEther("0.02")],
+        }),
+      );
+      const funding = parseEther("0.5");
+      if (smartMain) {
+        await send(
+          entryPoint07Address,
+          encodeFunctionData({
+            abi: entryPoint07Abi,
+            functionName: "depositTo",
+            args: [account],
+          }),
+          funding,
+        );
+      } else {
+        await send(account, "0x", funding);
+      }
+      assert.equal(await rpc.getBalance({ address: signer.address }), 0n);
+      const agent = await modernClient(fetch, path, (message) => {
+        assert.ok(message.includes(getNetwork(slug).name));
+        return true;
+      });
+      t.after(() => agent.close());
+      const info = await tool<{
+        chainId: number;
+        signer: { authorized: boolean };
+      }>(agent, "wallet");
+      assert.equal(info.chainId, chain.id);
+      assert.equal(info.signer.authorized, true);
+      if (!resolverDeploymentFor(chain.id)) {
+        const resolve = await agent.callTool({
+          name: "execute",
+          arguments: { operation: "resolve", tickId: "1" },
+        });
+        assert.equal(resolve.isError, true);
+        assert.match(
+          JSON.stringify(resolve.structuredContent),
+          /YieldResolver is not configured/,
+        );
+      }
+      const operation = await tool<{
+        status: string;
+        chainId: number;
+        userOperationHash: Hex;
+      }>(agent, "execute", {
+        operation: "provide",
+        tokenA: wrapped,
+        tokenB: stable,
+        asset: wrapped,
+        price: "3000",
+        amount: "0.01",
+      });
+      assert.equal(operation.status, "submitted");
+      assert.equal(operation.chainId, chain.id);
+      const receipt = await tool<{
+        status: string;
+        chainId: number;
+        events: { eventName: string }[];
+      }>(agent, "status", {
+        userOperationHash: operation.userOperationHash,
+      });
+      assert.equal(receipt.chainId, chain.id);
+      assert.equal(receipt.status, "confirmed");
+      assert.ok(
+        receipt.events.some(({ eventName }) => eventName === "Supplied"),
+      );
+      assert.equal(await rpc.getBalance({ address: signer.address }), 0n);
+      const funds = await rpc.getBalance({ address: account });
+      if (smartMain) {
+        const deposit = await safeEntryPointDeposit(
+          rpc as PublicClient,
+          account,
+        );
+        assert.equal(funds, 0n);
+        assert.ok(deposit < funding);
+        const amount = parseEther("0.01");
+        const previous = await rpc.getBalance({ address: main });
+        const withdrawal = safeOwnerExecution(account, main, [
+          safeWithdrawDeposit(main, amount),
+        ]);
+        const hash = await sendAsMain(withdrawal);
+        assertSafeExecution(await rpc.getTransactionReceipt({ hash }), account);
+        assert.equal(
+          await safeEntryPointDeposit(rpc as PublicClient, account),
+          deposit - amount,
+        );
+        assert.equal(
+          await rpc.getBalance({ address: main }),
+          previous + amount,
+        );
+      } else {
+        assert.ok(funds < funding);
+      }
+
+      const state = await verifySafeWallet(
+        rpc as PublicClient,
+        account,
+        chain.id,
+      );
+      const active = await readSigner(
+        testEnv.SIGNER_ENCRYPTION_KEY,
+        signer.secret,
+        chain.id,
+      );
+      const expiry = Number((await rpc.getBlock()).timestamp) + 120;
+      const failingOperation = {
+        sender: account,
+        nonce: await safeUserOperationNonce(rpc as PublicClient, account),
+        callData: safeUserOperationData([
+          {
+            to: wrapped,
+            value: 0n,
+            data: encodeFunctionData({
+              abi: erc20Abi,
+              functionName: "approve",
+              args: [owner, 9n],
+            }),
+          },
+          { to: account, data: "0xdeadbeef", value: 0n },
+        ]),
+        callGasLimit: 1_000_000n,
+        verificationGasLimit: 500_000n,
+        preVerificationGas: 100_000n,
+        maxFeePerGas: 1n,
+        maxPriorityFeePerGas: 1n,
+        signature: "0x" as const,
+      };
+      const approvalAmount = () =>
+        rpc.readContract({
+          address: wrapped,
+          abi: erc20Abi,
+          functionName: "allowance",
+          args: [account, owner],
+        });
+      const approvalBefore = await approvalAmount();
+      const signature = await signSafeUserOperation(
+        rpc as PublicClient,
+        active,
+        failingOperation,
+        expiry,
+      );
+      const batchHash = await send(
+        entryPoint07Address,
+        encodeFunctionData({
+          abi: entryPoint07Abi,
+          functionName: "handleOps",
+          args: [
+            [toPackedUserOperation({ ...failingOperation, signature })],
+            owner,
+          ],
+        }),
+      );
+      const { logs } = await rpc.getTransactionReceipt({ hash: batchHash });
+      const [batch] = parseEventLogs({
+        abi: entryPoint07Abi,
+        eventName: "UserOperationEvent",
+        logs,
+      });
+      assert.equal(batch.args.success, false);
+      assert.equal(await approvalAmount(), approvalBefore);
+
+      const connected = { account, signer: active, network: getNetwork(slug) };
+      const rpcClient = rpc as PublicClient;
+      const preview = smartMain
+        ? await simulateExecution(
+            rpcClient,
+            bundler,
+            connected,
+            createSkills({ client: () => rpcClient }),
+            commandInputs.prepare.parse({
+              operation: "provide",
+              chain: slug,
+              tokenA: wrapped,
+              tokenB: stable,
+              asset: wrapped,
+              price: "3000",
+              amount: "0.001",
+            }),
+          )
+        : undefined;
+      await changeSigner(state.owners, null);
+      assert.equal(
+        (await fetch(`https://mcp.yld.cx${path}`, { method: "POST" })).status,
+        401,
+      );
+      if (preview) {
+        await assert.rejects(
+          broadcastExecution(rpcClient, bundler, connected, preview, {
+            account,
+            signer: active.address,
+            chainId: chain.id,
+            nonce: String(preview.nonce),
+            planHash: preview.planHash,
+            requestHash: preview.requestHash,
+            deadline: preview.deadline,
+            gas: preview.gas,
+            maxEstimatedCost: String(preview.cost),
+            expiresAt: Date.now() + 90_000,
+          }),
+          /signer is no longer authorized/,
+        );
+      }
+      const after = await discoverAgentWallets(
+        rpc as PublicClient,
+        main,
+        chain.id,
+      );
+      assert.deepEqual(after.wallets, discovered.wallets);
+
+      // EntryPoint rejects a newly signed operation once the Safe owner is removed.
+      const operationAfterRevocation = {
+        ...failingOperation,
+        nonce: await safeUserOperationNonce(rpc as PublicClient, account),
+        callData: safeUserOperationData([{ to: owner, data: "0x", value: 0n }]),
+      };
+      const revokedSignature = await signSafeUserOperation(
+        rpc as PublicClient,
+        active,
+        operationAfterRevocation,
+        expiry,
+      );
+      await assert.rejects(
+        rpc.simulateContract({
+          address: entryPoint07Address,
+          abi: entryPoint07Abi,
+          functionName: "handleOps",
+          args: [
+            [
+              toPackedUserOperation({
+                ...operationAfterRevocation,
+                signature: revokedSignature,
+              }),
+            ],
+            owner,
+          ],
+          account: owner,
+        }),
+        /AA24 signature error/,
+      );
+    },
+  );
 }
 
 test(
@@ -959,13 +1200,14 @@ test(
     const rpc = createPublicClient({ chain: base, transport });
     const wallet = createWalletClient({ chain: base, transport });
     const [, , , , account, taker] = await wallet.getAddresses();
-    const cli = <T>(...args: string[]): T =>
-      JSON.parse(
-        execFileSync(process.execPath, [process.env.YLD_PACKED_CLI!, ...args], {
-          encoding: "utf8",
-          env: { ...process.env, YLD_RPC_URL: url.toString() },
-        }),
-      );
+    const runCli = promisify(execFile);
+    async function cli<T>(...args: string[]): Promise<T> {
+      const { stdout } = await runCli(process.execPath, [process.env.YLD_PACKED_CLI!, ...args], {
+        encoding: "utf8",
+        env: { ...process.env, YLD_RPC_URL: url.toString() },
+      });
+      return JSON.parse(stdout);
+    }
     async function send(
       to: Address,
       data: Hex,
@@ -985,7 +1227,7 @@ test(
       return hash;
     }
     async function execute(sender: Address, args: string[]) {
-      const prepared = cli<{ plan: Plan }>(
+      const prepared = await cli<{ plan: Plan }>(
         "prepare",
         "--account",
         sender,
@@ -995,7 +1237,7 @@ test(
       assert.equal(prepared.plan.account.toLowerCase(), sender.toLowerCase());
       for (const approval of prepared.plan.calls.slice(0, -1))
         await send(approval.to, approval.data, BigInt(approval.value), sender);
-      const simulation = cli<{ status: string; plan: Plan }>(
+      const simulation = await cli<{ status: string; plan: Plan }>(
         "simulate",
         "--account",
         sender,
@@ -1005,7 +1247,7 @@ test(
       assert.equal(simulation.plan.calls.length, 1);
       const [{ to, data, value }] = simulation.plan.calls;
       const hash = await send(to, data, BigInt(value), sender);
-      const receipt = cli<{ status: string; events: { eventName: string }[] }>(
+      const receipt = await cli<{ status: string; events: { eventName: string }[] }>(
         "status",
         "--hash",
         hash,
@@ -1034,21 +1276,20 @@ test(
       "--amount",
       "0.01",
     ];
-    const quote = cli<{
+    const quote = await cli<{
       tickId: string;
       priceTick: number;
       requiredInput: { amount: string };
     }>("quote", ...args);
     assert.equal(quote.requiredInput.amount, "0.01");
     assert.ok((await execute(account, args)).includes("Supplied"));
-    assert.ok(
-      cli<{ provides: { tickId: string }[] }>(
-        "portfolio",
-        "--account",
-        account,
-      ).provides.some((position) => position.tickId === quote.tickId),
+    const { provides } = await cli<{ provides: { tickId: string }[] }>(
+      "portfolio",
+      "--account",
+      account,
     );
-    const book = cli<{ asks: { tickId: string }[] }>(
+    assert.ok(provides.some((position) => position.tickId === quote.tickId));
+    const book = await cli<{ asks: { tickId: string }[] }>(
       "book",
       "--token-a",
       weth,
@@ -1104,20 +1345,22 @@ test(
       "--amount",
       "0.001",
     ];
-    const swapQuote = cli<{
+    const swapQuote = await cli<{
       requiredInput: { amount: string };
       swapFeeIncludedInQuote: { amount: string };
     }>("quote", ...swap);
     assert.ok(Number(swapQuote.swapFeeIncludedInQuote.amount) > 0);
-    const balance = () =>
-      cli<{ tokens: { amount: string }[] }>(
+    async function balance() {
+      const { tokens } = await cli<{ tokens: { amount: string }[] }>(
         "balances",
         "--account",
         taker,
         "--tokens",
         weth,
-      ).tokens[0].amount;
-    const before = parseEther(balance());
+      );
+      return parseEther(tokens[0].amount);
+    }
+    const before = await balance();
     assert.ok(
       (
         await execute(taker, [
@@ -1127,7 +1370,7 @@ test(
         ])
       ).includes("ImmediateSwap"),
     );
-    assert.equal(parseEther(balance()) - before, parseEther("0.001"));
+    assert.equal((await balance()) - before, parseEther("0.001"));
 
     const rent = [
       "--operation",
@@ -1137,7 +1380,7 @@ test(
       "--amount",
       "0.001",
     ];
-    const rentQuote = cli<{
+    const rentQuote = await cli<{
       fullTermYield: { amount: string };
       estimatedMaturity: string;
     }>("quote", ...rent);
@@ -1145,12 +1388,14 @@ test(
     const openRental = () =>
       execute(taker, [...rent, "--max-full-term-yield-asset", "0.0001"]);
     assert.ok((await openRental()).includes("UseOpened"));
-    const rentals = () =>
-      cli<{
+    async function rentals() {
+      const portfolio = await cli<{
         rentals: { positionId: string; maturity: string; status: string }[];
-      }>("portfolio", "--account", taker).rentals;
-    const [{ positionId }] = rentals();
-    const debt = cli<{ requiredInput: { amount: string } }>(
+      }>("portfolio", "--account", taker);
+      return portfolio.rentals;
+    }
+    const [{ positionId }] = await rentals();
+    const debt = await cli<{ requiredInput: { amount: string } }>(
       "quote",
       "--operation",
       "repay",
@@ -1170,16 +1415,16 @@ test(
         ])
       ).includes("TermRepaid"),
     );
-    assert.equal(rentals().length, 0);
+    assert.equal((await rentals()).length, 0);
 
     await openRental();
-    const [active] = rentals();
+    const [active] = await rentals();
     await local.increaseTime({
       seconds:
         Number(active.maturity) - Number((await rpc.getBlock()).timestamp) + 2,
     });
     await local.mine({ blocks: 1 });
-    assert.equal(rentals()[0].status, "matured");
+    assert.equal((await rentals())[0].status, "matured");
     assert.ok(
       (
         await execute(account, [
@@ -1190,7 +1435,7 @@ test(
         ])
       ).includes("TermClosed"),
     );
-    assert.equal(rentals().length, 0);
+    assert.equal((await rentals()).length, 0);
     assert.ok(
       (
         await execute(account, [

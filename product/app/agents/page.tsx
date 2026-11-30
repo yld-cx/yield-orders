@@ -3,7 +3,7 @@ import { AgentsScreen } from "@/components/agents/agents-screen";
 
 export const metadata: Metadata = {
   title: "Agent Wallets",
-  description: "Manage Coinbase Sub Accounts and agent signers on Base.",
+  description: "Manage Safe Agent Wallets and agent signers.",
   alternates: { canonical: "/agents" },
   robots: { index: false, follow: true },
 };

@@ -17,8 +17,8 @@ export default defineConfig({
       "@yld-cx/sdk/ethereum": fileURLToPath(
         new URL("./packages/sdk/src/ethereum/index.ts", import.meta.url),
       ),
-      "@yld-cx/sdk/coinbase": fileURLToPath(
-        new URL("./packages/sdk/src/coinbase.ts", import.meta.url),
+      "@yld-cx/sdk/safe": fileURLToPath(
+        new URL("./packages/sdk/src/safe.ts", import.meta.url),
       ),
       "@yld-cx/sdk/registry": fileURLToPath(
         new URL("./packages/sdk/src/registry/index.ts", import.meta.url),

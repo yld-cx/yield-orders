@@ -1,8 +1,6 @@
 import { PERMIT2, permit2Abi, swapNetwork } from "@yld-cx/sdk/uniswap";
-import {
-  coinbaseWalletDeployment,
-  coinbaseWalletFactoryAbi,
-} from "@yld-cx/sdk/coinbase";
+import { agentWalletLimit, predictAgentWallet } from "@yld-cx/sdk/safe";
+import { safeRpc, testMain } from "../fixtures/safe-rpc";
 import { readFileSync } from "node:fs";
 import { test, expect, type Page, type Route } from "@playwright/test";
 import yieldList from "../../public/yieldlist.json" with { type: "json" };
@@ -14,7 +12,6 @@ import {
 } from "../../lib/play";
 import {
   decodeFunctionData,
-  encodeAbiParameters,
   encodeFunctionData,
   encodeFunctionResult,
   encodeErrorResult,
@@ -217,22 +214,24 @@ function contractCall(
     };
   }
 }
+type RpcRequest = { id: number; method: string; params: unknown[] };
+
 async function rpc(
   page: Page,
   pairExists = true,
   tickOverrides?: TickOverrides,
+  read?: (item: RpcRequest, hostname: string) => unknown,
 ) {
   await page.route(
     /https:\/\/(mainnet\.base\.org|ethereum-rpc\.publicnode\.com|rpc\.mainnet\.chain\.robinhood\.com)\/?$/,
     async (route) => {
       const payload = route.request().postDataJSON() as
-        | { id: number; method: string; params: unknown[] }
-        | { id: number; method: string; params: unknown[] }[];
-      const respond = (item: {
-        id: number;
-        method: string;
-        params: unknown[];
-      }) => {
+        RpcRequest | RpcRequest[];
+      const { hostname } = new URL(route.request().url());
+      const respond = (item: RpcRequest) => {
+        const value = read?.(item, hostname);
+        if (value !== undefined)
+          return { id: item.id, jsonrpc: "2.0", result: value };
         let result: unknown = "0x";
         if (item.method === "eth_blockNumber") result = "0x989680";
         else if (item.method === "eth_chainId") result = "0x2105";
@@ -309,8 +308,14 @@ async function showMarketSection(
   if ((await tab.getAttribute("aria-selected")) !== "true") await tab.click();
 }
 
-async function injectWallets(page: Page, transactions = false) {
-  await page.addInitScript((transactions) => {
+async function injectWallets(
+  page: Page,
+  transactions = false,
+  primaryAddress = "0x0000000000000000000000000000000000000001",
+) {
+  const configuration = { transactions, primaryAddress };
+  await page.addInitScript((config) => {
+    const { transactions, primaryAddress } = config;
     type Request = { method: string; params?: { chainId: string }[] };
     const create = (
       initial: string,
@@ -401,7 +406,7 @@ async function injectWallets(page: Page, transactions = false) {
       };
     };
     const metamask = create(
-      "0x0000000000000000000000000000000000000001",
+      primaryAddress,
       "MetaMask",
       "io.metamask",
       "00000000-0000-4000-8000-000000000001",
@@ -413,7 +418,7 @@ async function injectWallets(page: Page, transactions = false) {
       "00000000-0000-4000-8000-000000000002",
     );
     Object.assign(window, { testWallet: metamask });
-  }, transactions);
+  }, configuration);
 }
 test.beforeAll(async ({ request }) => {
   if (process.env.PLAYWRIGHT_SERVER !== "development") return;
@@ -536,10 +541,16 @@ for (const rememberedWallet of [false, true]) {
         contentType: "text/html",
         body: `<!doctype html><html><body>
           <script>
+            let handshakeReady = ${JSON.stringify(!rememberedWallet)};
+            const pending = [];
+            window.releaseSafeHandshake = () => {
+              handshakeReady = true;
+              for (const reply of pending.splice(0)) reply();
+            };
             window.addEventListener('message', (event) => {
               if (event.origin !== ${JSON.stringify(appOrigin)}) return;
               if (event.data.method !== 'getSafeInfo') return;
-              setTimeout(() => event.source.postMessage({
+              const reply = () => event.source.postMessage({
                 id: event.data.id,
                 success: true,
                 version: '1.0.0',
@@ -550,7 +561,9 @@ for (const rememberedWallet of [false, true]) {
                   owners: [],
                   isReadOnly: false
                 }
-              }, event.origin), ${rememberedWallet ? 500 : 100});
+              }, event.origin);
+              if (handshakeReady) setTimeout(reply, 100);
+              else pending.push(reply);
             });
           </script>
           <iframe title="Safe App" src="${appOrigin}/" style="width:100%;height:100vh"></iframe>
@@ -562,10 +575,12 @@ for (const rememberedWallet of [false, true]) {
     await expect(
       app.getByRole("link", { name: "Open WETH / USDC", exact: true }),
     ).toBeVisible({ timeout: 15000 });
-    if (rememberedWallet)
+    if (rememberedWallet) {
       await expect(
         app.getByRole("button", { name: "0x0000…0001" }),
       ).toBeVisible();
+      await page.evaluate("window.releaseSafeHandshake()");
+    }
     const wallet = app.getByRole("button", { name: "0x0000…005a" });
     await expect(wallet).toBeVisible();
     await wallet.click();
@@ -969,107 +984,36 @@ test("connected wallet shows header status and copies the full address", async (
 test("the connected wallet opens Agent Wallets and switches networks in place", async ({
   page,
 }) => {
-  await injectWallets(page);
-  const checked: Hex[] = [];
-  const factoryBatches: number[] = [];
-  const ownerBatches: number[] = [];
-  const factory = coinbaseWalletDeployment.factory.toLowerCase();
-  const addresses = new Map(
-    Array.from({ length: 32 }, (_, index) => {
-      const nonce = keccak256(
-        encodeAbiParameters(
-          [{ type: "string" }, { type: "uint256" }],
-          ["yld.cx/agents/v1", BigInt(index)],
-        ),
-      );
-      return [
-        BigInt(nonce),
-        `0x${(100 + index).toString(16).padStart(40, "0")}` as Hex,
-      ] as const;
-    }),
+  await injectWallets(page, false, testMain);
+  const addresses = Array.from({ length: agentWalletLimit }, (_, index) =>
+    predictAgentWallet(testMain, index),
   );
-  const predicted = addresses.values().next().value!;
-  const slots = new Set(addresses.values());
+  const [predicted] = addresses;
+  const slots = new Set(addresses.map((address) => address.toLowerCase()));
+  const checked = new Set<string>();
   const rpcChains = {
-    "mainnet.base.org": "0x2105",
-    "ethereum-rpc.publicnode.com": "0x1",
-    "rpc.mainnet.chain.robinhood.com": "0x1237",
+    "mainnet.base.org": 8453,
+    "ethereum-rpc.publicnode.com": 1,
+    "rpc.mainnet.chain.robinhood.com": 4663,
   } as const;
-  await page.route(
-    (url) => Object.hasOwn(rpcChains, url.hostname),
-    async (route) => {
-      const payload = route.request().postDataJSON();
-      const host = new URL(route.request().url())
-        .hostname as keyof typeof rpcChains;
-      const respond = (request: {
-        id: number;
-        method: string;
-        params: [Hex | { data: Hex }];
-      }) => {
-        let result: Hex = "0x";
-        if (request.method === "eth_chainId") result = rpcChains[host];
-        else if (request.method === "eth_blockNumber") result = "0x1312d00";
-        else if (request.method === "eth_getCode") {
-          const address = (request.params[0] as Hex).toLowerCase() as Hex;
-          if (slots.has(address)) checked.push(address);
-          else result = "0x1234";
-        } else if (request.method === "eth_call") {
-          const call = decodeFunctionData({
-            abi: multicall3Abi,
-            data: (request.params[0] as { data: Hex }).data,
-          });
-          if (call.functionName !== "aggregate3")
-            throw new Error("Expected Multicall");
-          const targets = call.args[0].map(({ target }) =>
-            target.toLowerCase(),
-          );
-          if (targets.every((target) => target === factory))
-            factoryBatches.push(targets.length);
-          if (targets.every((target) => slots.has(target as Hex)))
-            ownerBatches.push(targets.length);
-          result = encodeFunctionResult({
-            abi: multicall3Abi,
-            functionName: "aggregate3",
-            result: call.args[0].map(({ target, callData }) => {
-              if (slots.has(target.toLowerCase() as Hex))
-                return { success: true, returnData: "0x" as const };
-              if (target.toLowerCase() !== factory)
-                return contractCall(
-                  callData,
-                  true,
-                  undefined,
-                  target as typeof a,
-                );
-              const {
-                args: [, nonce],
-              } = decodeFunctionData({
-                abi: coinbaseWalletFactoryAbi,
-                data: callData,
-              });
-              const address = addresses.get(nonce);
-              if (!address) throw new Error("Unexpected Agent Wallet slot");
-              return {
-                success: true,
-                returnData: encodeAbiParameters(
-                  [{ type: "address" }],
-                  [address],
-                ),
-              };
-            }),
-          });
-        }
-        return { jsonrpc: "2.0", id: request.id, result };
-      };
-      await route.fulfill({
-        json: Array.isArray(payload) ? payload.map(respond) : respond(payload),
-      });
-    },
-  );
+  await rpc(page, true, undefined, (request, host) => {
+    if (request.method === "eth_getCode") {
+      const address = (request.params[0] as Hex).toLowerCase();
+      if (slots.has(address)) checked.add(address);
+    }
+    if (
+      ["eth_chainId", "eth_blockNumber", "eth_getCode"].includes(request.method)
+    )
+      return safeRpc(
+        rpcChains[host as keyof typeof rpcChains],
+        () => undefined,
+      )(request);
+  });
   await page.goto("/");
   const header = page.getByRole("banner");
   await header.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.getByRole("button", { name: "MetaMask", exact: true }).click();
-  await header.getByRole("button", { name: "0x0000…0001" }).click();
+  await header.getByRole("button", { name: /0x0000…00a1/i }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("link", { name: "Agent Wallet" }).click();
   await expect(page).toHaveURL("/agents");
@@ -1079,9 +1023,7 @@ test("the connected wallet opens Agent Wallets and switches networks in place", 
   ).toBeVisible();
   await page.getByRole("button", { name: "Switch network" }).click();
   await expect(page.getByText("No Agent Wallets found on Base.")).toBeVisible();
-  expect(factoryBatches).toEqual([32]);
-  expect(ownerBatches).toEqual([32]);
-  expect(checked).toEqual([predicted]);
+  expect(checked).toEqual(slots);
   await page.getByRole("button", { name: "Agent Wallet", exact: true }).click();
   await expect(page.getByRole("dialog").getByText(predicted)).toBeVisible();
   await page.getByRole("dialog").press("Escape");

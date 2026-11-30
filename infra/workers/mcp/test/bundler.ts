@@ -12,9 +12,10 @@ import {
 } from "viem";
 import {
   createBundlerClient,
-  entryPoint06Abi,
-  entryPoint06Address,
+  entryPoint07Abi,
+  entryPoint07Address,
   getUserOperationHash,
+  toPackedUserOperation,
 } from "viem/account-abstraction";
 
 export function forkBundler(
@@ -33,7 +34,7 @@ export function forkBundler(
         async request({ method, params }) {
           if (method === "eth_chainId") return toHex(chain.id);
           if (method === "eth_supportedEntryPoints")
-            return [entryPoint06Address];
+            return [entryPoint07Address];
           if (method === "eth_estimateUserOperationGas")
             return {
               callGasLimit: "0x2dc6c0",
@@ -46,26 +47,24 @@ export function forkBundler(
             return operations.get(params[0])?.receipt ?? null;
           assert.equal(method, "eth_sendUserOperation");
           const [raw, entryPoint] = params;
-          assert.equal(entryPoint, entryPoint06Address);
-          assert.equal(raw.paymasterAndData, "0x");
-          assert.equal(raw.initCode, "0x");
+          assert.equal(entryPoint, entryPoint07Address);
+          assert.equal(raw.paymaster, undefined);
+          assert.equal(raw.factory, undefined);
           const userOperation = {
             sender: raw.sender,
             nonce: BigInt(raw.nonce),
-            initCode: raw.initCode,
             callData: raw.callData,
             callGasLimit: BigInt(raw.callGasLimit),
             verificationGasLimit: BigInt(raw.verificationGasLimit),
             preVerificationGas: BigInt(raw.preVerificationGas),
             maxFeePerGas: BigInt(raw.maxFeePerGas),
             maxPriorityFeePerGas: BigInt(raw.maxPriorityFeePerGas),
-            paymasterAndData: raw.paymasterAndData,
             signature: raw.signature,
           };
           const userOpHash = getUserOperationHash({
             chainId: chain.id,
-            entryPointVersion: "0.6",
-            entryPointAddress: entryPoint06Address,
+            entryPointVersion: "0.7",
+            entryPointAddress: entryPoint07Address,
             userOperation,
           });
           assert.ok(
@@ -73,18 +72,18 @@ export function forkBundler(
             "UserOperation was submitted twice",
           );
           const transactionHash = await submit(
-            entryPoint06Address,
+            entryPoint07Address,
             encodeFunctionData({
-              abi: entryPoint06Abi,
+              abi: entryPoint07Abi,
               functionName: "handleOps",
-              args: [[userOperation], beneficiary],
+              args: [[toPackedUserOperation(userOperation)], beneficiary],
             }),
           );
           const transaction = await rpc.getTransactionReceipt({
             hash: transactionHash,
           });
           const [event] = parseEventLogs({
-            abi: entryPoint06Abi,
+            abi: entryPoint07Abi,
             eventName: "UserOperationEvent",
             logs: transaction.logs,
           });

@@ -284,7 +284,7 @@ export const descriptions: Record<Command, string> = {
   simulate:
     "Prepare and dry-run an operation with the actual sender. Include approvals if the RPC supports eth_simulateV1.",
   status:
-    "Read a transaction receipt and protocol events, or check whether its hash is pending or unknown.",
+    "Read a transaction or Safe Agent Wallet UserOperation receipt and its protocol events, or check whether the hash is pending or unknown.",
   tokens: "Read indexed token metadata, logos and indicative USD prices.",
   events:
     "Read filtered indexed Yield Orders history. Use nextCursor to paginate.",

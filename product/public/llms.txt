@@ -10,7 +10,7 @@ Start with Agent Skills to understand the protocol, available actions, strategie
 - [CLI and TypeScript API](https://raw.githubusercontent.com/yld-cx/yield-orders/main/skills/README.md): Programmatic integration using `@yld-cx/skills`.
 - [MCP endpoint](https://mcp.yld.cx/): Public Model Context Protocol interface using Streamable HTTP.
 - [MCP documentation](https://github.com/yld-cx/yield-orders/tree/main/infra/workers/mcp): Available tools, authentication, and transaction execution.
-- [Agent Wallets](https://yld.cx/agents): Create and manage Agent Wallets and configure AI agent access.
+- [Agent Wallets](https://yld.cx/agents): Create and manage deterministic Safe Agent Wallets and connect signers for MCP execution.
 
 Public discovery and transaction preparation do not require wallet credentials. Transaction execution requires an authorized wallet. Verify and simulate transactions before execution.
 

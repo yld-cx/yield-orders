@@ -55,7 +55,10 @@ import {
   tickIdFor,
   tokenAmount,
 } from "@yld-cx/sdk/ethereum";
-import { createBundlerClient } from "viem/account-abstraction";
+import {
+  createBundlerClient,
+  entryPoint07Address,
+} from "viem/account-abstraction";
 import {
   DEFAULT_SWAP_SLIPPAGE,
   ROUTE_VERSION,
@@ -1654,17 +1657,32 @@ export function createSkills(options: SkillsOptions = {}) {
           options.bundler?.(network) ??
           createBundlerClient({
             chain: network,
-            transport: http(options.bundlerRpcUrl ?? publicBundlerUrl(network.id), {
-              retryCount: 0,
-              timeout: 15_000,
-            }),
+            transport: http(
+              options.bundlerRpcUrl ?? publicBundlerUrl(network.id),
+              {
+                retryCount: 0,
+                timeout: 15_000,
+              },
+            ),
           });
-        if ((await bundler.getChainId()) !== network.id)
+        const [chainId, entryPoints] = await Promise.all([
+          bundler.getChainId(),
+          bundler.getSupportedEntryPoints(),
+        ]);
+        if (chainId !== network.id)
           throw new Error(`The bundler must be connected to ${network.name}`);
+        if (
+          !entryPoints.some((address) =>
+            isAddressEqual(address, entryPoint07Address),
+          )
+        )
+          throw new Error("The bundler must support EntryPoint v0.7");
         try {
           const receipt = await bundler.getUserOperationReceipt({
             hash: userOperationHash,
           });
+          if (!isAddressEqual(receipt.entryPoint, entryPoint07Address))
+            throw new Error("The UserOperation did not use EntryPoint v0.7");
           return jsonSafe({
             userOperationHash,
             transactionHash: receipt.receipt.transactionHash,
@@ -1691,6 +1709,8 @@ export function createSkills(options: SkillsOptions = {}) {
             const operation = await bundler.getUserOperation({
               hash: userOperationHash,
             });
+            if (!isAddressEqual(operation.entryPoint, entryPoint07Address))
+              throw new Error("The UserOperation did not use EntryPoint v0.7");
             return jsonSafe({
               userOperationHash,
               transactionHash: operation.transactionHash,
