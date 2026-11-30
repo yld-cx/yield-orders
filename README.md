@@ -26,6 +26,6 @@
 ## Agents
 
 - [Agent Skills and CLI](./skills/README.md)
-- [Agent Wallet MCP Worker](./infra/workers/mcp/README.md)
+- [Safe Agent Wallets and MCP](./infra/workers/mcp/README.md)
 
 **Time to yield** · ⩇⩇:⩇⩇

@@ -20,9 +20,9 @@
       "types": "./dist/registry/index.d.ts",
       "default": "./dist/registry/index.js"
     },
-    "./coinbase": {
-      "types": "./dist/coinbase.d.ts",
-      "default": "./dist/coinbase.js"
+    "./safe": {
+      "types": "./dist/safe.d.ts",
+      "default": "./dist/safe.js"
     },
     "./uniswap": {
       "types": "./dist/uniswap/index.d.ts",

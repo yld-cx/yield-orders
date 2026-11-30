@@ -8,13 +8,14 @@ import {
   modernClient,
   testEnv,
   testKey,
+  testAgentWallet,
   walletRpc,
 } from "./client.ts";
 
 const ip = "192.0.2.1";
 const otherIp = "192.0.2.2";
-const firstWallet = `0x${"ab".repeat(20)}`;
-const secondWallet = `0x${"bc".repeat(20)}`;
+const firstWallet = testAgentWallet();
+const secondWallet = testAgentWallet(1);
 const firstKey = `8453:${firstWallet}`;
 const pricePath =
   "/price?chainId=8453&tokenA=0x4200000000000000000000000000000000000006&tokenB=0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
@@ -116,18 +117,17 @@ test("public IP quota is shared with /price and independent of wallet and signer
   const other = await createSigner(testKey, 8453);
   const ethereum = await createSigner(testKey, 1);
   h.wallets.get(firstWallet)!.add(first.address.toLowerCase());
-  h.wallets.get(firstWallet)!.add(second.address.toLowerCase());
-  h.wallets.get(firstWallet)!.add(ethereum.address.toLowerCase());
+  h.wallets.set(`1:${firstWallet}`, new Set([ethereum.address.toLowerCase()]));
   h.wallets.get(secondWallet)!.add(other.address.toLowerCase());
   const firstPath = `/base/${firstWallet}/${first.secret}`;
   const secondPath = `/base/0x${firstWallet.slice(2).toUpperCase()}/${second.secret}`;
-  for (let i = 0; i < 60; i++)
-    assert.equal(
-      (await h.initialize(i % 2 ? firstPath : secondPath)).status,
-      200,
-    );
+  for (let i = 0; i < 30; i++)
+    assert.equal((await h.initialize(firstPath)).status, 200);
+  h.wallets.set(firstWallet, new Set([second.address.toLowerCase()]));
+  for (let i = 0; i < 30; i++)
+    assert.equal((await h.initialize(secondPath)).status, 200);
   assert.equal(h.accountBucket.hits.get(firstKey), 60);
-  assert.equal((await h.initialize(firstPath, otherIp)).status, 429);
+  assert.equal((await h.initialize(secondPath, otherIp)).status, 429);
   assert.equal(
     (await h.initialize(`/base/${secondWallet}/${other.secret}`)).status,
     200,

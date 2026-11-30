@@ -32,6 +32,7 @@ import {
   newSigner,
   testEnv,
   testKey,
+  testAgentWallet,
   walletRpc,
 } from "./client.ts";
 
@@ -144,7 +145,7 @@ test("signer credentials are randomized, authenticated, and rejected under a dif
 });
 
 test("Agent Wallet URLs set the tool network and reject credentials from another chain", async () => {
-  const account = "0x0000000000000000000000000000000000000001";
+  const account = testAgentWallet();
   const owners = new Set<string>();
   const fetch = handlerFetch(
     createWorker({ client: walletClient(new Map([[account, owners]])) }),
@@ -154,6 +155,7 @@ test("Agent Wallet URLs set the tool network and reject credentials from another
     ["robinhood", robinhood],
   ] as const) {
     const signer = await newSigner(fetch, slug);
+    owners.clear();
     owners.add(signer.address.toLowerCase());
     assert.equal((await readSigner(testKey, signer.secret, chain.id)).address, signer.address);
     const wrongChain = await fetch(`https://mcp.yld.cx/base/${account}/${signer.secret}`, {
@@ -182,7 +184,7 @@ test("Agent Wallet URLs set the tool network and reject credentials from another
 });
 
 test("signer and authenticated MCP routes return no-store and fail closed", async () => {
-  const account = "0x0000000000000000000000000000000000000001";
+  const account = testAgentWallet();
   const owners = new Set<string>();
   const worker = createWorker({
     client: walletClient(new Map([[account, owners]])),
@@ -308,7 +310,7 @@ test("execution firewall rejects arbitrary transfers, unsupported targets, and u
 
 test("public and authenticated data tools share queries, results and errors with Skills", async () => {
   const dataOrigin = "https://data.test";
-  const account = "0x0000000000000000000000000000000000000001";
+  const account = testAgentWallet();
   const owners = new Set<string>();
   const requests: URL[] = [];
   const fetch = handlerFetch(

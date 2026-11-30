@@ -36,6 +36,7 @@ import {
 } from "viem";
 import { createBundlerClient } from "viem/account-abstraction";
 import { DEFAULT_NETWORK, getNetwork, networks } from "@yld-cx/sdk/ethereum";
+import { UnsupportedSafeDeploymentError } from "@yld-cx/sdk/safe";
 import { canonicalPair } from "@yld-cx/sdk/registry";
 import { address as tokenAddress } from "@yld-cx/sdk/uniswap";
 import { z } from "zod";
@@ -672,8 +673,16 @@ export function createWorker(
           ...(body && { duplex: "half" }),
         });
         return secure(await handler.fetch(sanitized));
-      } catch {
-        return respond({ error: "MCP request unavailable" }, 503);
+      } catch (error) {
+        return respond(
+          {
+            error:
+              error instanceof UnsupportedSafeDeploymentError
+                ? error.message
+                : "MCP request unavailable",
+          },
+          503,
+        );
       }
     },
   };

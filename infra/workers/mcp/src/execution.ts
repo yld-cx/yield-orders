@@ -13,20 +13,21 @@ import {
 } from "@yld-cx/skills";
 import { MAX_AMOUNT } from "@yld-cx/sdk";
 import {
-  coinbaseBatch,
-  coinbaseOwnerBytes,
-  coinbaseWalletAbi,
-  coinbaseWalletDeployment,
-  coinbaseWalletFunds,
-  isCoinbaseOwner,
-  verifyCoinbaseWallet,
-} from "@yld-cx/sdk/coinbase";
+  createSafeUserOperation,
+  isDeterministicAgentWallet,
+  readSafeAgentSigner,
+  safeDeployment,
+  safeUserOperationData,
+  safeUserOperationNonce,
+  safeUserOperationStubSignature,
+  safeWalletFunds,
+  signSafeUserOperation,
+  UnsupportedSafeError,
+  UnsupportedSafeDeploymentError,
+  verifySafeWallet,
+} from "@yld-cx/sdk/safe";
 import {
-  BaseError,
   decodeFunctionData,
-  decodeAbiParameters,
-  encodeAbiParameters,
-  parseAbiParameters,
   erc20Abi,
   formatEther,
   isAddressEqual,
@@ -59,9 +60,8 @@ import {
 } from "@yld-cx/sdk/ethereum";
 import {
   createBundlerClient,
-  entryPoint06Address,
+  entryPoint07Address,
   getUserOperationHash,
-  toCoinbaseSmartAccount,
 } from "viem/account-abstraction";
 import { z } from "zod";
 
@@ -239,7 +239,7 @@ function validateExternalPlan(
     )
       rejectPlan();
   }
-  return coinbaseBatch(
+  return safeUserOperationData(
     plan.calls.map(({ to, data }) => ({ to, data, value: 0n })),
   );
 }
@@ -387,134 +387,40 @@ export function validatePlan(
     }
   }
   return {
-    data: coinbaseBatch(plan.calls.map(({ to, data }) => ({ to, data, value: 0n }))),
+    data: safeUserOperationData(
+      plan.calls.map(({ to, data }) => ({ to, data, value: 0n })),
+    ),
     deadline,
   };
 }
 
 export type AgentBundler = ReturnType<typeof createBundlerClient>;
-const ownerSignature = parseAbiParameters(
-  "(uint256 ownerIndex, bytes signatureData)",
-);
-
-async function ownerIndex(
-  client: PublicClient,
-  wallet: ConnectedWallet,
-  blockNumber: bigint,
-) {
-  const { account, signer } = wallet;
-  const last = await client.readContract({
-    address: account,
-    abi: coinbaseWalletAbi,
-    functionName: "nextOwnerIndex",
-    blockNumber,
-  });
-  const expected = coinbaseOwnerBytes(signer.address).toLowerCase();
-  // Signer rotation appends entries, so check the newest slots first.
-  for (let end = last; end > 0n && last - end < 1024n;) {
-    const count = Number(end < 32n ? end : 32n);
-    const indices = Array.from(
-      { length: count },
-      (_, i) => end - 1n - BigInt(i),
-    );
-    const owners = await client.multicall({
-      contracts: indices.map((index) => ({
-        address: account,
-        abi: coinbaseWalletAbi,
-        functionName: "ownerAtIndex" as const,
-        args: [index] as const,
-      })),
-      allowFailure: false,
-      blockNumber,
-    });
-    const i = owners.findIndex((owner) => owner.toLowerCase() === expected);
-    if (i >= 0) return indices[i];
-    end -= BigInt(count);
-  }
-  throw new ExecutionError(
-    "The signer's owner index was not found in the latest 1024 slots",
-  );
-}
-
-async function agentAccount(client: PublicClient, wallet: ConnectedWallet) {
-  const { blockNumber } = await verifyCoinbaseWallet(
-    client,
-    wallet.account,
-    wallet.network.chain.id,
-  );
-  const [authorized, entryPoint, funds] = await Promise.all([
-    isCoinbaseOwner(client, wallet.account, wallet.signer.address, blockNumber),
-    client.readContract({
-      address: wallet.account,
-      abi: coinbaseWalletAbi,
-      functionName: "entryPoint",
-      blockNumber,
-    }),
-    coinbaseWalletFunds(client, wallet.account, blockNumber),
-  ]);
-  if (!authorized)
-    throw new ExecutionError(
-      "The signer is not an authorized owner of this Agent Wallet",
-    );
-  if (!isAddressEqual(entryPoint, entryPoint06Address))
-    throw new ExecutionError("Unsupported Coinbase EntryPoint");
-  const index = await ownerIndex(client, wallet, blockNumber);
-  const smart = await toCoinbaseSmartAccount({
-    client,
-    address: wallet.account,
-    version: coinbaseWalletDeployment.version,
-    owners: [wallet.signer],
-  });
-  const wrap = (signature: Hex) => {
-    const [{ signatureData }] = decodeAbiParameters(ownerSignature, signature);
-    return encodeAbiParameters(ownerSignature, [
-      { ownerIndex: index, signatureData },
-    ]);
-  };
-  return {
-    funds,
-    index,
-    smart: {
-      ...smart,
-      async getFactoryArgs() {
-        return { factory: undefined, factoryData: undefined };
-      },
-      async getStubSignature() {
-        return wrap(await smart.getStubSignature());
-      },
-      async signUserOperation(
-        operation: Parameters<typeof smart.signUserOperation>[0],
-      ) {
-        return wrap(await smart.signUserOperation(operation));
-      },
-    },
-  };
-}
-
 export async function walletAuthorization(
   client: PublicClient,
   wallet: ConnectedWallet,
 ) {
   const { account, signer, network } = wallet;
-  const verified = await verifyCoinbaseWallet(
-    client,
-    account,
-    network.chain.id,
-  ).catch((error: unknown) => {
-    if (error instanceof BaseError) throw error;
-    return undefined;
-  });
-  if (!verified) return;
-  if (
-    !(await isCoinbaseOwner(
+  try {
+    const verified = await verifySafeWallet(client, account, network.chain.id);
+    if (verified.owners.length !== 2) return;
+    const main = verified.owners.find(
+      (owner) => !isAddressEqual(owner, signer.address),
+    );
+    if (!main || !isDeterministicAgentWallet(account, main)) return;
+    const agent = await readSafeAgentSigner(
       client,
-      account,
-      signer.address,
+      verified.owners,
+      main,
       verified.blockNumber,
-    ))
-  )
-    return;
-  return verified;
+    );
+    if (agent && isAddressEqual(agent, signer.address)) return verified;
+  } catch (error) {
+    if (
+      error instanceof UnsupportedSafeDeploymentError ||
+      !(error instanceof UnsupportedSafeError)
+    )
+      throw error;
+  }
 }
 
 export type WalletAuthorization = NonNullable<
@@ -527,7 +433,7 @@ export async function walletStatus(
   { implementation, blockNumber }: WalletAuthorization,
 ) {
   const { account, signer, network } = wallet;
-  const { balance, deposit } = await coinbaseWalletFunds(
+  const { balance, deposit } = await safeWalletFunds(
     client,
     account,
     blockNumber,
@@ -537,8 +443,8 @@ export async function walletStatus(
     chainId: network.chain.id,
     account,
     implementation,
-    version: coinbaseWalletDeployment.version,
-    entryPoint: entryPoint06Address,
+    version: safeDeployment.version,
+    entryPoint: entryPoint07Address,
     balance: { wei: String(balance), eth: formatEther(balance) },
     entryPointDeposit: { wei: String(deposit), eth: formatEther(deposit) },
     signer: { address: signer.address, authorized: true },
@@ -613,22 +519,29 @@ export async function simulateExecution(
       `YieldResolver is not configured on ${network.name}`,
     );
 
-  const [{ smart, funds, index }, supported, bundlerChain] = await Promise.all([
-    agentAccount(client, wallet),
+  const [authorization, supported, bundlerChain] = await Promise.all([
+    walletAuthorization(client, wallet),
     bundler.getSupportedEntryPoints(),
     bundler.getChainId(),
   ]);
+  if (!authorization)
+    throw new ExecutionError(
+      "The signer is not an authorized owner of a supported Safe Agent Wallet",
+    );
   if (bundlerChain !== chainId)
-    throw new ExecutionError(`The bundler must be connected to ${network.name}`);
+    throw new ExecutionError(
+      `The bundler must be connected to ${network.name}`,
+    );
   if (
-    !supported.some((address) =>
-      isAddressEqual(address, smart.entryPoint.address),
-    )
+    !supported.some((address) => isAddressEqual(address, entryPoint07Address))
   )
-    throw new ExecutionError("The bundler must support EntryPoint v0.6");
+    throw new ExecutionError("The bundler must support EntryPoint v0.7");
 
   const { account, signer } = wallet;
-  const nonce = await smart.getNonce({ key: 0n });
+  const [nonce, funds] = await Promise.all([
+    safeUserOperationNonce(client, account, authorization.blockNumber),
+    safeWalletFunds(client, account, authorization.blockNumber),
+  ]);
   const request = { ...input, chain: network.slug };
   const requestHash = executionRequestHash(request);
   if (
@@ -722,24 +635,43 @@ export async function simulateExecution(
     try {
       // Simulate both the wallet calls and the EntryPoint operation.
       await client.call({
-        account: entryPoint06Address,
+        account: entryPoint07Address,
         to: account,
         data,
         blockTag: "pending",
       });
-      return await bundler.prepareUserOperation({
-        account: smart,
+      const fees = await client.estimateFeesPerGas({
+        chain: network.chain,
+        type: "eip1559",
+      });
+      const request = {
+        sender: account,
         nonce,
         callData: data,
-        initCode: "0x",
-        paymasterAndData: "0x",
-        ...(resolverCallGas !== undefined
-          ? { callGasLimit: resolverCallGas }
-          : {}),
+        signature: safeUserOperationStubSignature,
+        // Keep the fee buffer used by viem's bundler preparation.
+        maxFeePerGas: fees.maxFeePerGas * 2n,
+        maxPriorityFeePerGas: fees.maxPriorityFeePerGas * 2n,
+      };
+      const estimate = await bundler.estimateUserOperationGas({
+        ...request,
+        entryPointAddress: entryPoint07Address,
+        callGasLimit: resolverCallGas,
+      });
+      return createSafeUserOperation(account, nonce, data, {
+        ...estimate,
+        maxFeePerGas: request.maxFeePerGas,
+        maxPriorityFeePerGas: request.maxPriorityFeePerGas,
+        callGasLimit: resolverCallGas ?? estimate.callGasLimit,
       });
     } catch (error) {
+      const message = agentError(error);
+      if (/AA21|prefund/i.test(message))
+        throw new ExecutionError(
+          `Fund the Agent Wallet with more ${network.chain.nativeCurrency.symbol} on ${network.name} or increase its EntryPoint deposit`,
+        );
       throw new ExecutionError(
-        `Agent Wallet UserOperation simulation failed: ${agentError(error)}`,
+        `Agent Wallet UserOperation simulation failed: ${message}`,
       );
     }
   })();
@@ -772,8 +704,6 @@ export async function simulateExecution(
     deadline,
     cost,
     gas,
-    smart,
-    index,
     operation,
     planHash: keccak256(
       stringToHex(
@@ -783,7 +713,7 @@ export async function simulateExecution(
             account,
             signer: signer.address,
             nonce,
-            index,
+            callData: data,
             plan: prepared.plan,
             approvalCap: prepared.inputs?.approvalCap,
           }),
@@ -819,46 +749,22 @@ export async function broadcastExecution(
       "The authorization is stale or the plan changed. Review a new preview before submitting.",
     );
 
-  const { blockNumber } = await verifyCoinbaseWallet(client, wallet.account, chainId);
-  const [nonce, owner, authorized] = await Promise.all([
-    current.smart.getNonce({ key: 0n }),
-    client.readContract({
-      address: wallet.account,
-      abi: coinbaseWalletAbi,
-      functionName: "ownerAtIndex",
-      args: [current.index],
-      blockNumber,
-    }),
-    isCoinbaseOwner(client, wallet.account, wallet.signer.address, blockNumber),
-  ]);
-  if (
-    !authorized ||
-    owner.toLowerCase() !==
-      coinbaseOwnerBytes(wallet.signer.address).toLowerCase()
-  )
-    throw new ExecutionError("The signer is no longer authorized");
-  if (nonce !== current.nonce)
-    throw new ExecutionError(
-      "The EntryPoint nonce changed. Check the preceding UserOperation status.",
-    );
-
-  const userOperation = {
-    nonce: current.nonce,
-    signature: "0x" as const,
-    callData: current.operation.callData,
-    sender: wallet.account,
-    initCode: "0x" as const,
-    paymasterAndData: "0x" as const,
-    callGasLimit: BigInt(state.gas.callGasLimit),
-    verificationGasLimit: BigInt(state.gas.verificationGasLimit),
-    preVerificationGas: BigInt(state.gas.preVerificationGas),
-    maxFeePerGas: BigInt(state.gas.maxFeePerGas),
-    maxPriorityFeePerGas: BigInt(state.gas.maxPriorityFeePerGas),
-  };
+  const userOperation = createSafeUserOperation(
+    wallet.account,
+    current.nonce,
+    current.operation.callData,
+    {
+      callGasLimit: BigInt(state.gas.callGasLimit),
+      verificationGasLimit: BigInt(state.gas.verificationGasLimit),
+      preVerificationGas: BigInt(state.gas.preVerificationGas),
+      maxFeePerGas: BigInt(state.gas.maxFeePerGas),
+      maxPriorityFeePerGas: BigInt(state.gas.maxPriorityFeePerGas),
+    },
+  );
   const userOperationHash = getUserOperationHash({
     chainId,
-    entryPointAddress: entryPoint06Address,
-    entryPointVersion: "0.6",
+    entryPointAddress: entryPoint07Address,
+    entryPointVersion: "0.7",
     userOperation,
   });
 
@@ -875,7 +781,37 @@ export async function broadcastExecution(
     )
       throw error;
   }
-  const signature = await current.smart.signUserOperation(userOperation);
+  const authorization = await walletAuthorization(client, wallet);
+  if (!authorization)
+    throw new ExecutionError("The signer is no longer authorized");
+  const [nonce, block, funds] = await Promise.all([
+    safeUserOperationNonce(client, wallet.account, authorization.blockNumber),
+    client.getBlock({ blockNumber: authorization.blockNumber }),
+    safeWalletFunds(client, wallet.account, authorization.blockNumber),
+  ]);
+  if (nonce !== current.nonce)
+    throw new ExecutionError(
+      "The EntryPoint nonce changed. Check the preceding UserOperation status.",
+    );
+  if (funds.balance + funds.deposit < BigInt(state.maxEstimatedCost))
+    throw new ExecutionError("The Agent Wallet has insufficient funds for the confirmed gas budget");
+
+  const remaining = Math.floor((state.expiresAt - Date.now()) / 1000);
+  // Safe evaluates signature validity against the chain timestamp.
+  const validUntil = Math.min(
+    Number(block.timestamp) + remaining,
+    current.deadline ?? Infinity,
+  );
+  if (remaining <= 0 || validUntil <= Number(block.timestamp))
+    throw new ExecutionError(
+      "The execution confirmation expired before signing",
+    );
+  const signature = await signSafeUserOperation(
+    client,
+    wallet.signer,
+    userOperation,
+    validUntil,
+  );
   if (state.expiresAt <= Date.now())
     throw new ExecutionError(
       "The execution confirmation expired before submission",
@@ -884,7 +820,7 @@ export async function broadcastExecution(
     const hash = await bundler.sendUserOperation({
       ...userOperation,
       signature,
-      entryPointAddress: entryPoint06Address,
+      entryPointAddress: entryPoint07Address,
     });
     if (hash !== userOperationHash)
       throw new Error("Unexpected UserOperation hash");

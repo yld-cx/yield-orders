@@ -74,7 +74,7 @@ Review the plan's chain, sender, destinations, input, limits and deadline. Autho
 
 Use `portfolio` to identify Tick IDs, rental IDs, available and working Asset, claimable proceeds, maturity and repayment requirements. Preserve `blockNumber` while paging if you need one snapshot.
 
-- Repay takes `--position-id` and `--max-yield-asset`.
+- Repay takes `--position-id` and `--max-yield-asset`. To renew a rental, repay before maturity and confirm the receipt. Then quote and open a new Rent at an available Tick with fresh terms and a new deadline.
 - Withdraw takes `--tick-id`, `--amount` and `--min-immediate-asset-out`. Available Asset can return immediately. Working principal can enter the Exit pool and resolve as rentals settle.
 - Collect takes `--tick-id` and pays claimable Asset and Quote. Supply and Collect reset the provider vesting timestamp.
 - Close takes `--position-id` and is permissionless at or after maturity. Settle takes `--tick-id` and processes the next expired rental at that Tick in settlement order.
@@ -87,4 +87,4 @@ Use the transaction receipt and a refreshed portfolio to verify the result.
 
 On networks with a configured YieldResolver deployment, `resolve` can take a `tickId`, up to eight `tickIds`, or `tokenA` and `tokenB` to scan the bounded book around its reference price. It uses available Morpho flash liquidity and sends surplus to the operation account. Review the expected net profit, deadline and per-order results. Set `minProfitUsd` to require a higher estimated net result. A partial batch can spend gas and resolve fewer ticks than expected.
 
-MCP requires confirmation before using an Agent Wallet. For `rent`, `swap`, and `withdraw`, an omitted deadline defaults to five minutes from chain time at preview. The deadline stays fixed through approval. Call `networks` for supported networks. The wallet pays EntryPoint gas from its ETH or deposit. The signer has full onchain owner authority. Use `status` on the same chain with the returned `userOperationHash` before deciding how to handle an uncertain submission.
+MCP requires confirmation before using an Agent Wallet. For `rent`, `swap`, and `withdraw`, an omitted deadline defaults to five minutes from chain time at preview. The deadline stays fixed through approval. Call `networks` for supported networks. The Safe pays EntryPoint v0.7 gas from its ETH or deposit, even when the signer holds zero ETH. The signer can spend all Safe funds and remove any other owner, including the main wallet. Use `status` on the same chain with the returned `userOperationHash` before deciding how to handle an uncertain submission.

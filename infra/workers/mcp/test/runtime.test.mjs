@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { entryPoint07Address } from "viem/account-abstraction";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { experimental_readRawConfig } from "wrangler";
 import {
@@ -10,7 +11,13 @@ import {
   erc20Abi,
   multicall3Abi,
 } from "viem";
-import { modernClient, newSigner, testKey, walletRpc } from "./client.ts";
+import {
+  modernClient,
+  newSigner,
+  testAgentWallet,
+  testKey,
+  walletRpc,
+} from "./client.ts";
 
 const config = experimental_readRawConfig({
   config: fileURLToPath(new URL("../wrangler.jsonc", import.meta.url)),
@@ -57,7 +64,7 @@ test("the Wrangler bundle works in workerd and excludes bearer credentials from 
     4,
   );
   const logs = [];
-  const account = "0x0000000000000000000000000000000000000001";
+  const account = testAgentWallet();
   const owners = new Set();
   const rpc = walletRpc(8453, new Map([[account, owners]]));
   const rpcUrl = "https://auth-rpc.invalid/";
@@ -375,6 +382,7 @@ test("workerd picks the network-specific bundler before the legacy override", as
         assert.ok(
           [
             "eth_chainId",
+            "eth_supportedEntryPoints",
             "eth_getUserOperationReceipt",
             "eth_getUserOperationByHash",
           ].includes(method),
@@ -385,7 +393,9 @@ test("workerd picks the network-specific bundler before the legacy override", as
           result:
             method === "eth_chainId"
               ? `0x${networks[slug].toString(16)}`
-              : null,
+              : method === "eth_supportedEntryPoints"
+                ? [entryPoint07Address]
+                : null,
         };
       };
       return Response.json(

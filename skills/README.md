@@ -32,7 +32,7 @@ The API and CLI provide `protocol`, `networks`, `markets`, `price`, `book`, `bal
 
 Skills uses a locally configured Uniswap API key with USD metadata from the public Data Worker. When a local key is absent, it reads indicative prices from hosted MCP. Set `UNISWAP_API_KEY` for local Uniswap calls in the CLI or pass `uniswapApiKey` to `createSkills()` to quote, prepare, or simulate `market_swap` and `resolve`.
 
-Run `yld networks` for supported networks and pass the relevant slug with `--chain`. `status --user-operation-hash` follows an ERC-4337 operation on the selected chain. A local `BUNDLER_RPC_URL` selects another bundler on that chain.
+Run `yld networks` for supported networks and pass the relevant slug with `--chain`. `status --user-operation-hash` follows a Safe Agent Wallet ERC-4337 v0.7 operation on the selected chain. A local `BUNDLER_RPC_URL` selects another v0.7-compatible bundler on that chain.
 
 Remote RPC reads use JSON-RPC batching and Multicall3 for compatible calls. Skills retries transient failures once after trying the configured endpoints and gives each operation a 30-second RPC budget.
 
