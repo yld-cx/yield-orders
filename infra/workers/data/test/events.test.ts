@@ -251,7 +251,10 @@ test("HTTP routing handles CORS, invalid inputs, methods and database failures",
     env,
   );
   assert.equal(response.status, 200);
-  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(
+    response.headers.get("cache-control"),
+    "public, max-age=300, s-maxage=300",
+  );
   assert.equal(
     response.headers.get("access-control-allow-origin"),
     "https://yld.cx",
@@ -285,4 +288,33 @@ test("HTTP routing handles CORS, invalid inputs, methods and database failures",
   response = await worker.fetch(request("/events?chainId=8453"), broken);
   assert.equal(response.status, 503);
   assert.ok(!(await response.text()).includes("secret"));
+});
+
+test("event cache headers apply to successful pages and never to invalid filters", async () => {
+  const db = new TestDatabase();
+  const env = environment(db);
+  insertRow(db, row(1));
+  insertRow(db, row(2));
+  const first = await worker.fetch(
+    new Request("https://md.yld.cx/events?chainId=8453&limit=1"),
+    env,
+  );
+  assert.equal(first.status, 200);
+  assert.equal(
+    first.headers.get("Cache-Control"),
+    "public, max-age=300, s-maxage=300",
+  );
+  const { nextCursor } = (await first.json()) as { nextCursor: string };
+  const page = new URL("https://md.yld.cx/events?chainId=8453&limit=1");
+  page.searchParams.set("cursor", nextCursor);
+  const second = await worker.fetch(new Request(page), env);
+  assert.equal(second.status, 200);
+  assert.equal(
+    second.headers.get("Cache-Control"),
+    first.headers.get("Cache-Control"),
+  );
+  page.searchParams.set("supplier", A);
+  const invalid = await worker.fetch(new Request(page), env);
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.headers.get("Cache-Control"), "no-store");
 });

@@ -6,7 +6,6 @@ import manifest from "@yld-cx/ethereum-protocol/deployments/resolver.json" with 
 import { scheduled } from "../src/scheduled.ts";
 import { LIMITS } from "../src/config.ts";
 import type { Env } from "../src/shared.ts";
-import { testDatabase } from "./database.ts";
 
 const controller = {
   cron: "2-59/5 * * * *",
@@ -14,11 +13,20 @@ const controller = {
   noRetry() {},
 } as ScheduledController;
 
+const dataOrigin = "https://data.test";
+const data = (fetch: (request: Request) => Promise<Response>) =>
+  ({ fetch }) as Fetcher;
+const empty = () => data(async () => Response.json({ ticks: [] }));
+
 function harness(networks?: string, enabled = "true") {
   const calls: string[] = [];
   const budgets: unknown[] = [];
-  const { db } = testDatabase();
-  const env: Env = { DB: db, RESOLVER_ENABLED: enabled, NETWORKS: networks };
+  const env: Env = {
+    DATA: empty(),
+    DATA_ORIGIN: dataOrigin,
+    RESOLVER_ENABLED: enabled,
+    NETWORKS: networks,
+  };
   const run: NonNullable<Parameters<typeof scheduled>[2]> = async (
     bindings,
     network,
@@ -31,14 +39,14 @@ function harness(networks?: string, enabled = "true") {
       options?.deadline && options.deadline - Date.now() <= LIMITS.durationMs,
     );
     budgets.push(options?.subrequests);
-    assert.equal(options?.subrequests?.remaining, LIMITS.externalRequests);
+    assert.equal(options?.subrequests?.remaining, LIMITS.externalRequests - 1);
     calls.push(network);
     if (network === "ethereum") throw new Error("network failure");
   };
   return { calls, budgets, invoke: () => scheduled(controller, env, run) };
 }
 
-test("shipped cron enables live execution with the shared D1 binding", async () => {
+test("shipped cron enables live execution with the Data service binding", async () => {
   const config = experimental_readRawConfig({
     config: fileURLToPath(new NodeURL("../wrangler.jsonc", import.meta.url)),
   }).rawConfig;
@@ -62,10 +70,8 @@ test("shipped cron enables live execution with the shared D1 binding", async () 
   );
   assert.equal(config.durable_objects, undefined);
   assert.equal(config.migrations, undefined);
-  assert.equal(
-    config.d1_databases?.[0].database_name,
-    data.d1_databases?.[0].database_name,
-  );
+  assert.equal(config.d1_databases?.length ?? 0, 0);
+  assert.deepEqual(config.services, [{ binding: "DATA", service: data.name }]);
   assert.deepEqual(config.triggers?.crons, ["2-59/5 * * * *"]);
   assert.deepEqual(data.triggers?.crons, ["* * * * *"]);
   const h = harness(String(config.vars?.NETWORKS));
@@ -96,30 +102,51 @@ test("unknown networks are rejected before starting any chain", async () => {
 });
 
 test("scheduled time selects a single global page and routes each tick to its chain", async (t) => {
-  const { db, putTick } = testDatabase();
   const { resolver, resolverCodeHash } = manifest.chains[8453];
   const old = structuredClone(manifest.chains[1]);
   Object.assign(manifest.chains[1], { resolver, resolverCodeHash });
   t.after(() => {
     Object.assign(manifest.chains[1], old);
   });
-  for (const [chain, size] of [
-    [1, 6],
-    [8453, 5],
-    [4663, 10],
-  ]) {
-    for (let i = 1; i <= size; i++) {
-      putTick(chain, {
-        id: BigInt(i),
-        asset: `0x${i.toString(16).padStart(40, "0")}`,
-        quote: "0x2222222222222222222222222222222222222222",
-        availableSupply: 1n,
-        priceX128: 1n,
-      });
-    }
-  }
+  const requests: URL[] = [];
   const env: Env = {
-    DB: db,
+    DATA: data(async (request) => {
+      const url = new URL(request.url);
+      requests.push(url);
+      assert.equal(url.origin, dataOrigin);
+      assert.equal(url.pathname, "/ticks");
+      assert.equal(url.searchParams.get("chainIds"), "1,8453");
+      const page = url.searchParams.get("page");
+      const ids =
+        page === "0"
+          ? [
+              [1, 1],
+              [1, 2],
+              [1, 3],
+              [1, 4],
+              [1, 5],
+              [1, 6],
+              [8453, 1],
+              [8453, 2],
+            ]
+          : [
+              [8453, 3],
+              [8453, 4],
+              [8453, 5],
+            ];
+      return Response.json({
+        ticks: ids.map(([chainId, tickId]) => ({
+          chainId,
+          tickId: String(tickId),
+          asset: "0x1111111111111111111111111111111111111111",
+          quote: "0x2222222222222222222222222222222222222222",
+          priceX128: "1",
+          availableSupply: "1",
+          active: true,
+        })),
+      });
+    }),
+    DATA_ORIGIN: dataOrigin,
     RESOLVER_ENABLED: "true",
     NETWORKS: '["base","ethereum","robinhood"]',
   };
@@ -148,10 +175,13 @@ test("scheduled time selects a single global page and routes each tick to its ch
     ethereum: [],
     robinhood: [],
   });
+  assert.deepEqual(
+    requests.map((url) => url.searchParams.get("page")),
+    ["0", "0", "1"],
+  );
 });
 
 test("chains share a single external HTTP request budget of 50", async (t) => {
-  const { db } = testDatabase();
   let requests = 0;
   t.mock.method(globalThis, "fetch", async () => {
     requests++;
@@ -159,7 +189,8 @@ test("chains share a single external HTTP request budget of 50", async (t) => {
   });
   const calls: string[] = [];
   const env: Env = {
-    DB: db,
+    DATA: empty(),
+    DATA_ORIGIN: dataOrigin,
     RESOLVER_ENABLED: "true",
     NETWORKS: '["ethereum","base","robinhood"]',
   };
@@ -174,5 +205,5 @@ test("chains share a single external HTTP request budget of 50", async (t) => {
     },
   );
   assert.deepEqual(calls, ["ethereum", "base"]);
-  assert.equal(requests, 50);
+  assert.equal(requests, 49);
 });

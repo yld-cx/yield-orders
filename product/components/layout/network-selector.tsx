@@ -49,6 +49,8 @@ export function NetworkSelector() {
       const settings = decodePlayStrategy(play.strategy);
       const strategy = settings && encodePlayStrategy({ id: settings.id });
       window.history.pushState(null, "", playPath(selected.slug, strategy));
+    } else if (pathname === "/agents") {
+      setNetwork(selected.slug);
     } else {
       setNetwork(selected.slug);
       router.push(`/?network=${selected.slug}`);

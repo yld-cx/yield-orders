@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { experimental_readRawConfig } from "wrangler";
@@ -18,35 +17,25 @@ function runtime(vars = {}, options = {}) {
       scriptPath: fileURLToPath(new URL("../dist/index.js", import.meta.url)),
       compatibilityDate: config.compatibility_date,
       compatibilityFlags: config.compatibility_flags,
-      d1Databases: ["DB"],
+      serviceBindings: { DATA: async () => Response.json({ ticks: [] }) },
       bindings: { ...config.vars, ...vars },
       ...options,
     }),
   );
 }
 
-async function migrate(mf) {
-  const db = await mf.getD1Database("DB");
-  for (const file of ["0001_init.sql", "0002_ticks.sql"]) {
-    const sql = readFileSync(
-      new URL(`../../data/migrations/${file}`, import.meta.url),
-      "utf8",
-    );
-    await db.batch(
-      sql
-        .split(";")
-        .map((statement) => statement.trim())
-        .filter(Boolean)
-        .map((statement) => db.prepare(statement)),
-    );
-  }
-}
-
-test("packaged cron resolves an empty shared D1 index and exposes no HTTP execution endpoint", async () => {
+test("packaged cron reads an empty index through its Data binding and exposes no HTTP execution endpoint", async () => {
   const methods = [];
+  const discovery = [];
   const mf = runtime(
     { DRY_RUN: "true" },
     {
+      serviceBindings: {
+        DATA: async (request) => {
+          discovery.push(request.url);
+          return Response.json({ ticks: [] });
+        },
+      },
       outboundService: async (request) => {
         const body = await request.json();
         methods.push(...body.map(({ method }) => method));
@@ -57,7 +46,6 @@ test("packaged cron resolves an empty shared D1 index and exposes no HTTP execut
     },
   );
   try {
-    await migrate(mf);
     const worker = await mf.getWorker();
     assert.equal(
       (await worker.scheduled({ cron: config.triggers.crons[0] })).outcome,
@@ -69,6 +57,8 @@ test("packaged cron resolves an empty shared D1 index and exposes no HTTP execut
       404,
     );
     assert.deepEqual(methods, ["eth_chainId"]);
+    assert.equal(discovery.length, 1);
+    assert.equal(new URL(discovery[0]).pathname, "/ticks");
   } finally {
     await mf.dispose();
   }
@@ -89,6 +79,22 @@ test("packaged cron logs provider failures without emitting private credentials"
       RPC_URLS: JSON.stringify({ base: [publicRpc] }),
     },
     {
+      serviceBindings: {
+        DATA: async () =>
+          Response.json({
+            ticks: [
+              {
+                chainId: 8453,
+                tickId: "1",
+                asset: "0x1111111111111111111111111111111111111111",
+                quote: "0x2222222222222222222222222222222222222222",
+                priceX128: "1",
+                availableSupply: "1",
+                active: true,
+              },
+            ],
+          }),
+      },
       handleStructuredLogs: (entry) => logs.push(entry.message),
       outboundService: async (request) => {
         requests.push(request.url);
@@ -100,7 +106,6 @@ test("packaged cron logs provider failures without emitting private credentials"
     },
   );
   try {
-    await migrate(mf);
     const worker = await mf.getWorker();
     assert.equal(
       (await worker.scheduled({ cron: config.triggers.crons[0] })).outcome,

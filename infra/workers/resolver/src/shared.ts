@@ -10,7 +10,8 @@ import { SwapError } from "@yld-cx/sdk/uniswap";
 import type { RpcEnv } from "../../rpc.ts";
 
 export interface Env extends RpcEnv {
-  DB: D1Database;
+  DATA?: Fetcher;
+  DATA_ORIGIN?: string;
   RESOLVER_ENABLED?: string;
   DRY_RUN?: string;
   NETWORKS?: string;
@@ -18,23 +19,7 @@ export interface Env extends RpcEnv {
   UNISWAP_API_KEY?: string;
   MIN_EXPECTED_NET_USD?: string;
 }
-export interface Execution {
-  tickId: bigint;
-  amount: bigint;
-  flashToken: Address;
-  flashAmount: bigint;
-  deadline: bigint;
-  preSwapData: Hex;
-  postSwapData: Hex;
-}
-export interface Candidate {
-  order: Execution;
-  mode: number;
-  surplusToken: Address;
-  surplus: bigint;
-  quotedAt: number;
-  routeIds: string[];
-}
+export type { ResolverCandidate as Candidate } from "@yld-cx/sdk/ethereum";
 export function setting(
   value: string | undefined,
   fallback: number,

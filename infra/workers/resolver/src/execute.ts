@@ -1,6 +1,5 @@
 import {
   createPublicClient,
-  createWalletClient,
   encodeFunctionData,
   erc20Abi,
   fallback,
@@ -15,8 +14,14 @@ import { privateKeyToAccount } from "viem/accounts";
 import { estimateL1Fee } from "viem/op-stack";
 import { deploymentFor, getNetwork, protocolAbi } from "@yld-cx/sdk/ethereum";
 import {
+  createRpcFallbackTransport,
+  createRpcHttpTransport,
+} from "@yld-cx/sdk/ethereum/rpc";
+import {
   UniswapClient,
   address,
+  enrichReferenceTokens,
+  parseReferenceMetadata,
   swapNetwork,
   type SwapChain,
   type SwapPriceResult,
@@ -25,13 +30,7 @@ import {
 import manifest from "@yld-cx/ethereum-protocol/deployments/resolver.json" with { type: "json" };
 import core from "@yld-cx/ethereum-protocol/deployments/config.json" with { type: "json" };
 import { chainConfig, LIMITS } from "./config.ts";
-import {
-  rpcUrls,
-  rpcErrorDetails,
-  rpcFallbackOptions,
-  rpcHttpOptions,
-  type NetworkName,
-} from "../../rpc.ts";
+import { rpcUrls, rpcErrorDetails, type NetworkName } from "../../rpc.ts";
 import {
   estimatedSurplus,
   fundedSizes,
@@ -40,7 +39,8 @@ import {
   sizes,
   type Tick,
 } from "./ticks.ts";
-import { availableNonce, observePending, reservePending } from "./pending.ts";
+import { availableNonce } from "./nonce.ts";
+import { readData } from "./data.ts";
 import { Subrequests } from "./subrequests.ts";
 import { Quotes } from "./quotes.ts";
 import { abi, simulate } from "./simulate.ts";
@@ -105,31 +105,21 @@ export async function resolveChain(
   const withinBudget = () =>
     subrequests.remaining > 0 && Date.now() < deadline - 5000;
   const urls = rpcUrls(env, slug, chainId);
-  const rpcTransport =
-    (fetchRpc: typeof fetch): ReturnType<typeof fallback> =>
-    (config) => {
-      const transport = fallback(
-        urls.map((url) => http(url, rpcHttpOptions(signal, fetchRpc))),
-        rpcFallbackOptions,
-      )(config);
-      transport.value?.onResponse((result) => {
-        if (result.status === "error") {
-          log({
-            type: "resolver_rpc_endpoint_error",
-            network: slug,
-            chainId,
-            method: result.method,
-            hostname: new URL(result.transport.value!.url).hostname,
-            ...rpcErrorDetails(result.error),
-          });
-        }
-      });
-      return {
-        ...transport,
-        request: (args, options) =>
-          transport.request(args, { ...options, signal }),
-      };
-    };
+  const rpcTransport = (fetchFn: typeof fetch) =>
+    createRpcFallbackTransport({ http, fallback }, urls, {
+      signal,
+      fetchFn,
+      onFailure(method, hostname, error) {
+        log({
+          type: "resolver_rpc_endpoint_error",
+          network: slug,
+          chainId,
+          method,
+          hostname,
+          ...rpcErrorDetails(error),
+        });
+      },
+    });
   const client = (dependencies.client ??
     createPublicClient({
       chain: network.chain,
@@ -138,19 +128,34 @@ export async function resolveChain(
   stage("rpc_chain_check");
   if ((await client.getChainId()) !== chainId)
     throw new Error("RPC chain mismatch");
-  let initialNonce: number | undefined;
-  if (signer) {
-    stage("pending_transaction");
-    if (await observePending(client, env.DB, chainId, bot)) return;
-    if (!dryRun) {
-      initialNonce = await availableNonce(client, bot);
-      if (initialNonce === undefined) {
-        log({ type: "external_pending_nonce", chainId });
-        return;
-      }
-    }
-  }
   if (!ticks.length || !withinBudget()) return;
+  // A single endpoint provides a consistent pending view and receives the signed transaction.
+  const submissionClient =
+    !dryRun && signer
+      ? (createPublicClient({
+          chain: network.chain,
+          transport: createRpcHttpTransport(http, urls[0]!, {
+            signal,
+            fetchFn: subrequests.fetch,
+            retryCount: 0,
+          }),
+        }) as PublicClient)
+      : undefined;
+  let initialNonce: number | undefined;
+  if (submissionClient) {
+    stage("pending_nonce");
+    const [rpcChainId, nonce] = await Promise.all([
+      submissionClient.getChainId(),
+      availableNonce(submissionClient, bot),
+    ]);
+    if (rpcChainId !== chainId)
+      throw new Error("Submission RPC chain mismatch");
+    if (nonce === undefined) {
+      log({ type: "external_pending_nonce", chainId });
+      return;
+    }
+    initialNonce = nonce;
+  }
   const minNet = parseUnits(
     String(setting(env.MIN_EXPECTED_NET_USD, 0, 0, 10000)),
     decimals,
@@ -168,8 +173,8 @@ export async function resolveChain(
     LIMITS.quoteRequests,
   );
   const l1FeeRequests = Number(chainId === 8453);
-  // The final balance, nonce and block reads share an RPC batch.
-  const submissionRequests = dryRun ? 0 : 1 + urls.length;
+  // The final balance and nonce reads share one RPC batch, followed by one broadcast.
+  const submissionRequests = dryRun ? 0 : 2;
   const canTryCandidate = (orders: number, legs: number, setupRequests = 0) => {
     // Each leg needs a quote and swap. Allow for candidate, gas and batch valuation.
     const quoteRequests = 2 * legs + 2 + orders;
@@ -251,6 +256,33 @@ export async function resolveChain(
         : [];
     }),
   );
+  const usdMetadata = await (async () => {
+    if (!tokenDecimals.size || !withinBudget()) return [];
+    try {
+      return parseReferenceMetadata(
+        await readData(
+          env,
+          subrequests,
+          "/tokens",
+          {
+            chainId,
+            addresses: [...tokenDecimals.keys()].slice(0, 30),
+          },
+          signal,
+        ),
+        chainId,
+      );
+    } catch {
+      // Quote sizing can fall back to onchain decimals.
+      return [];
+    }
+  })();
+  const referenceTokens = new Map(
+    enrichReferenceTokens(
+      [...tokenDecimals].map(([address, decimals]) => ({ address, decimals })),
+      usdMetadata,
+    ).map((token) => [token.address, token]),
+  );
   const references = new Map<string, Promise<SwapPriceResult>>();
   const reference = (input: Address, output: Address) => {
     const key = `${input}:${output}`;
@@ -260,7 +292,10 @@ export async function resolveChain(
         .reference(
           input,
           output,
-          referenceAmount(tokenDecimals.get(input) ?? NaN),
+          referenceAmount(
+            tokenDecimals.get(input) ?? NaN,
+            referenceTokens.get(input)?.priceUsd,
+          ),
           LIMITS.referencePriceImpact,
         )
         .then((price) => {
@@ -657,12 +692,12 @@ export async function resolveChain(
     beneficiary,
     orders,
   );
-  if (submission.gas > gas || dryRun || !signer || !withinBudget()) return;
+  if (submission.gas > gas || !submissionClient || !signer || !withinBudget())
+    return;
   stage("nonce_check");
-  const [gasBalance, nonce, submittedBlock] = await Promise.all([
-    client.getBalance({ address: bot }),
-    availableNonce(client, bot),
-    client.getBlockNumber({ cacheTime: 0 }),
+  const [gasBalance, nonce] = await Promise.all([
+    submissionClient.getBalance({ address: bot }),
+    availableNonce(submissionClient, bot),
   ]);
   if (gasBalance < gas * fees.maxFeePerGas + l1 * 2n) {
     log({ type: "insufficient_gas_balance", chainId });
@@ -685,43 +720,34 @@ export async function resolveChain(
     maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
   });
   const hash = keccak256(signed);
-  // Hold one slot per possible broadcast endpoint before creating the journal entry.
-  const broadcast = subrequests.reserve(urls.length);
-  if (!broadcast) return;
+  const expected = {
+    chainId,
+    hash,
+    nonce,
+    bitmap: final.bitmap,
+    gross,
+    gasUsd,
+    net: gross - gasUsd,
+    accounting,
+  };
+  stage("broadcast");
   try {
-    const wallet = createWalletClient({
-      account: signer,
-      chain: network.chain,
-      transport: rpcTransport(broadcast.fetch),
-    });
-    stage("pending_write");
-    if (
-      !(await reservePending(env.DB, chainId, bot, {
-        hash,
-        nonce,
-        submittedBlock: submittedBlock.toString(),
-        createdAt: Date.now(),
-        resolver: config.resolver,
-        expectedBitmap: final.bitmap.toString(),
-        expectedGross: gross.toString(),
-        expectedGasCost: gasUsd.toString(),
-      }))
-    )
-      return;
-    stage("broadcast");
-    const sent = await wallet.sendRawTransaction({
-      serializedTransaction: signed,
-    });
+    const sent = await submissionClient.request(
+      {
+        method: "eth_sendRawTransaction",
+        params: [signed],
+      },
+      { retryCount: 0 },
+    );
     if (sent.toLowerCase() !== hash.toLowerCase())
       throw new Error("Unexpected transaction hash");
+    log({ type: "resolver_submitted", ...expected });
+  } catch (error) {
+    // The endpoint may have accepted the transaction before the response was lost.
     log({
-      type: "resolver_submitted",
-      chainId,
-      hash,
-      nonce,
-      bitmap: final.bitmap,
+      type: "resolver_submission_uncertain",
+      ...expected,
+      ...rpcErrorDetails(error),
     });
-  } finally {
-    broadcast.release();
   }
 }

@@ -12,6 +12,7 @@ import {
   humanPrice,
   snappedPrice,
 } from "@yld-cx/sdk/ethereum";
+import { usdReferencePrice } from "@yld-cx/sdk/uniswap";
 import { roundedAmountText } from "@/lib/utils";
 
 export function tickPrice(
@@ -88,20 +89,14 @@ export function calculatedBaseTick(
       if (
         !Number.isInteger(token.decimals) ||
         token.decimals < 0 ||
-        token.decimals > 255 ||
-        !token.priceUsd ||
-        token.priceUsd.length > 128 ||
-        !/^\d+(\.\d+)?$/.test(token.priceUsd) ||
-        !Number.isFinite(Number(token.priceUsd)) ||
-        Number(token.priceUsd) <= 0
+        token.decimals > 255
       )
         return;
     }
-    const [n0, d0] = decimalFraction(token0.priceUsd!);
-    const [n1, d1] = decimalFraction(token1.priceUsd!);
-    const price = formatRatio(n0 * d1, d0 * n1, 256);
-    return snappedPrice(price, token0.decimals, token1.decimals, stepTicks)
-      .priceTick;
+    const price = usdReferencePrice(token0, token1);
+    if (price)
+      return snappedPrice(price, token0.decimals, token1.decimals, stepTicks)
+        .priceTick;
   } catch {
     return undefined;
   }

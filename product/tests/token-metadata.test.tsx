@@ -42,7 +42,7 @@ describe("Worker token loading", () => {
         "ONE",
       );
       expect(fetcher.mock.calls[0][0]).toBe(
-        `${endpoint}/tokens?${new URLSearchParams({ chainId: "8453", addresses: a })}`,
+        `${endpoint}/tokens?${new URLSearchParams({ addresses: a, chainId: "8453" })}`,
       );
     },
   );

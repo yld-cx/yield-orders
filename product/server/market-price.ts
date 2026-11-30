@@ -1,22 +1,21 @@
 import "server-only";
-import { PRODUCT_MARKET } from "@yld-cx/sdk";
 import {
   getNetwork,
   deploymentFor,
-  decimalFraction,
-  formatRatio,
-  snappedPrice,
-  humanPrice,
-  priceAtTick,
   type NetworkSlug,
 } from "@yld-cx/sdk/ethereum";
-import { UniswapClient, same } from "@yld-cx/sdk/uniswap";
+import {
+  enrichReferenceTokens,
+  marketReference,
+  metadataReference,
+  UniswapClient,
+  uniswapReference,
+} from "@yld-cx/sdk/uniswap";
 import { canonicalPair } from "@yld-cx/sdk/registry";
 import { registry } from "@/lib/registry";
 import { getSdk } from "@/lib/rpc";
 import { fetchTokenMetadata } from "@/lib/token-metadata";
-import { calculatedBaseTick } from "@/lib/market-values";
-import { referenceAmount, type MarketReference } from "@/lib/market-reference";
+import { type MarketReference } from "@/lib/market-reference";
 import { nearestProductTick } from "@/lib/market-selection";
 import { walletSwapAvailable } from "@/lib/swap-availability";
 import type { Address } from "viem";
@@ -41,6 +40,8 @@ async function loadReference(
   const fallback = registry.getMarket(n.id, a, b)?.baseTick;
   const reference: MarketReference = {
     price: {},
+    baseToken: a,
+    quoteToken: b,
     timestamp: Date.now(),
     ...(fallback === undefined
       ? {}
@@ -53,64 +54,44 @@ async function loadReference(
       sdk.tokenMetadata(b),
       fetchTokenMetadata(n.id, [a, b]).catch(() => []),
     ]);
-    const tokens = [token0, token1].map((token) => ({
-      ...token,
-      priceUsd: metadata.find(
-        (m) =>
-          m.address === token.address && m.status === "available" && !m.stale,
-      )?.priceUsd,
-    }));
-    if (fallback !== undefined)
-      reference.price.configured = humanPrice(
-        priceAtTick(fallback),
-        token0.decimals,
-        token1.decimals,
-      );
-    const baseTick = calculatedBaseTick(
-      tokens[0],
-      tokens[1],
-      PRODUCT_MARKET.stepTicks,
+    const [base, quote] = enrichReferenceTokens(
+      [
+        { ...token0, address: a },
+        { ...token1, address: b },
+      ],
+      metadata,
     );
-    if (baseTick !== undefined) {
-      const [n0, d0] = decimalFraction(tokens[0].priceUsd!);
-      const [n1, d1] = decimalFraction(tokens[1].priceUsd!);
-      reference.price.meta = formatRatio(n0 * d1, d0 * n1, 256);
-      reference.baseTick = baseTick;
+    if (fallback !== undefined) {
+      reference.price.configured = marketReference(n.chain.id, base, quote, {
+        baseTick: fallback,
+        source: "explicit_base_tick",
+      }).referencePrice;
+      reference.source = "configured";
+    }
+    const meta = metadataReference(
+      n.chain.id,
+      base,
+      quote,
+      reference.timestamp,
+    );
+    if (meta) {
+      reference.price.meta = meta.referencePrice;
+      reference.baseTick = meta.baseTick;
+      reference.source = meta.source;
     }
     if (walletSwapAvailable(n.chain.id, a, b)) {
       try {
-        const amount = referenceAmount(tokens[0]).toString();
-        const quote = await new UniswapClient({
-          apiKey: process.env.UNISWAP_API_KEY ?? "",
-        }).price({
-          chainId: n.chain.id,
-          mode: "wallet-router",
-          tokenIn: a,
-          tokenOut: b,
-          amount,
-          swapper: deploymentFor(n.id).address,
-          slippage: 0.5,
-        });
-        if (
-          !same(quote.tokenIn, a) ||
-          !same(quote.tokenOut, b) ||
-          quote.amountIn !== amount ||
-          BigInt(quote.estimatedAmountOut) <= 0n
-        )
-          throw new Error("Unusable AMM reference");
-        const price = formatRatio(
-          BigInt(quote.estimatedAmountOut) * 10n ** BigInt(token0.decimals),
-          BigInt(amount) * 10n ** BigInt(token1.decimals),
-          256,
+        const amm = await uniswapReference(
+          new UniswapClient({ apiKey: process.env.UNISWAP_API_KEY ?? "" }),
+          n.chain.id,
+          base,
+          quote,
+          deploymentFor(n.id).address,
         );
-        reference.price.amm = price;
-        reference.timestamp = quote.quotedAt;
-        reference.baseTick = snappedPrice(
-          price,
-          token0.decimals,
-          token1.decimals,
-          PRODUCT_MARKET.stepTicks,
-        ).priceTick;
+        reference.price.amm = amm.referencePrice;
+        reference.timestamp = amm.timestamp;
+        reference.baseTick = amm.baseTick;
+        reference.source = amm.source;
       } catch {
         /* Metadata and configured prices remain available if quoting fails. */
       }

@@ -27,7 +27,8 @@ export async function scheduled(
   const subrequests = new Subrequests(LIMITS.externalRequests);
   const slot = Math.floor(controller.scheduledTime / 300_000);
   const selected = await discoverTicks(
-    env.DB,
+    env,
+    subrequests,
     networks
       .map(({ chain }) => chain.id)
       .filter(
@@ -35,7 +36,11 @@ export async function scheduled(
           manifest.chains[id].resolver && manifest.chains[id].resolverCodeHash,
       ),
     slot,
-  );
+    AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+  ).catch((error: unknown) => {
+    log({ type: "resolver_discovery_failed", ...errorDetails(error) });
+    return [];
+  });
   const byChain = new Map<number, Tick[]>();
   for (const { chainId, tick } of selected) {
     const ticks = byChain.get(chainId);

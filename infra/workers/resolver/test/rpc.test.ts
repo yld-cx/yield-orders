@@ -171,28 +171,24 @@ test("provider fallback and retries consume the invocation's remaining HTTP slot
   assert.equal(subrequests.remaining, 0);
 });
 
-test("reserved broadcast slots stay available as the shared budget reaches 50 requests", async (t) => {
+test("binding charges and HTTP requests share the same budget", async (t) => {
   const subrequests = new Subrequests(LIMITS.externalRequests);
   let calls = 0;
   t.mock.method(globalThis, "fetch", async () => {
     calls++;
     return new Response(null, { status: 204 });
   });
+  subrequests.charge();
   const url = "https://example.test/";
-  const broadcast = subrequests.reserve(2)!;
-  for (let index = 0; index < LIMITS.externalRequests - 2; index++)
+  for (let index = 0; index < LIMITS.externalRequests - 1; index++)
     await subrequests.fetch(url);
   await assert.rejects(
     subrequests.fetch(url),
     /External request budget exhausted/,
   );
-  assert.equal(subrequests.reserve(1), undefined);
-  await broadcast.fetch(url);
-  broadcast.release();
-  await subrequests.fetch(url);
-  await assert.rejects(
-    subrequests.fetch(url),
+  assert.throws(
+    () => subrequests.charge(),
     /External request budget exhausted/,
   );
-  assert.equal(calls, 50);
+  assert.equal(calls, 49);
 });

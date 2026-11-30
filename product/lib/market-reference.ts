@@ -1,7 +1,10 @@
 import { decimalFraction, formatRatio } from "@yld-cx/sdk/ethereum";
-import { MAX_AMOUNT, type Token } from "@yld-cx/sdk";
+export { referenceAmount } from "@yld-cx/sdk/uniswap";
 
 export interface MarketReference {
+  baseToken?: string;
+  quoteToken?: string;
+  source?: "uniswap" | "metadata" | "configured";
   price: {
     amm?: string;
     meta?: string;
@@ -11,15 +14,6 @@ export interface MarketReference {
   timestamp: number;
 }
 
-export function referenceAmount(token: Pick<Token, "decimals" | "priceUsd">) {
-  const unit = 10n ** BigInt(token.decimals);
-  let amount = unit / 1000n || 1n;
-  if (token.priceUsd) {
-    const [n, d] = decimalFraction(token.priceUsd);
-    if (n > 0n) amount = (10n * unit * d) / n || 1n;
-  }
-  return amount < MAX_AMOUNT ? amount : MAX_AMOUNT;
-}
 export function displayReference(
   reference: MarketReference,
   inverse: boolean,

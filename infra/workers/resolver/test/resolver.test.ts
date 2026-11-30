@@ -13,12 +13,7 @@ import {
 import { Quotes } from "../src/quotes.ts";
 import { expectedBitmap, simulate } from "../src/simulate.ts";
 import { netPositive, resolveChain } from "../src/execute.ts";
-import {
-  availableNonce,
-  observePending,
-  reservePending,
-} from "../src/pending.ts";
-import { testDatabase } from "./database.ts";
+import { availableNonce } from "../src/nonce.ts";
 
 import type { Candidate, Env } from "../src/shared.ts";
 import type { UniswapClient } from "@yld-cx/sdk/uniswap";
@@ -162,6 +157,9 @@ test("high-impact reference quotes retry smaller amounts without relaxing the im
       price: async ({ amount }: { amount: string }) => {
         amounts.push(amount);
         return {
+          tokenIn: A,
+          tokenOut: Q,
+          estimatedAmountOut: "10",
           amountIn: amount,
           priceImpact: amounts.length === 1 ? 0.11 : 0.1,
         };
@@ -289,150 +287,4 @@ test("wallet nonce is available only when its confirmed and pending counts agree
   assert.equal(await availableNonce(client, A), undefined);
   pending = 6;
   assert.equal(await availableNonce(client, A), undefined);
-});
-
-const pendingRecord = {
-  hash: `0x${"a".repeat(64)}` as const,
-  nonce: 1,
-  createdAt: 0,
-  resolver: A,
-  expectedBitmap: "1",
-  expectedGross: "100",
-  expectedGasCost: "10",
-};
-const submissionBlock = 2n ** 54n;
-
-for (const status of ["success", "reverted", "unresolved", "mismatch"]) {
-  test(`pending reservation expires after three blocks when receipt status is ${status}`, async (t) => {
-    const { db, sqlite } = testDatabase();
-    const record = {
-      ...pendingRecord,
-      submittedBlock: submissionBlock.toString(),
-    };
-    const reservations = await Promise.all([
-      reservePending(db, 8453, F, record),
-      reservePending(db, 8453, F, record),
-    ]);
-    assert.deepEqual(reservations, [true, false]);
-    const logs: Record<string, unknown>[] = [];
-    t.mock.method(console, "log", (line: string) =>
-      logs.push(JSON.parse(line)),
-    );
-    let block = submissionBlock + 2n;
-    let receiptReads = 0;
-    const client = {
-      getBlockNumber: async ({ cacheTime }: { cacheTime: number }) => {
-        assert.equal(cacheTime, 0);
-        return block;
-      },
-      getTransactionReceipt: async ({ hash }: { hash: string }) => {
-        receiptReads++;
-        assert.equal(hash, record.hash);
-        if (status === "unresolved") throw new Error("RPC with secret URL");
-        return {
-          transactionHash: hash,
-          from: status === "mismatch" ? Q : F,
-          to: A,
-          status,
-          blockNumber: block,
-          gasUsed: 1n,
-          logs: [],
-        };
-      },
-    } as unknown as PublicClient;
-    assert.equal(await observePending(client, db, 8453, Q), false);
-    assert.equal(await observePending(client, db, 8453, F), true);
-    assert.equal(receiptReads, 0);
-    block++;
-    assert.equal(await observePending(client, db, 8453, F), false);
-    assert.equal(receiptReads, 1);
-    assert.equal(sqlite.prepare("SELECT * FROM state").get(), undefined);
-    assert.equal(logs[0].type, "resolver_receipt");
-    assert.equal(logs[0].status, status === "mismatch" ? "unresolved" : status);
-    assert.ok(!JSON.stringify(logs).includes("secret URL"));
-    if (status === "success" || status === "reverted")
-      assert.equal(logs[0].expectedGross, record.expectedGross);
-  });
-}
-
-test("a legacy pending record begins aging at the first reliable observed block", async () => {
-  const { db, sqlite } = testDatabase();
-  const key = `resolver:pending:8453:${F.toLowerCase()}`;
-  sqlite
-    .prepare("INSERT INTO state VALUES (?, ?, 0)")
-    .run(key, JSON.stringify(pendingRecord));
-  const current = () =>
-    JSON.parse(String(sqlite.prepare("SELECT meta FROM state").get()?.meta));
-  let block: bigint | undefined;
-  let receiptReads = 0;
-  const client = {
-    getBlockNumber: async () => {
-      if (block === undefined) throw new Error("Unavailable");
-      return block;
-    },
-    getTransactionReceipt: async () => {
-      receiptReads++;
-      throw new Error("Unknown receipt");
-    },
-  } as unknown as PublicClient;
-  assert.equal(await observePending(client, db, 8453, F), true);
-  assert.deepEqual(current(), pendingRecord);
-  block = submissionBlock;
-  assert.equal(await observePending(client, db, 8453, F), true);
-  assert.deepEqual(current(), {
-    ...pendingRecord,
-    submittedBlock: block.toString(),
-  });
-  block += 2n;
-  assert.equal(await observePending(client, db, 8453, F), true);
-  assert.equal(receiptReads, 0);
-  block++;
-  assert.equal(await observePending(client, db, 8453, F), false);
-  assert.equal(receiptReads, 1);
-});
-
-test("concurrent observers can resume execution only after their own conditional deletion", async () => {
-  const { db } = testDatabase();
-  const record = { ...pendingRecord, submittedBlock: "1" };
-  assert.ok(await reservePending(db, 8453, F, record));
-  let release = () => {};
-  const bothReading = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let reads = 0;
-  const client = {
-    getBlockNumber: async () => 4n,
-    getTransactionReceipt: async () => {
-      if (++reads === 2) release();
-      await bothReading;
-      throw new Error("Unknown receipt");
-    },
-  } as unknown as PublicClient;
-  const blocked = await Promise.all([
-    observePending(client, db, 8453, F),
-    observePending(client, db, 8453, F),
-  ]);
-  assert.deepEqual(blocked.sort(), [false, true]);
-});
-
-test("legacy block initialization preserves an overlapping invocation's updated record", async () => {
-  const { db, sqlite } = testDatabase();
-  const key = `resolver:pending:8453:${F.toLowerCase()}`;
-  sqlite
-    .prepare("INSERT INTO state VALUES (?, ?, 0)")
-    .run(key, JSON.stringify(pendingRecord));
-  const updated = { ...pendingRecord, submittedBlock: "12" };
-  const client = {
-    getBlockNumber: async () => {
-      sqlite
-        .prepare("UPDATE state SET meta = ? WHERE key = ?")
-        .run(JSON.stringify(updated), key);
-      return 13n;
-    },
-  } as unknown as PublicClient;
-  assert.equal(await observePending(client, db, 8453, F), true);
-  assert.equal(
-    sqlite.prepare("SELECT meta FROM state").get()?.meta,
-    JSON.stringify(updated),
-  );
 });

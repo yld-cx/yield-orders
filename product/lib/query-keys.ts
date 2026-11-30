@@ -14,6 +14,9 @@ export const QUERY_NAMES = {
   deployment: "deployment",
   balance: "balance",
   assetTvl: "asset-tvl",
+  agentWallets: "agent-wallets",
+  agentWalletSigner: "agent-wallet-signer",
+  agentWalletDeposit: "agent-wallet-deposit",
 } as const;
 
 function canonicalKey(network: string, key: string) {
@@ -37,6 +40,31 @@ export const queryKeys = {
       getNetwork(network).id,
       token.toLowerCase(),
       owner?.toLowerCase(),
+    ] as const,
+  agentWallets: (network: string, owner: string) =>
+    [
+      QUERY_NAMES.agentWallets,
+      getNetwork(network).id,
+      owner.toLowerCase(),
+    ] as const,
+  agentWalletSigner: (
+    network: string,
+    account: string,
+    owner: string,
+    blockNumber: bigint,
+  ) =>
+    [
+      QUERY_NAMES.agentWalletSigner,
+      getNetwork(network).id,
+      account.toLowerCase(),
+      owner.toLowerCase(),
+      blockNumber.toString(),
+    ] as const,
+  agentWalletDeposit: (network: string, account: string) =>
+    [
+      QUERY_NAMES.agentWalletDeposit,
+      getNetwork(network).id,
+      account.toLowerCase(),
     ] as const,
   token: (network: string, address: string) =>
     [QUERY_NAMES.token, getNetwork(network).id, address.toLowerCase()] as const,
