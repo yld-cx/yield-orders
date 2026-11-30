@@ -59,7 +59,7 @@ import { AmountInput, Message } from "@/components/forms/financial-fields";
 import { TokenSelector } from "@/components/markets/token-selector";
 import {
   NetworkGuard,
-  WalletConnect,
+  WalletSignInCard,
 } from "@/components/wallet/wallet-connect";
 import { WalletCopyButton } from "@/components/wallet/wallet-copy-button";
 import { useNetwork } from "@/components/layout/providers";
@@ -88,10 +88,15 @@ type ActionResult = { created?: boolean; address?: Address; secret?: string };
 
 function AgentWalletsHeading() {
   return (
-    <h1 className="flex items-center gap-2 text-2xl font-semibold">
-      <Bot className="size-6 shrink-0" aria-hidden="true" />
-      Agent Wallets
-    </h1>
+    <div className="space-y-1">
+      <h1 className="flex items-center gap-2 text-2xl font-semibold">
+        <Bot className="size-6 shrink-0" aria-hidden="true" />
+        Agent Wallets
+      </h1>
+      <p className="text-sm font-semibold text-muted-foreground">
+        Ask your agent to get started with yld.cx
+      </p>
+    </div>
   );
 }
 
@@ -113,12 +118,9 @@ export function AgentsScreen() {
           {address && connector ? (
             <NetworkGuard chainId={network.chain.id} />
           ) : (
-            <>
-              <p className="text-muted-foreground">
-                Connect your wallet to manage Agent Wallets on {network.name}.
-              </p>
-              <WalletConnect />
-            </>
+            <WalletSignInCard
+              message={`Sign in to manage Agent Wallets on ${network.name}`}
+            />
           )}
         </>
       )}

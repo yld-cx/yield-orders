@@ -10,6 +10,7 @@ import {
 } from "wagmi";
 import { Wallet } from "lucide-react";
 import { Button } from "@yld-cx/ui/components/ui/button";
+import { Card, CardContent } from "@yld-cx/ui/components/ui/card";
 import { Message } from "@/components/forms/financial-fields";
 import { explainError } from "@yld-cx/sdk/ethereum";
 import { shortAddress } from "@/lib/utils";
@@ -139,6 +140,17 @@ export function WalletConnect() {
         <ConnectedWalletDialog onClose={close} returnFocus={triggerRef} />
       )}
     </>
+  );
+}
+
+export function WalletSignInCard({ message }: { message: string }) {
+  return (
+    <Card className="items-center text-center">
+      <CardContent className="space-y-4">
+        <p className="max-w-xl text-muted-foreground">{message}</p>
+        <WalletConnect />
+      </CardContent>
+    </Card>
   );
 }
 
