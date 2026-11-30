@@ -68,7 +68,11 @@ function useSafeAutoConnect() {
   ]);
 }
 
-export function WalletConnect() {
+export function WalletConnect({
+  showLabelOnMobile = false,
+}: {
+  showLabelOnMobile?: boolean;
+}) {
   const [activeDialog, setActiveDialog] = useState<ActiveDialog>();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const connection = useConnection();
@@ -117,7 +121,9 @@ export function WalletConnect() {
             />
           )}
         </span>
-        <span className="hidden sm:inline">{label}</span>
+        <span className={showLabelOnMobile ? undefined : "hidden sm:inline"}>
+          {label}
+        </span>
       </Button>
       {activeDialog?.view === WalletView.Picker && (
         <WalletPickerDialog
@@ -148,7 +154,7 @@ export function WalletSignInCard({ message }: { message: string }) {
     <Card className="items-center text-center">
       <CardContent className="space-y-4">
         <p className="max-w-xl text-muted-foreground">{message}</p>
-        <WalletConnect />
+        <WalletConnect showLabelOnMobile />
       </CardContent>
     </Card>
   );
