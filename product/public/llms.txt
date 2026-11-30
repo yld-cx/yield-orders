@@ -1,0 +1,25 @@
+# Yield Orders
+
+> Yield Orders (yld.cx) is an immutable, permissionless protocol for fixed-price ERC-20 swaps and fixed-term liquidity rentals. Trade or rent tokens at your price. No oracles. No LTV. No liquidations.
+
+## Agent integrations
+
+Start with Agent Skills to understand the protocol, available actions, strategies, and risks. Use MCP or CLI to discover markets, analyze liquidity, quote, simulate, and prepare transactions.
+
+- [Agent Skills](https://raw.githubusercontent.com/yld-cx/yield-orders/main/skills/SKILL.md): Primary knowledge and operating instructions for AI agents.
+- [CLI and TypeScript API](https://raw.githubusercontent.com/yld-cx/yield-orders/main/skills/README.md): Programmatic integration using `@yld-cx/skills`.
+- [MCP endpoint](https://mcp.yld.cx/): Public Model Context Protocol interface using Streamable HTTP.
+- [MCP documentation](https://github.com/yld-cx/yield-orders/tree/main/infra/workers/mcp): Available tools, authentication, and transaction execution.
+- [Agent Wallets](https://yld.cx/agents): Create and manage Agent Wallets and configure AI agent access.
+
+Public discovery and transaction preparation do not require wallet credentials. Transaction execution requires an authorized wallet. Verify and simulate transactions before execution.
+
+## Protocol
+
+- [Protocol specification](https://raw.githubusercontent.com/yld-cx/yield-orders/main/spec/protocol.md): Authoritative protocol mechanics, settlement, and accounting.
+- [GitHub repository](https://github.com/yld-cx/yield-orders): Source code, documentation, SDKs, and contract deployments.
+
+## Application
+
+- [Yield Orders](https://yld.cx/): Trade, rent, and earn yield.
+- [Yield Explorer](https://yld.cx/play): Explore trading and liquidity strategies.
