@@ -39,7 +39,7 @@ import {
 } from "@yld-cx/sdk/safe";
 import { entryPoint07Abi } from "viem/account-abstraction";
 import { explainError, getNetwork, tokenAmount } from "@yld-cx/sdk/ethereum";
-import { ExternalLink, Plus } from "lucide-react";
+import { Bot, ExternalLink, Plus } from "lucide-react";
 import { Button } from "@yld-cx/ui/components/ui/button";
 import {
   Card,
@@ -86,6 +86,15 @@ type Action =
   | "Revoke";
 type ActionResult = { created?: boolean; address?: Address; secret?: string };
 
+function AgentWalletsHeading() {
+  return (
+    <h1 className="flex items-center gap-2 text-2xl font-semibold">
+      <Bot className="size-6 shrink-0" aria-hidden="true" />
+      Agent Wallets
+    </h1>
+  );
+}
+
 export function AgentsScreen() {
   const { address, chainId, connector } = useConnection();
   const { network: selectedNetwork } = useNetwork();
@@ -100,7 +109,7 @@ export function AgentsScreen() {
         />
       ) : (
         <>
-          <h1 className="text-2xl font-semibold">Agent Wallets</h1>
+          <AgentWalletsHeading />
           {address && connector ? (
             <NetworkGuard chainId={network.chain.id} />
           ) : (
@@ -137,7 +146,7 @@ function AgentWallets({ main, network }: { main: Address; network: Network }) {
   return (
     <>
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold">Agent Wallets</h1>
+        <AgentWalletsHeading />
         <Button
           variant="outline"
           className="ml-auto"
