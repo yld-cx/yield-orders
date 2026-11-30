@@ -8,6 +8,7 @@ import {
   isAddress,
   isAddressEqual,
   keccak256,
+  multicall3Abi,
   padHex,
   parseAbi,
   parseEventLogs,
@@ -16,6 +17,7 @@ import {
   zeroHash,
   type Address,
   type Hex,
+  type MulticallReturnType,
   type PrivateKeyAccount,
   type PublicClient,
   type TransactionReceipt,
@@ -98,6 +100,7 @@ export const safeFactoryAbi = parseAbi([
   "event ProxyCreation(address indexed proxy, address singleton)",
 ]);
 export const safeAbi = parseAbi([
+  "function masterCopy() view returns (address)",
   "function setup(address[] owners, uint256 threshold, address to, bytes data, address fallbackHandler, address paymentToken, uint256 payment, address paymentReceiver)",
   "function getOwners() view returns (address[])",
   "function isOwner(address owner) view returns (bool)",
@@ -223,10 +226,36 @@ type SafeInspection =
   | { address: Address; status: "verified"; owners: readonly Address[] }
   | { address: Address; status: "undeployed" | "unsupported"; reason: string };
 
+const masterCopyCall = encodeFunctionData({
+  abi: safeAbi,
+  functionName: "masterCopy",
+});
+const singletonWord = padHex(safeDeployment.singleton, {
+  size: 32,
+}).toLowerCase();
+
+function safeConfigurationCalls(address: Address) {
+  const call = { address, abi: safeAbi } as const;
+  return [
+    { ...call, functionName: "getOwners" },
+    { ...call, functionName: "getThreshold" },
+    { ...call, functionName: "getModulesPaginated", args: [sentinel, 1n] },
+    { ...call, functionName: "getStorageAt", args: [fallbackSlot, 1n] },
+    { ...call, functionName: "getStorageAt", args: [guardSlot, 1n] },
+    { ...call, functionName: "getStorageAt", args: [0n, 1n] },
+  ] as const;
+}
+
+type SafeConfiguration = MulticallReturnType<
+  ReturnType<typeof safeConfigurationCalls>,
+  false
+>;
+
 async function inspectSafeWallets(
   client: PublicClient,
   addresses: readonly Address[],
   blockNumber: bigint,
+  probedSingletons?: ReadonlyMap<Address, Hex>,
 ) {
   // Product batches these RPC reads. Only inspect storage on known proxies.
   const proxies = await Promise.all(
@@ -234,72 +263,73 @@ async function inspectSafeWallets(
       const code = await client.getCode({ address, blockNumber });
       if (!code || code === "0x") return "undeployed";
       if (keccak256(code) !== proxyCodeHash) return "unsupported";
+      if (probedSingletons)
+        return probedSingletons.get(address)?.toLowerCase() === singletonWord
+          ? "verified"
+          : "unsupported";
       const singleton = await client.getStorageAt({
         address,
         slot: singletonSlot,
         blockNumber,
       });
-      return singleton?.toLowerCase() ===
-        padHex(safeDeployment.singleton, { size: 32 }).toLowerCase()
+      return singleton?.toLowerCase() === singletonWord
         ? "verified"
         : "unsupported";
     }),
   );
-  return Promise.all(
-    addresses.map(async (address, index): Promise<SafeInspection> => {
-      const status = proxies[index];
-      if (status !== "verified")
-        return {
-          address,
-          status,
-          reason:
-            status === "undeployed"
-              ? "Safe Agent Wallet is not deployed"
-              : "Unsupported Safe proxy or singleton",
-        };
-      const call = { address, abi: safeAbi } as const;
-      const [owners, threshold, [modules, next], handler, guard] =
-        await client.multicall({
-          contracts: [
-            { ...call, functionName: "getOwners" },
-            { ...call, functionName: "getThreshold" },
-            {
-              ...call,
-              functionName: "getModulesPaginated",
-              args: [sentinel, 1n],
-            },
-            { ...call, functionName: "getStorageAt", args: [fallbackSlot, 1n] },
-            { ...call, functionName: "getStorageAt", args: [guardSlot, 1n] },
-          ],
-          allowFailure: false,
-          multicallAddress: multicall,
-          blockNumber,
-        });
-      if (
-        threshold !== 1n ||
-        owners.length < 1 ||
-        owners.length > 2 ||
-        owners.some(
-          (owner) => !validOwner(owner) || isAddressEqual(owner, address),
-        ) ||
-        new Set(owners.map((owner) => owner.toLowerCase())).size !==
-          owners.length ||
-        modules.length !== 1 ||
-        !isAddressEqual(modules[0], safeDeployment.module) ||
-        !isAddressEqual(next, sentinel) ||
-        handler.toLowerCase() !==
-          padHex(safeDeployment.module, { size: 32 }).toLowerCase() ||
-        guard !== zeroHash
-      )
-        return {
-          address,
-          status: "unsupported",
-          reason:
-            "Unsupported Safe owner, module, fallback handler or guard configuration",
-        };
-      return { address, status, owners };
-    }),
+  const groups = addresses.flatMap((address, index) =>
+    proxies[index] === "verified" ? [safeConfigurationCalls(address)] : [],
   );
+  const results = groups.length
+    ? await client.multicall({
+        contracts: groups.flat(),
+        allowFailure: false,
+        batchSize: 0,
+        multicallAddress: multicall,
+        blockNumber,
+      })
+    : [];
+  const callsPerWallet = groups[0]?.length ?? 0;
+  let offset = 0;
+  return addresses.map((address, index): SafeInspection => {
+    const status = proxies[index];
+    if (status !== "verified")
+      return {
+        address,
+        status,
+        reason:
+          status === "undeployed"
+            ? "Safe Agent Wallet is not deployed"
+            : "Unsupported Safe proxy or singleton",
+      };
+    const [owners, threshold, [modules, next], handler, guard, singleton] =
+      results.slice(offset, offset + callsPerWallet) as SafeConfiguration;
+    offset += callsPerWallet;
+    if (
+      singleton.toLowerCase() !== singletonWord ||
+      threshold !== 1n ||
+      owners.length < 1 ||
+      owners.length > 2 ||
+      owners.some(
+        (owner) => !validOwner(owner) || isAddressEqual(owner, address),
+      ) ||
+      new Set(owners.map((owner) => owner.toLowerCase())).size !==
+        owners.length ||
+      modules.length !== 1 ||
+      !isAddressEqual(modules[0], safeDeployment.module) ||
+      !isAddressEqual(next, sentinel) ||
+      handler.toLowerCase() !==
+        padHex(safeDeployment.module, { size: 32 }).toLowerCase() ||
+      guard !== zeroHash
+    )
+      return {
+        address,
+        status: "unsupported",
+        reason:
+          "Unsupported Safe owner, module, fallback handler or guard configuration",
+      };
+    return { address, status, owners };
+  });
 }
 
 export async function verifySafeWallet(
@@ -323,26 +353,117 @@ export async function discoverAgentWallets(
   client: PublicClient,
   main: Address,
   chainId: number,
+  { walletsPerBatch = agentWalletLimit }: { walletsPerBatch?: number } = {},
 ) {
+  if (
+    !Number.isInteger(walletsPerBatch) ||
+    walletsPerBatch < 1 ||
+    walletsPerBatch > agentWalletLimit
+  )
+    throw new RangeError(
+      `Agent Wallet batch size must be between 1 and ${agentWalletLimit}`,
+    );
   const blockNumber = await verifySafeDeployment(client, chainId);
-  const addresses = Array.from({ length: agentWalletLimit }, (_, index) =>
-    predictAgentWallet(main, index),
+  const slots = Array.from({ length: agentWalletLimit }, (_, index) => ({
+    address: predictAgentWallet(main, index),
+    index,
+  }));
+  const probes = await client.readContract({
+    address: multicall,
+    abi: multicall3Abi,
+    functionName: "aggregate3",
+    args: [
+      slots.map(({ address }) => ({
+        target: address,
+        callData: masterCopyCall,
+        allowFailure: true,
+      })),
+    ],
+    blockNumber,
+  });
+  if (probes.length !== slots.length)
+    throw new Error("Incomplete Agent Wallet discovery response");
+
+  const candidates = slots.filter(
+    (_, index) => !probes[index].success || probes[index].returnData !== "0x",
   );
-  const inspected = await inspectSafeWallets(client, addresses, blockNumber);
-  const wallets = inspected.flatMap(({ address, status, ...wallet }, index) =>
-    status === "verified" &&
-    "owners" in wallet &&
+  const probedSingletons = new Map(
+    candidates.flatMap(({ address, index }) =>
+      probes[index].success
+        ? [[address, probes[index].returnData] as const]
+        : [],
+    ),
+  );
+  const inspectCandidates = async () => {
+    const inspected: SafeInspection[] = [];
+    for (
+      let offset = 0;
+      offset < candidates.length;
+      offset += walletsPerBatch
+    ) {
+      const addresses = candidates
+        .slice(offset, offset + walletsPerBatch)
+        .map(({ address }) => address);
+      inspected.push(
+        ...(await inspectSafeWallets(
+          client,
+          addresses,
+          blockNumber,
+          probedSingletons,
+        )),
+      );
+    }
+    return inspected;
+  };
+  const [inspected, firstEmpty] = await Promise.all([
+    inspectCandidates(),
+    findEmptySlot(client, slots, probes, blockNumber),
+  ]);
+  const wallets = inspected.flatMap((wallet, index) =>
+    wallet.status === "verified" &&
     wallet.owners.some((owner) => isAddressEqual(owner, main))
-      ? [{ address, index, owners: wallet.owners }]
+      ? [{ ...candidates[index], owners: wallet.owners }]
       : [],
   );
-  const empty = inspected.findIndex(({ status }) => status === "undeployed");
+  const emptyCandidate = inspected.findIndex(
+    ({ status }) => status === "undeployed",
+  );
+  const candidate = candidates[emptyCandidate];
   const next =
-    empty === -1 ? undefined : { address: addresses[empty], index: empty };
+    candidate && (!firstEmpty.next || candidate.index < firstEmpty.next.index)
+      ? candidate
+      : firstEmpty.next;
   const unsupported = inspected.filter(
     ({ status }) => status === "unsupported",
   );
-  return { blockNumber, wallets, next, unsupported };
+  return {
+    blockNumber,
+    wallets,
+    next,
+    unsupported: [...unsupported, ...firstEmpty.occupied],
+  };
+}
+
+async function findEmptySlot(
+  client: PublicClient,
+  slots: readonly AgentWallet[],
+  probes: readonly { success: boolean; returnData: Hex }[],
+  blockNumber: bigint,
+) {
+  const occupied: SafeInspection[] = [];
+  for (const slot of slots) {
+    const { success, returnData } = probes[slot.index];
+    if (!success || returnData !== "0x") continue;
+    // An empty call result can also come from a contract with an empty fallback.
+    const code = await client.getCode({ address: slot.address, blockNumber });
+    if (!code || code === "0x") return { next: slot, occupied };
+    occupied.push({
+      address: slot.address,
+      status: "unsupported",
+      reason: "Unsupported Safe proxy",
+    });
+  }
+  return { next: undefined, occupied };
 }
 
 export function isDeterministicAgentWallet(account: Address, main: Address) {
@@ -558,10 +679,25 @@ export async function safeWalletFunds(
   address: Address,
   blockNumber?: bigint,
 ) {
-  const [balance, deposit] = await Promise.all([
-    client.getBalance({ address, blockNumber }),
-    safeEntryPointDeposit(client, address, blockNumber),
-  ]);
+  const [balance, deposit] = await client.multicall({
+    contracts: [
+      {
+        address: multicall,
+        abi: multicall3Abi,
+        functionName: "getEthBalance",
+        args: [address],
+      },
+      {
+        address: entryPoint07Address,
+        abi: entryPoint07Abi,
+        functionName: "balanceOf",
+        args: [address],
+      },
+    ],
+    allowFailure: false,
+    multicallAddress: multicall,
+    blockNumber,
+  });
   return { balance, deposit };
 }
 

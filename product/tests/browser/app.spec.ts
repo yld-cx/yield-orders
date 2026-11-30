@@ -1,6 +1,6 @@
 import { PERMIT2, permit2Abi, swapNetwork } from "@yld-cx/sdk/uniswap";
 import { agentWalletLimit, predictAgentWallet } from "@yld-cx/sdk/safe";
-import { safeRpc, testMain } from "../fixtures/safe-rpc";
+import { masterCopyCall, safeRpc, testMain } from "../fixtures/safe-rpc";
 import { readFileSync } from "node:fs";
 import { test, expect, type Page, type Route } from "@playwright/test";
 import yieldList from "../../public/yieldlist.json" with { type: "json" };
@@ -18,6 +18,7 @@ import {
   multicall3Abi,
   erc20Abi,
   keccak256,
+  toFunctionSelector,
   type Hex,
 } from "viem";
 import {
@@ -981,6 +982,14 @@ test("connected wallet shows header status and copies the full address", async (
   ).toBeVisible();
 });
 
+function agentMulticall(request: RpcRequest) {
+  if (request.method !== "eth_call") return;
+  const { data } = request.params[0] as { data: Hex };
+  if (!data.startsWith(toFunctionSelector(multicall3Abi[0]))) return;
+  const call = decodeFunctionData({ abi: multicall3Abi, data });
+  if (call.functionName === "aggregate3") return call.args[0];
+}
+
 test("the connected wallet opens Agent Wallets and switches networks in place", async ({
   page,
 }) => {
@@ -991,12 +1000,22 @@ test("the connected wallet opens Agent Wallets and switches networks in place", 
   const [predicted] = addresses;
   const slots = new Set(addresses.map((address) => address.toLowerCase()));
   const checked = new Set<string>();
+  const probed = new Set<string>();
   const rpcChains = {
     "mainnet.base.org": 8453,
     "ethereum-rpc.publicnode.com": 1,
     "rpc.mainnet.chain.robinhood.com": 4663,
   } as const;
   await rpc(page, true, undefined, (request, host) => {
+    if (request.method === "eth_call") {
+      const calls = agentMulticall(request);
+      if (!calls?.every(({ callData }) => callData === masterCopyCall)) return;
+      for (const { target } of calls) probed.add(target.toLowerCase());
+      return safeRpc(
+        rpcChains[host as keyof typeof rpcChains],
+        () => undefined,
+      )(request);
+    }
     if (request.method === "eth_getCode") {
       const address = (request.params[0] as Hex).toLowerCase();
       if (slots.has(address)) checked.add(address);
@@ -1023,7 +1042,8 @@ test("the connected wallet opens Agent Wallets and switches networks in place", 
   ).toBeVisible();
   await page.getByRole("button", { name: "Switch network" }).click();
   await expect(page.getByText("No Agent Wallets found on Base.")).toBeVisible();
-  expect(checked).toEqual(slots);
+  expect(probed).toEqual(slots);
+  expect(checked).toEqual(new Set([predicted.toLowerCase()]));
   await page.getByRole("button", { name: "Agent Wallet", exact: true }).click();
   await expect(page.getByRole("dialog").getByText(predicted)).toBeVisible();
   await page.getByRole("dialog").press("Escape");
@@ -1047,6 +1067,87 @@ test("the connected wallet opens Agent Wallets and switches networks in place", 
     );
     await page.getByRole("dialog").press("Escape");
   }
+});
+
+test("Agent Wallet pagination reads balances for the current ten-wallet page", async ({
+  page,
+}) => {
+  await injectWallets(page, false, testMain);
+  const wallets = Array.from({ length: 12 }, (_, index) =>
+    predictAgentWallet(testMain, index + (index >= 6 ? 1 : 0)),
+  );
+  const deployed = new Set(wallets.map((wallet) => wallet.toLowerCase()));
+  const fixture = safeRpc(8453, (address) =>
+    deployed.has(address) ? { owners: [testMain] } : undefined,
+  );
+  const balanceReads = new Set<string>();
+  const nativeBalance = toFunctionSelector("getEthBalance(address)");
+  const aggregateBalanceRequests: number[] = [];
+  const configurationRequests: number[] = [];
+  await rpc(page, true, undefined, (request) => {
+    if (
+      [
+        "eth_chainId",
+        "eth_blockNumber",
+        "eth_getCode",
+        "eth_getStorageAt",
+      ].includes(request.method)
+    )
+      return fixture(request);
+    const calls = agentMulticall(request);
+    if (!calls) return;
+    const balances = calls.filter(({ callData }) =>
+      callData.startsWith(nativeBalance),
+    );
+    if (balances.length) {
+      aggregateBalanceRequests.push(balances.length);
+      for (const { callData } of balances) {
+        const decoded = decodeFunctionData({
+          abi: multicall3Abi,
+          data: callData,
+        });
+        if (decoded.functionName === "getEthBalance")
+          balanceReads.add(decoded.args[0].toLowerCase());
+      }
+      return fixture(request);
+    }
+    if (calls.every(({ target }) => deployed.has(target.toLowerCase()))) {
+      configurationRequests.push(
+        new Set(calls.map(({ target }) => target)).size,
+      );
+      return fixture(request);
+    }
+    if (
+      calls.every(
+        ({ target, callData }) =>
+          deployed.has(target.toLowerCase()) || callData === masterCopyCall,
+      )
+    )
+      return fixture(request);
+  });
+  await page.goto("/agents");
+  await page
+    .getByRole("button", { name: "Sign in", exact: true })
+    .first()
+    .click();
+  await page.getByRole("button", { name: "MetaMask", exact: true }).click();
+  await page.getByRole("button", { name: "Switch network" }).click();
+  await expect(page.getByText("Page 1 of 2")).toBeVisible();
+  await expect(page.getByText(/Wallet balance ·/)).toHaveCount(10);
+  expect(balanceReads).toEqual(
+    new Set(wallets.slice(0, 10).map((address) => address.toLowerCase())),
+  );
+  expect(aggregateBalanceRequests).toEqual([10]);
+  expect(configurationRequests).toEqual([10, 2]);
+  await expect(page.getByText(wallets[10], { exact: true })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(page.getByText("Page 2 of 2")).toBeVisible();
+  await expect(page.getByText(/Wallet balance ·/)).toHaveCount(2);
+  await expect(page.getByText(wallets[10], { exact: true })).toBeVisible();
+  expect(balanceReads).toEqual(deployed);
+  expect(aggregateBalanceRequests).toEqual([10, 2]);
+  expect(configurationRequests).toEqual([10, 2]);
 });
 
 test("multiple injected providers, wallet selection, account and network switching", async ({

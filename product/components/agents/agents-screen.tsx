@@ -124,7 +124,10 @@ function AgentWallets({ main, network }: { main: Address; network: Network }) {
   const [requestedPage, setPage] = useState(1);
   const accounts = useQuery({
     queryKey: queryKeys.agentWallets(network.slug, main),
-    queryFn: () => discoverAgentWallets(rpc, main, network.chain.id),
+    queryFn: () =>
+      discoverAgentWallets(rpc, main, network.chain.id, {
+        walletsPerBatch: PAGE_SIZE,
+      }),
   });
   const snapshot = accounts.data;
   const next = snapshot?.next;

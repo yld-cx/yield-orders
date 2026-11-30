@@ -1,6 +1,7 @@
 import { predictAgentWallet, safeAbi, safeDeployment } from "@yld-cx/sdk/safe";
 import {
   decodeFunctionData,
+  encodeFunctionData,
   encodeFunctionResult,
   encodeAbiParameters,
   isAddressEqual,
@@ -8,6 +9,7 @@ import {
   multicall3Abi,
   padHex,
   toHex,
+  toFunctionSelector,
   zeroHash,
   type Address,
   type Hex,
@@ -19,6 +21,11 @@ export const testMain = "0x00000000000000000000000000000000000000A1";
 export const testAgentWallet = (index = 0) =>
   predictAgentWallet(testMain, index).toLowerCase() as Address;
 const sentinel = "0x0000000000000000000000000000000000000001";
+const getEthBalance = toFunctionSelector("getEthBalance(address)");
+export const masterCopyCall = encodeFunctionData({
+  abi: safeAbi,
+  functionName: "masterCopy",
+});
 const fallbackSlot = BigInt(
   keccak256(toHex("fallback_manager.handler.address")),
 );
@@ -73,9 +80,14 @@ export function safeRpc(
           abi: safeAbi,
           functionName,
           result:
-            args[0] === fallbackSlot
-              ? (wallet.handler ?? padHex(safeDeployment.module, { size: 32 }))
-              : (wallet.guard ?? zeroHash),
+            args[0] === 0n
+              ? padHex(wallet.singleton ?? safeDeployment.singleton, {
+                  size: 32,
+                })
+              : args[0] === fallbackSlot
+                ? (wallet.handler ??
+                  padHex(safeDeployment.module, { size: 32 }))
+                : (wallet.guard ?? zeroHash),
         });
       default:
         throw new Error(`Unexpected Safe read ${functionName}`);
@@ -116,15 +128,37 @@ export function safeRpc(
           abi: multicall3Abi,
           data,
         });
+        if (functionName === "getEthBalance") return zeroHash;
         if (functionName !== "aggregate3")
           throw new Error("Expected Multicall3");
         return encodeFunctionResult({
           abi: multicall3Abi,
           functionName,
-          result: args[0].map(({ target, callData }) => ({
-            success: true,
-            returnData: safeCall(target, callData),
-          })),
+          result: args[0].map(
+            ({ target, callData }): { success: boolean; returnData: Hex } => {
+              if (callData === masterCopyCall) {
+                const wallet = wallets(target.toLowerCase() as Address);
+                if (!wallet || wallet.code === "0x00")
+                  return { success: true, returnData: "0x" };
+                if (wallet.code) return { success: false, returnData: "0x" };
+                return {
+                  success: true,
+                  returnData: padHex(
+                    wallet.singleton ?? safeDeployment.singleton,
+                    { size: 32 },
+                  ),
+                };
+              }
+              if (isAddressEqual(target, safeDeployment.entryPoint))
+                return { success: true, returnData: zeroHash };
+              if (
+                isAddressEqual(target, to) &&
+                callData.startsWith(getEthBalance)
+              )
+                return { success: true, returnData: zeroHash };
+              return { success: true, returnData: safeCall(target, callData) };
+            },
+          ),
         });
       }
       default:
