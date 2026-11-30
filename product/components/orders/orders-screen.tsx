@@ -16,7 +16,7 @@ import { Message } from "@/components/forms/financial-fields";
 import LoadingScreen from "@/components/layout/loading-screen";
 import {
   NetworkGuard,
-  WalletConnect,
+  WalletSignInCard,
 } from "@/components/wallet/wallet-connect";
 import { ProviderCard, UseCard } from "./position-card";
 import { useTokens } from "@/hooks/use-market";
@@ -131,12 +131,7 @@ function OrdersForWallet({ network }: { network: NetworkSlug }) {
         </div>
       </section>
       {!account.address ? (
-        <Card className="items-center text-center [&_h2]:text-xl [&_h3]:text-lg [&_p]:max-w-xl [&_p]:text-muted-foreground">
-          <CardContent className="space-y-4">
-            <p>Sign in to see your Orders</p>
-            <WalletConnect />
-          </CardContent>
-        </Card>
+        <WalletSignInCard message="Sign in to see your Orders" />
       ) : (
         <Tabs value={tab} onValueChange={(next) => setTab(next as OrderTab)}>
           <div className="my-4 flex flex-wrap items-center justify-between gap-4">

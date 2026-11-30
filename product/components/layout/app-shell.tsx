@@ -48,6 +48,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               Telegram
             </ArrowLink>
+            <ArrowLink href="/llms.txt">llms.txt</ArrowLink>
           </div>
         </footer>
       </main>

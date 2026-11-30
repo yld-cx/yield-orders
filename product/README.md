@@ -30,7 +30,6 @@ PLAYWRIGHT_SERVER=development npm run test:browser
 
 See [Market UI and reference caching](docs/market-ui.md) for product settings, discovery and execution behavior.
 
-
 ## Agent Wallets
 
 Open [Agent Wallets](https://yld.cx/agents) with a connected wallet on Ethereum, Base, or Robinhood Chain. The main wallet starts as the sole owner of a deterministic Safe. Connecting an agent adds its signer as a second owner while the threshold stays at one. Either owner can spend all funds and remove the other owner. Use **Replace** to rotate the signer in one transaction and **Revoke** to disconnect it.
