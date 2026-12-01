@@ -674,26 +674,30 @@ export function safeEntryPointDeposit(
   });
 }
 
+function safeWalletFundingCalls(address: Address) {
+  return [
+    {
+      address: multicall,
+      abi: multicall3Abi,
+      functionName: "getEthBalance",
+      args: [address],
+    },
+    {
+      address: entryPoint07Address,
+      abi: entryPoint07Abi,
+      functionName: "balanceOf",
+      args: [address],
+    },
+  ] as const;
+}
+
 export async function safeWalletFunds(
   client: PublicClient,
   address: Address,
   blockNumber?: bigint,
 ) {
   const [balance, deposit] = await client.multicall({
-    contracts: [
-      {
-        address: multicall,
-        abi: multicall3Abi,
-        functionName: "getEthBalance",
-        args: [address],
-      },
-      {
-        address: entryPoint07Address,
-        abi: entryPoint07Abi,
-        functionName: "balanceOf",
-        args: [address],
-      },
-    ],
+    contracts: safeWalletFundingCalls(address),
     allowFailure: false,
     multicallAddress: multicall,
     blockNumber,
@@ -725,6 +729,28 @@ export function safeUserOperationNonce(
     args: [address, 0n],
     blockNumber,
   });
+}
+
+export async function safeWalletState(
+  client: PublicClient,
+  address: Address,
+  blockNumber: bigint,
+) {
+  const [balance, deposit, nonce] = await client.multicall({
+    contracts: [
+      ...safeWalletFundingCalls(address),
+      {
+        address: entryPoint07Address,
+        abi: entryPoint07Abi,
+        functionName: "getNonce",
+        args: [address, 0n],
+      },
+    ],
+    allowFailure: false,
+    multicallAddress: multicall,
+    blockNumber,
+  });
+  return { balance, deposit, nonce };
 }
 
 // A dummy ECDSA signature with nonzero bytes keeps calldata gas estimates conservative.

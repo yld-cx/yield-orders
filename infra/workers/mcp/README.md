@@ -39,7 +39,7 @@ Deploy from `infra/workers/mcp`. Wrangler configures the Worker as `yld-mcp` on 
 - MCP defaults to the public Pimlico endpoint where available. Set `BUNDLER_RPC_<NETWORK>` with the uppercase network slug to override it. `BUNDLER_RPC_URL` remains a fallback override for the default network. Before execution the bundler must report the selected chain and EntryPoint v0.7.
 - The `DATA` service binding requires [`yld-data`](../data/README.md) in the same Cloudflare account. Bound requests use `DATA_ORIGIN` and normalized query parameters. Wrangler enables Workers Cache. The configured compatibility date provides loopback bindings.
 
-Set private RPC and bundler overrides as Cloudflare secrets or in `.dev.vars` locally. `PRIVATE_RPC_<NETWORK>` uses the uppercase network slug and takes precedence over public RPCs. Execution uses the first RPC for the selected network for state and simulation. The bundler estimates and submits the UserOperation once.
+Set private RPC and bundler overrides as Cloudflare secrets or in `.dev.vars` locally. `PRIVATE_RPC_<NETWORK>` uses the uppercase network slug and takes precedence over public RPCs. Execution uses the first RPC for the selected network for state and simulation. This endpoint must support JSON-RPC batches. The Worker combines parallel chain reads using JSON-RPC batches and Multicall3. Each authenticated request verifies its signer, and execution revalidates the wallet before signing. The bundler estimates and submits the UserOperation once.
 
 ## Integration
 

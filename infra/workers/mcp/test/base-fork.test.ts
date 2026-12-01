@@ -449,12 +449,77 @@ test(
       assert.equal(receipt.status, "confirmed");
       return receipt.events.map((event) => event.eventName);
     }
-    testBundler.dropNextResponse();
-    assert.ok(
-      (await perform(maker.agent, limit, "submission_uncertain")).includes(
-        "Supplied",
-      ),
+
+    // Exercise both production HTTP transports within a budget that leaves
+    // room below the Workers Free limit for more expensive operations.
+    const chainEndpoint = "https://chain.fork.invalid/";
+    const bundlerEndpoint = "https://bundler.fork.invalid/";
+    const fallbackFetch = globalThis.fetch;
+    let remainingRequests = Infinity;
+    let submissions = 0;
+    const fetchFork: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url !== chainEndpoint && request.url !== bundlerEndpoint)
+        return fallbackFetch(input, init);
+      if (--remainingRequests < 0)
+        throw new Error("Too many subrequests by single Worker invocation.");
+      if (request.url === chainEndpoint)
+        return upstream(url, init);
+      const body = (await request.json()) as {
+        id: number;
+        method: string;
+        params: unknown[];
+      };
+      assert.equal(Array.isArray(body), false);
+      if (body.method === "eth_sendUserOperation") submissions++;
+      try {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: await testBundler.bundler.request(body as never),
+        });
+      } catch {
+        return new Response("Lost bundler response", { status: 503 });
+      }
+    };
+    t.mock.method(globalThis, "fetch", fetchFork);
+    const httpAgent = await modernClient(
+      handlerFetch(createWorker(), {
+        ...testEnv,
+        EXECUTION_ENABLED: "true",
+        RPC_URLS: JSON.stringify({ base: [chainEndpoint] }),
+        BUNDLER_RPC_BASE: bundlerEndpoint,
+      }),
+      maker.path,
     );
+    clients.push(httpAgent);
+    const requestBudget = 32;
+    remainingRequests = requestBudget;
+    testBundler.dropNextResponse();
+    const execution = await tool<{
+      status: string;
+      userOperationHash: Hex;
+    }>(httpAgent, "execute", { ...limit, expectedNonce: "0" });
+    assert.equal(execution.status, "submission_uncertain");
+    assert.deepEqual(Object.keys(execution).sort(), [
+      "chainId",
+      "message",
+      "nonce",
+      "status",
+      "userOperationHash",
+    ]);
+    assert.ok(
+      remainingRequests >= 0,
+      `Execution used ${requestBudget - remainingRequests} outbound requests`,
+    );
+    assert.equal(submissions, 1);
+    remainingRequests = Infinity;
+    const reconciled = await tool<{
+      status: string;
+      events: { eventName: string }[];
+    }>(httpAgent, "status", { userOperationHash: execution.userOperationHash });
+    assert.equal(reconciled.status, "confirmed");
+    assert.ok(reconciled.events.some(({ eventName }) => eventName === "Supplied"));
     testBundler.resetResponse();
     assert.ok(
       (await rpc.getBalance({ address: subs[0] })) < initialMakerBalance,
