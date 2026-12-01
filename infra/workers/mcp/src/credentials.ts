@@ -2,7 +2,6 @@ import { hexToBytes, toHex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
 const base64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
 const base64url = (bytes: Uint8Array) =>
   base64(bytes).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
@@ -24,12 +23,14 @@ async function encryptionKey(secret: string | undefined) {
   ]);
 }
 
-function encodePayload(payload: string, min: number, max: number) {
-  if (
-    payload.length < min ||
-    payload.length > max ||
-    !/^[A-Za-z0-9_-]+$/.test(payload)
-  )
+export const SIGNER_VERSION = "v1";
+const signerPrefix = `${SIGNER_VERSION}.`;
+export const signerCredentialPattern = new RegExp(
+  `^${SIGNER_VERSION}\\.[A-Za-z0-9_-]{80}$`,
+);
+
+function decodePayload(payload: string) {
+  if (!/^[A-Za-z0-9_-]{80}$/.test(payload))
     throw new CredentialError("Invalid credential");
   const bytes = Uint8Array.from(
     atob(payload.replaceAll("-", "+").replaceAll("_", "/")),
@@ -59,20 +60,16 @@ async function encrypt(
   const result = new Uint8Array(iv.length + encrypted.byteLength);
   result.set(iv);
   result.set(new Uint8Array(encrypted), iv.length);
-  return `v1.${base64url(result)}`;
+  return `${signerPrefix}${base64url(result)}`;
 }
 
 async function decrypt(
   key: CryptoKey,
   purpose: string,
-  credential: string,
-  min: number,
-  max: number,
+  payload: string,
 ) {
   try {
-    if (!credential.startsWith("v1."))
-      throw new CredentialError("Invalid credential");
-    const bytes = encodePayload(credential.slice(3), min, max);
+    const bytes = decodePayload(payload);
     return new Uint8Array(
       await crypto.subtle.decrypt(
         {
@@ -90,8 +87,8 @@ async function decrypt(
   }
 }
 
-const signerPurpose = (chainId: number) => `yld-mcp/signer/v1/${chainId}`;
-const authorizationPurpose = "yld-mcp/execution-authorization/v1";
+const signerPurpose = (chainId: number) =>
+  `yld-mcp/signer/${SIGNER_VERSION}/${chainId}`;
 
 export async function createSigner(
   secret: string | undefined,
@@ -115,12 +112,12 @@ export async function readSigner(
   chainId: number,
 ) {
   const key = await encryptionKey(secret);
+  if (!signerCredentialPattern.test(credential))
+    throw new CredentialError("Invalid credential");
   const privateKey = await decrypt(
     key,
     signerPurpose(chainId),
-    credential,
-    80,
-    80,
+    credential.slice(signerPrefix.length),
   );
   if (privateKey.length !== 32) throw new CredentialError("Invalid credential");
   try {
@@ -128,34 +125,4 @@ export async function readSigner(
   } catch {
     throw new CredentialError("Invalid credential");
   }
-}
-
-const authorizationLimit = 22_000;
-
-export async function sealAuthorization(secret: string, state: object) {
-  const authorization = await encrypt(
-    await encryptionKey(secret),
-    authorizationPurpose,
-    encoder.encode(JSON.stringify(state)),
-  );
-  if (authorization.length > authorizationLimit)
-    throw new CredentialError("Execution confirmation exceeds the size limit");
-  return authorization;
-}
-
-export async function readAuthorization(
-  secret: string,
-  state: string,
-): Promise<unknown> {
-  return JSON.parse(
-    decoder.decode(
-      await decrypt(
-        await encryptionKey(secret),
-        authorizationPurpose,
-        state,
-        40,
-        authorizationLimit,
-      ),
-    ),
-  );
 }

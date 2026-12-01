@@ -54,20 +54,11 @@ export const handlerFetch =
 export async function modernClient(
   fetch: ReturnType<typeof handlerFetch>,
   path = "/",
-  approve?: (message: string) => boolean | Promise<boolean>,
 ) {
   const client = new Client(
     { name: "yld-workflow-test", version: "1.0.0" },
-    {
-      versionNegotiation: { mode: "auto" },
-      capabilities: approve ? { elicitation: { form: {} } } : {},
-    },
+    { versionNegotiation: { mode: "auto" } },
   );
-  if (approve)
-    client.setRequestHandler("elicitation/create", async (request) => ({
-      action: "accept",
-      content: { confirm: await approve(request.params.message) },
-    }));
   await client.connect(
     new StreamableHTTPClientTransport(new URL(path, "https://mcp.yld.cx"), {
       fetch,

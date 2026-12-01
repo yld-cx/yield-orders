@@ -18,7 +18,7 @@ Yield Orders is a permissionless market for fixed-price swaps and fixed-term liq
 
 ## Integrations
 
-- **MCP** offers hosted tools with Uniswap integration. An authenticated Agent Wallet connection adds `wallet` to check wallet status and `execute` to request confirmation and submit. [Public MCP endpoint](https://mcp.yld.cx) · [MCP documentation](https://github.com/yld-cx/yield-orders/tree/main/infra/workers/mcp) · [Agent Wallet setup](https://yld.cx/agents)
+- **MCP** offers hosted tools with Uniswap integration. An authenticated Agent Wallet connection adds `wallet` to check wallet status and `execute` to validate, simulate, sign and submit an operation. [Public MCP endpoint](https://mcp.yld.cx) · [MCP documentation](https://github.com/yld-cx/yield-orders/tree/main/infra/workers/mcp) · [Agent Wallet setup](https://yld.cx/agents)
 - **CLI** runs locally and returns JSON. Use `npx @yld-cx/skills --help` to discover commands.
 - **TypeScript API** exposes the same local operations through `createSkills()`. Use an external wallet to sign and submit plans from the CLI or API.
 
@@ -87,4 +87,10 @@ Use the transaction receipt and a refreshed portfolio to verify the result.
 
 On networks with a configured YieldResolver deployment, `resolve` can take a `tickId`, up to eight `tickIds`, or `tokenA` and `tokenB` to scan the bounded book around its reference price. It uses available Morpho flash liquidity and sends surplus to the operation account. Review the expected net profit, deadline and per-order results. Set `minProfitUsd` to require a higher estimated net result. A partial batch can spend gas and resolve fewer ticks than expected.
 
-MCP requires confirmation before using an Agent Wallet. For `rent`, `swap`, and `withdraw`, an omitted deadline defaults to five minutes from chain time at preview. The deadline stays fixed through approval. Call `networks` for supported networks. The Safe pays EntryPoint v0.7 gas from its ETH or deposit, even when the signer holds zero ETH. The signer can spend all Safe funds and remove any other owner, including the main wallet. Use `status` on the same chain with the returned `userOperationHash` before deciding how to handle an uncertain submission.
+## Autonomous Agent Wallet execution
+
+Authenticated MCP URLs, including existing `v1` URLs, grant autonomous execution authority while broadcasting is enabled and the signer is authorized onchain. Treat the full URL as a bearer credential. The signer can spend all Safe funds and remove any other owner, including the main wallet.
+
+Use `wallet` to check the server's `broadcastingEnabled` switch, gas funding and the EntryPoint nonce. Use `simulate` independently to inspect the plan and estimated gas cost. Calling `execute` confirms the operation. The Worker validates and simulates it, checks gas funding, then signs and submits it. For `rent`, `swap`, and `withdraw`, an omitted deadline defaults to five minutes from chain time when preparing the plan. The Safe pays EntryPoint v0.7 gas from its ETH or deposit, even when the signer holds zero ETH.
+
+Use `status` on the same chain with the returned `userOperationHash` before retrying. For retryable requests, pass `expectedNonce` from `wallet` or `simulate` and keep that value on any retry.

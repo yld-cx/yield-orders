@@ -4,7 +4,7 @@ Yield Orders agent instructions, CLI, and TypeScript API. Read the Skill for pro
 
 [Yield Orders app](https://yld.cx) · [Source code](https://github.com/yld-cx/yield-orders)
 
-- **Hosted MCP** connects agents to Yield Orders and Uniswap without a local API key. It shares the `tokens`, `events`, and `ticks` tools with the CLI and TypeScript API. An authenticated Agent Wallet connection adds `wallet` and `execute` for optional execution with confirmation. [Public MCP endpoint](https://mcp.yld.cx) · [MCP documentation](https://github.com/yld-cx/yield-orders/tree/main/infra/workers/mcp) · [Agent Wallet setup](https://yld.cx/agents)
+- **Hosted MCP** connects agents to Yield Orders and Uniswap without a local API key. It shares the `tokens`, `events`, and `ticks` tools with the CLI and TypeScript API. Authenticated Agent Wallet URLs, including existing URLs, grant autonomous execution while broadcasting is enabled and the signer remains authorized onchain. [Public MCP endpoint](https://mcp.yld.cx) · [MCP documentation](https://github.com/yld-cx/yield-orders/tree/main/infra/workers/mcp) · [Agent Wallet setup](https://yld.cx/agents)
 - **CLI** is a local JSON interface for scripts and agents.
 - **TypeScript API** provides the same operations in Node.js and Cloudflare Workers via `createSkills()`. Both package interfaces produce unsigned plans for an external wallet.
 
