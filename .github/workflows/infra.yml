@@ -110,3 +110,5 @@ jobs:
         run: npm test --prefix skills
       - name: Typecheck, test and package MCP
         run: npm run check --prefix infra/workers/mcp
+      - name: Validate MCP migrations
+        run: npm run migrate:local --prefix infra/workers/mcp

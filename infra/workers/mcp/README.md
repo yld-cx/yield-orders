@@ -13,6 +13,7 @@ For local CLI or TypeScript usage, see the [Skills package documentation](https:
 ```sh
 cd infra/workers/mcp
 npm run setup
+npm run migrate:local
 npm run dev
 ```
 
@@ -20,17 +21,19 @@ Run `npm run check` for tests and a dry-run build. `npm run types` generates bin
 
 ## Deployment
 
+```sh
+npx wrangler login
+npm run deploy
+```
+
+Deployment provisions or reuses `yld-memos` and applies migrations before sending traffic to the new Worker version.
+
 Set both required runtime secrets before deployment.
 
 - `SIGNER_ENCRYPTION_KEY` encrypts signer credentials. Changing it invalidates issued credentials.
 - `UNISWAP_API_KEY` powers live reference prices, market swaps, and Resolver quotes. Product and the Resolver Worker use their own keys.
 
-```sh
-npx wrangler login
-npx wrangler deploy
-```
-
-Deploy from `infra/workers/mcp`. Wrangler configures the Worker as `yld-mcp` on `mcp.yld.cx` with request, invocation, and tracing logs disabled. Exclude credential-bearing requests from custom-domain Logpush, analytics, proxies, redirects, tracing, and caching.
+Wrangler configures the Worker as `yld-mcp` on `mcp.yld.cx` with request, invocation, and tracing logs disabled. Exclude credential-bearing requests and memo bodies from custom-domain Logpush, analytics, proxies, redirects, tracing, and caching.
 
 `wrangler.jsonc` supports these settings.
 
@@ -52,10 +55,10 @@ Connect `yld-cx/yield-orders` through Cloudflare Workers & Pages → GitHub and 
 | Root directory | `infra/workers/mcp`                                                                                                                                                                              |
 | Watch paths    | `infra/workers/mcp/*`, `infra/workers/rpc.ts`, `skills/*`, `product/packages/sdk/*`, `product/package-lock.json`, `product/public/yieldlist.json`, `protocol/ethereum/deployments/resolver.json` |
 | Build command  | `npm run setup`                                                                                                                                                                                  |
-| Deploy command | `npx wrangler deploy`                                                                                                                                                                            |
+| Deploy command | `npm run deploy`                                                                                                                                                                                 |
 | Node version   | 24 (`.node-version`)                                                                                                                                                                             |
 
-[Cloudflare build watch paths](https://developers.cloudflare.com/workers/ci-cd/builds/build-watch-paths/)
+The Workers Builds token needs Worker deployment and **D1 Write** permissions. [Cloudflare build token permissions](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/#api-token) · [Cloudflare build watch paths](https://developers.cloudflare.com/workers/ci-cd/builds/build-watch-paths/)
 
 Connect to `https://mcp.yld.cx` for market discovery, prices, balances, portfolio, quotes, unsigned plans, simulation, and status. Use `markets` to discover markets and `book` to read a live liquidity window.
 
@@ -83,19 +86,23 @@ Use `wallet` to check wallet ETH, the EntryPoint deposit, the nonce and `broadca
 
 Use `status` with the returned `userOperationHash` to check the transaction hash and receipt, including after `submission_uncertain`. For retryable requests, pass `expectedNonce` from `wallet` or `simulate` and keep that value on any retry to prevent execution at a later nonce. If an unpinned request loses its response, check onchain state before submitting again. Transactions submitted by an external wallet can be checked with `hash`. Executable quotes, simulations, authenticated responses and credentials are uncached.
 
+## Agent memo
+
+Each authenticated Agent Wallet has one encrypted `MEMORY.md` per network. It persists across sessions and scheduled runs and is available with broadcasting disabled or an unfunded wallet.
+
+- Call `memo()` at the start of each run. It returns `{ "md": "" }` if there is no memo.
+- `update_memo(md)` replaces the document with up to 32 KiB of UTF-8 text. Pass `""` to clear it.
+
+After secret rotation, the existing memo stays encrypted under the old secret.
 
 ## Safe deployment verification
 
 Agent Wallets use Safe v1.4.1, Safe4337Module v0.3.0 as the sole module and fallback handler, MultiSendCallOnly v1.4.1 for atomic batches, and the canonical EntryPoint v0.7. The [SDK deployment configuration](../../../product/packages/sdk/src/safe.ts) pins the addresses and runtime hashes. It checks them at the same block as account verification and rejects an unexpected proxy, singleton, module, fallback handler, guard, threshold, or owner count. The bundler must advertise EntryPoint v0.7 on the selected chain. [Safe v1.4.1 deployment manifests](https://github.com/safe-global/safe-deployments/tree/v1.37.58/src/assets/v1.4.1) · [Safe4337Module v0.3.0 deployment manifests](https://github.com/safe-global/safe-modules-deployments/tree/main/src/assets/safe-4337-module/v0.3.0) · [Safe ERC-4337 release notes](https://github.com/safe-fndn/safe-modules/blob/4337/v0.3.0/modules/4337/CHANGELOG.md)
 
-On 2026-11-30 the canonical factory, singleton, module setup, module, batching contract, EntryPoint, and Multicall3 matched across all three chains. The factory returned the same proxy creation bytecode, and the public Pimlico endpoint for each chain advertised v0.7 and estimated a Safe UserOperation using temporary RPC state overrides.
-
-| Network | Chain ID | RPC block sampled |
-| --- | --- | --- |
-| Ethereum | 1 | 26,527,927 |
-| Base | 8453 | 64,246,787 |
-| Robinhood Chain | 4663 | 126,498,953 |
+| Network         | Chain ID |
+| --------------- | -------- |
+| Ethereum        | 1        |
+| Base            | 8453     |
+| Robinhood Chain | 4663     |
 
 The 32 Agent Wallet slots use `yld.cx/agents/safe/v1`, a fixed initializer, and SafeProxyFactory `createProxyWithNonce`. The same main wallet address and index resolve to the same Safe address on these verified chains. Deployment, ownership, balances, and credentials are scoped to each chain.
-
-Before production rollout, complete the hosted Coinbase Wallet smoke test on Base using a fresh Safe Agent Wallet. Create it, connect and rotate a signer, revoke it, and withdraw funds using the normal wallet confirmation UI. Verify the Safe's execution logs and resulting ownership for each change. Fork tests exercise the onchain authorization path. Also submit a small, confirmed UserOperation through each deployed MCP bundler configuration to verify production estimation and relay.

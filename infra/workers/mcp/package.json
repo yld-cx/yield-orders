@@ -12,8 +12,11 @@
     "dev": "wrangler dev",
     "types": "wrangler types .wrangler/worker-configuration.d.ts --include-runtime false",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts",
+    "test": "node --test test/*.test.ts test/deploy.test.mjs",
     "build": "wrangler deploy --dry-run --outdir dist",
+    "deploy": "node scripts/deploy.mjs",
+    "migrate:local": "wrangler d1 migrations apply DB --local",
+    "migrate:remote": "wrangler d1 migrations apply DB --remote",
     "check": "npm run typecheck && npm test && npm run build && npm run test:runtime",
     "test:runtime": "node --test test/runtime.test.mjs"
   },
