@@ -44,7 +44,6 @@ import {
 } from "viem/account-abstraction";
 import { readSigner } from "../src/credentials.ts";
 import { getNetwork } from "@yld-cx/sdk/ethereum";
-import { TRANSACTION_DEFAULTS } from "@yld-cx/sdk";
 import {
   commandInputs,
   createSkills,
@@ -54,7 +53,13 @@ import { broadcastExecution, simulateExecution } from "../src/execution.ts";
 import { forkBundler } from "./bundler.ts";
 import { mockUniswapOnFork } from "./uniswap.ts";
 import { createWorker } from "../src/index.ts";
-import { handlerFetch, modernClient, newSigner, testEnv } from "./client.ts";
+import {
+  handlerFetch,
+  legacyClient,
+  modernClient,
+  newSigner,
+  testEnv,
+} from "./client.ts";
 
 const forkUrl = process.env.YLD_FORK_RPC_URL;
 const uniswapApiKey = process.env.UNISWAP_API_KEY?.trim();
@@ -67,7 +72,7 @@ const mintAbi = parseAbi([
   "function mint(address to, uint256 amount) returns (bool)",
 ]);
 
-type Client = Awaited<ReturnType<typeof modernClient>>;
+type Client = Awaited<ReturnType<typeof modernClient | typeof legacyClient>>;
 type Call = { to: Address; value: bigint; data: Hex };
 type Plan = {
   chainId: number;
@@ -268,9 +273,9 @@ test(
     });
     const connect = async (
       path = "/",
-      approve?: (message: string) => boolean | Promise<boolean>,
+      protocol: typeof modernClient | typeof legacyClient = modernClient,
     ) => {
-      const client = await modernClient(fetch, path, approve);
+      const client = await protocol(fetch, path);
       clients.push(client);
       return client;
     };
@@ -359,12 +364,10 @@ test(
         401,
       );
       await changeSigner(sub, credential.address);
-      const agent = await connect(path, (message) => {
-        assert.match(message, /on Base through Agent Wallet/);
-        assert.ok(message.includes(sub));
-        assert.match(message, /Estimated gas budget/);
-        return true;
-      });
+      const agent = await connect(
+        path,
+        sub === subs[0] ? legacyClient : modernClient,
+      );
       const unfunded = await tool<{
         signer: { authorized: boolean };
         balance: { eth: string };
@@ -418,16 +421,6 @@ test(
       ),
     );
     const initialMakerBalance = await rpc.getBalance({ address: subs[0] });
-    const denied = await connect(maker.path, () => false);
-    assert.equal(
-      (await tool<{ status: string }>(denied, "execute", limit)).status,
-      "declined",
-    );
-    const unsupported = await connect(maker.path);
-    assert.equal(
-      (await tool<{ status: string }>(unsupported, "execute", limit)).status,
-      "preparation_only",
-    );
     assert.equal(
       (
         await fetch(
@@ -617,18 +610,7 @@ test(
       ...rent,
       maxFullTermYieldAsset: "0.0001",
     };
-    const previewTimestamp = (await rpc.getBlock()).timestamp;
-    const approvingRenter = await connect(renter.path, async (message) => {
-      assert.match(
-        message,
-        new RegExp(`"deadline":"${previewTimestamp + TRANSACTION_DEFAULTS.deadlineSeconds}"`),
-      );
-      await local.increaseTime({ seconds: 5 });
-      await local.mine({ blocks: 1 });
-      assert.ok((await rpc.getBlock()).timestamp > previewTimestamp);
-      return true;
-    });
-    assert.ok((await perform(approvingRenter, rentRequest)).includes("UseOpened"));
+    assert.ok((await perform(renter.agent, rentRequest)).includes("UseOpened"));
     const renterPositions = await tool<{
       rentals: {
         positionId: string;
@@ -729,7 +711,7 @@ test(
       subs,
     );
     const replacementPath = `/base/${subs[0]}/${replacement.secret}`;
-    const next = await connect(replacementPath, () => true);
+    const next = await connect(replacementPath);
     const replaced = await tool<{
       account: Address;
       signer: { authorized: boolean };
@@ -957,10 +939,7 @@ for (const [slug, chain, fork, wrapped, stable] of [
         await send(account, "0x", funding);
       }
       assert.equal(await rpc.getBalance({ address: signer.address }), 0n);
-      const agent = await modernClient(fetch, path, (message) => {
-        assert.ok(message.includes(getNetwork(slug).name));
-        return true;
-      });
+      const agent = await modernClient(fetch, path);
       t.after(() => agent.close());
       const info = await tool<{
         chainId: number;
@@ -1126,18 +1105,7 @@ for (const [slug, chain, fork, wrapped, stable] of [
       );
       if (preview) {
         await assert.rejects(
-          broadcastExecution(rpcClient, bundler, connected, preview, {
-            account,
-            signer: active.address,
-            chainId: chain.id,
-            nonce: String(preview.nonce),
-            planHash: preview.planHash,
-            requestHash: preview.requestHash,
-            deadline: preview.deadline,
-            gas: preview.gas,
-            maxEstimatedCost: String(preview.cost),
-            expiresAt: Date.now() + 90_000,
-          }),
+          broadcastExecution(rpcClient, bundler, connected, preview),
           /signer is no longer authorized/,
         );
       }

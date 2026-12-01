@@ -9,9 +9,11 @@ import {
   parseAbi,
   parseAbiParameters,
   zeroAddress,
+  zeroHash,
   type Address,
   type Chain,
   type Hex,
+  type PublicClient,
 } from "viem";
 import {
   DEFAULT_SWAP_SLIPPAGE,
@@ -20,11 +22,14 @@ import {
   swapNetwork,
 } from "@yld-cx/sdk/uniswap";
 import { resolverAbi } from "@yld-cx/sdk/ethereum";
+import { safeDeployment } from "@yld-cx/sdk/safe";
 import { descriptions, Operation, resolverDeploymentFor } from "@yld-cx/skills";
 import { base, mainnet, robinhood } from "viem/chains";
+import { entryPoint07Address, getUserOperationHash } from "viem/account-abstraction";
 import { createSigner, readSigner } from "../src/credentials.ts";
 import { createWorker } from "../src/index.ts";
-import { validatePlan } from "../src/execution.ts";
+import { validatePlan, type AgentBundler } from "../src/execution.ts";
+import { mockUniswapOnFork } from "./uniswap.ts";
 import {
   handlerFetch,
   legacyClient,
@@ -180,6 +185,156 @@ test("Agent Wallet URLs set the tool network and reject credentials from another
     } finally {
       await client.close();
     }
+  }
+});
+
+test("legacy and modern clients execute directly with existing v1 credentials", async (t) => {
+  const account = testAgentWallet();
+  const weth = "0x4200000000000000000000000000000000000006";
+  const usdc = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+  const timestamp = BigInt(Math.floor(Date.now() / 1000));
+  const owners = new Set<string>();
+  const read = walletClient(new Map([[account, owners]]))(base);
+  let nonce = 0n;
+  let funds = 10n ** 18n;
+  let simulations = 0;
+  const submissions = new Set<Hex>();
+  const rpc = {
+    ...read,
+    getBlock: async () => ({ number: 20_000_000n, timestamp }),
+    estimateFeesPerGas: async () => ({ maxFeePerGas: 2n, maxPriorityFeePerGas: 1n }),
+    async multicall(input: { contracts: readonly { functionName: string; address: Address }[] }) {
+      if (input.contracts[0].functionName === "getEthBalance") return [funds, 0n];
+      if (input.contracts[0].address?.toLowerCase() === weth)
+        return [10n ** 18n, 0n, [0n, 0, 0]];
+      return read.multicall(input as never);
+    },
+    async readContract(input: Parameters<PublicClient["readContract"]>[0]) {
+      if (input.functionName === "getNonce") return nonce;
+      if (input.address === safeDeployment.module && input.functionName === "getOperationHash")
+        return zeroHash;
+      const address = input.address?.toLowerCase();
+      if (address === weth || address === usdc) {
+        const isWeth = address === weth;
+        if (input.functionName === "decimals") return isWeth ? 18 : 6;
+        return isWeth ? "WETH" : "USDC";
+      }
+      return read.readContract(input);
+    },
+    async call(input: Parameters<PublicClient["call"]>[0]) {
+      if (input.account === entryPoint07Address && input.to?.toLowerCase() === account) {
+        simulations++;
+        return { data: "0x" };
+      }
+      return read.call(input);
+    },
+  } as unknown as PublicClient;
+  let loseResponse = false;
+  const bundler = {
+    getChainId: async () => base.id,
+    getSupportedEntryPoints: async () => [entryPoint07Address],
+    estimateUserOperationGas: async () => ({
+      callGasLimit: 100_000n,
+      verificationGasLimit: 50_000n,
+      preVerificationGas: 21_000n,
+    }),
+    async getUserOperation({ hash }: { hash: Hex }) {
+      if (!submissions.has(hash))
+        throw Object.assign(new Error(), { name: "UserOperationNotFoundError" });
+      return { entryPoint: entryPoint07Address };
+    },
+    async getUserOperationReceipt() {
+      throw Object.assign(new Error(), { name: "UserOperationReceiptNotFoundError" });
+    },
+    async sendUserOperation(userOperation: Parameters<AgentBundler["sendUserOperation"]>[0]) {
+      const hash = getUserOperationHash({
+        chainId: base.id,
+        entryPointVersion: "0.7",
+        entryPointAddress: entryPoint07Address,
+        userOperation: userOperation as Parameters<typeof getUserOperationHash>[0]["userOperation"],
+      });
+      assert.equal(submissions.has(hash), false);
+      submissions.add(hash);
+      if (loseResponse) throw new Error("Lost bundler response");
+      return hash;
+    },
+  } as unknown as AgentBundler;
+  t.mock.method(globalThis, "fetch", mockUniswapOnFork(
+    { simulateContract: async () => ({ result: [10_000_000n] }) } as unknown as PublicClient,
+    globalThis.fetch,
+  ));
+  const worker = createWorker({ client: () => rpc, executionClient: rpc, bundler });
+  const env = { ...testEnv, UNISWAP_API_KEY: "local-fork" };
+  const fetch = handlerFetch(worker, { ...env, EXECUTION_ENABLED: "true" });
+  const signer = await newSigner(fetch);
+  owners.add(signer.address.toLowerCase());
+  const path = `/base/${account}/${signer.secret}`;
+  const operation = {
+    operation: "market_swap",
+    tokenIn: weth,
+    tokenOut: usdc,
+    amount: "0.001",
+    minAmountOut: "9",
+    deadline: Number(timestamp) + 40,
+  };
+  for (const connect of [legacyClient, modernClient]) {
+    const client = await connect(fetch, path);
+    try {
+      const tool = async (name: string, args: Record<string, unknown> = {}) => {
+        const response = await client.callTool({ name, arguments: args });
+        assert.equal(response.isError, undefined, JSON.stringify(response.structuredContent));
+        return response.structuredContent as Record<string, unknown>;
+      };
+      assert.equal((await tool("wallet")).broadcastingEnabled, true);
+      const previousSimulations = simulations;
+      const execution = await tool("execute", operation);
+      assert.equal(execution.status, loseResponse ? "submission_uncertain" : "submitted");
+      assert.equal(execution.nonce, String(nonce));
+      assert.equal(simulations, previousSimulations + 1);
+      const { userOperationHash } = execution;
+      assert.match(String(userOperationHash), /^0x[0-9a-f]{64}$/);
+      assert.equal((await tool("status", { userOperationHash })).status, "pending");
+      const count = submissions.size;
+      const retry = await tool("execute", { ...operation, expectedNonce: String(nonce) });
+      assert.equal(retry.userOperationHash, userOperationHash);
+      assert.equal(submissions.size, count);
+      nonce++;
+      const stale = await client.callTool({
+        name: "execute",
+        arguments: { ...operation, expectedNonce: execution.nonce },
+      });
+      assert.equal(stale.isError, true);
+      assert.match(JSON.stringify(stale.structuredContent), /expected EntryPoint nonce changed/);
+      const simulation = await tool("simulate", operation);
+      assert.equal(simulation.status, "simulated");
+      assert.equal(
+        (simulation.userOperation as { estimatedGasCostWei: string }).estimatedGasCostWei,
+        "684000",
+      );
+      assert.equal(submissions.size, count);
+      funds = 0n;
+      const unfunded = await tool("wallet");
+      assert.equal(unfunded.broadcastingEnabled, true);
+      assert.equal("executionEnabled" in unfunded, false);
+      const rejected = await client.callTool({ name: "execute", arguments: operation });
+      assert.equal(rejected.isError, true);
+      assert.match(JSON.stringify(rejected.structuredContent), /Fund the Agent Wallet/);
+      assert.equal(submissions.size, count);
+      funds = 10n ** 18n;
+      loseResponse = true;
+    } finally {
+      await client.close();
+    }
+  }
+  const disabled = await modernClient(handlerFetch(worker, env), path);
+  try {
+    const wallet = await disabled.callTool({ name: "wallet", arguments: {} });
+    assert.partialDeepStrictEqual(wallet.structuredContent, { broadcastingEnabled: false });
+    const execution = await disabled.callTool({ name: "execute", arguments: operation });
+    assert.partialDeepStrictEqual(execution.structuredContent, { status: "preparation_only" });
+    assert.equal(submissions.size, 2);
+  } finally {
+    await disabled.close();
   }
 });
 

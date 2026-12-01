@@ -1,7 +1,5 @@
 import {
-  acceptedContent,
   createMcpHandler,
-  inputRequired,
   McpServer,
   type CallToolResult,
 } from "@modelcontextprotocol/server";
@@ -44,13 +42,11 @@ import { rpcUrls, type RpcEnv } from "../../rpc.ts";
 import {
   createSigner,
   EncryptionKeyError,
-  readAuthorization,
   readSigner,
-  sealAuthorization,
+  signerCredentialPattern,
 } from "./credentials.ts";
 import {
   broadcastExecution,
-  confirmationState,
   simulateExecution,
   walletAuthorization,
   walletStatus,
@@ -77,9 +73,8 @@ interface Env extends RpcEnv {
 
 const appOrigin = protocolInfo.url;
 const defaultNetwork = getNetwork(DEFAULT_NETWORK);
-const confirmation = z.strictObject({ confirm: z.boolean() });
 const instructions =
-  `Read the Yield Orders Skill for protocol mechanics and trading workflows at ${protocolInfo.skillUrl}. Use networks and markets for discovery, book for bid and ask liquidity, quote for costs, and balances and portfolio for account state. Prepare and simulate with the actual sender, then use status to verify receipts. Set up authenticated execution at ${protocolInfo.agentWalletsUrl}. Agent Wallets pay UserOperation gas from wallet ETH or their EntryPoint deposit. Visit ${protocolInfo.url} for the app and ${protocolInfo.sourceUrl} for the source code.`;
+  `Read the Yield Orders Skill for protocol mechanics and trading workflows at ${protocolInfo.skillUrl}. Use networks and markets for discovery, book for bid and ask liquidity, quote for costs, and balances and portfolio for account state. Use simulate to inspect an operation. With an Agent Wallet authorized for autonomous execution, execute independently simulates and submits, and status verifies the resulting receipt. Set up authorization at ${protocolInfo.agentWalletsUrl}. Agent Wallets pay UserOperation gas from wallet ETH or their EntryPoint deposit. Visit ${protocolInfo.url} for the app and ${protocolInfo.sourceUrl} for the source code.`;
 
 function secure(response: Response, origin?: string) {
   const headers = new Headers(response.headers);
@@ -218,7 +213,6 @@ function dataOptions(env: Env): DataOptions {
 
 function createServer(
   env: Env,
-  modern: boolean,
   client: SkillsOptions["client"],
   wallet?: AuthorizedWallet,
   useExecutionClient?: PublicClient,
@@ -237,29 +231,37 @@ function createServer(
     bundler: (chain: Chain) => bundler ?? executionBundler(env, chain),
   };
   const api = createSkills(skillsOptions);
+  const executionEnabled = env.EXECUTION_ENABLED === "true";
+  const executionContext = (connected: ConnectedWallet) => {
+    const rpc = useExecutionClient ?? executionClient(env, connected.network);
+    const agentBundler =
+      bundler ?? executionBundler(env, connected.network.chain, rpc);
+    return {
+      rpc,
+      agentBundler,
+      executionApi: createSkills({ ...skillsOptions, client: () => rpc }),
+    };
+  };
   const server = new McpServer(
     { name: "Yield Orders", version: "0.1.0" },
-    {
-      instructions,
-      requestState: {
-        verify: async (state) => {
-          try {
-            return confirmationState.parse(
-              await readAuthorization(env.SIGNER_ENCRYPTION_KEY, state),
-            );
-          } catch {
-            throw new Error("Invalid execution confirmation");
-          }
-        },
-      },
-    },
+    { instructions },
   );
   for (const name of Object.keys(commandInputs) as Command[]) {
     server.registerTool(
       name,
       {
-        description: descriptions[name],
-        inputSchema: commandInputs[name],
+        description:
+          name === "simulate" && wallet
+            ? "Simulate an operation for the connected Agent Wallet and estimate its UserOperation gas cost. For external wallet simulation, specify the sender or the atomic option."
+            : descriptions[name],
+        inputSchema:
+          name === "simulate" && wallet
+            ? commandInputs.simulate.extend({
+                atomic: commandInputs.simulate.shape.atomic
+                  .removeDefault()
+                  .optional(),
+              })
+            : commandInputs[name],
         annotations: {
           readOnlyHint: true,
           openWorldHint: !["protocol", "networks"].includes(name),
@@ -267,6 +269,34 @@ function createServer(
       },
       async (input: CommandInput<Command>) => {
         try {
+          if (name === "simulate" && wallet) {
+            const { atomic, ...operation } = input as CommandInput<"simulate">;
+            if (
+              atomic === undefined &&
+              getNetwork(operation.chain ?? wallet.network.slug).id === wallet.network.id &&
+              (!operation.account ||
+                isAddressEqual(getAddress(operation.account), wallet.account))
+            ) {
+              const { rpc, agentBundler, executionApi } =
+                executionContext(wallet);
+              const { prepared, nonce, cost, gas } = await simulateExecution(
+                rpc,
+                agentBundler,
+                wallet,
+                executionApi,
+                operation,
+              );
+              return result({
+                status: "simulated",
+                ...prepared,
+                userOperation: {
+                  nonce: String(nonce),
+                  estimatedGasCostWei: String(cost),
+                  ...gas,
+                },
+              });
+            }
+          }
           const output = await api[name](input as never);
           return result(output as object);
         } catch (error) {
@@ -282,19 +312,20 @@ function createServer(
     "wallet",
     {
       description:
-        "Inspect the connected Agent Wallet, its ETH and EntryPoint deposit, and the signer's onchain authorization.",
+        "Inspect the connected Agent Wallet, its gas funding, its EntryPoint nonce, and autonomous broadcasting availability.",
       inputSchema: z.strictObject({}),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async () => {
       try {
+        const status = await walletStatus(
+          client?.(chain) ?? readClient(env, chain),
+          wallet,
+          wallet.authorization,
+        );
         return result({
-          ...(await walletStatus(
-            client?.(chain) ?? readClient(env, chain),
-            wallet,
-            wallet.authorization,
-          )),
-          broadcastingEnabled: env.EXECUTION_ENABLED === "true" && modern,
+          ...status,
+          broadcastingEnabled: executionEnabled,
         });
       } catch (error) {
         return failure(error);
@@ -306,8 +337,16 @@ function createServer(
     "execute",
     {
       description:
-        "Request an authorized atomic transaction on the connected Agent Wallet's network. Preview and approval are required. If broadcasting is unavailable, use prepare and simulate.",
-      inputSchema: commandInputs.prepare,
+        "Validate, simulate, sign and submit an atomic UserOperation for the connected Agent Wallet. This can spend wallet funds. Use status to verify submission before retrying.",
+      inputSchema: commandInputs.prepare.extend({
+        expectedNonce: z
+          .string()
+          .regex(/^(0|[1-9]\d{0,77})$/)
+          .optional()
+          .describe(
+            "EntryPoint nonce from wallet or simulate. Reuse it on a retry to prevent execution at a later nonce.",
+          ),
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -315,103 +354,36 @@ function createServer(
         openWorldHint: true,
       },
     },
-    async (input, ctx) => {
+    async ({ expectedNonce, ...input }, ctx) => {
       try {
         if (getNetwork(input.chain).id !== network.id)
           throw new Error(`This Agent Wallet is connected to ${network.name}`);
-        const capabilities = server.server.getClientCapabilities();
-        if (
-          env.EXECUTION_ENABLED !== "true" ||
-          !modern ||
-          !capabilities?.elicitation?.form
-        ) {
+        if (!executionEnabled) {
           return result({
             status: "preparation_only",
             message:
-              env.EXECUTION_ENABLED !== "true"
-                ? "MCP broadcasting is disabled. Use a compatible external wallet."
-                : "This MCP client lacks the required transaction confirmation flow. Use a compatible external wallet.",
+              "MCP broadcasting is disabled. Use a compatible external wallet.",
             prepared: await api.prepare(input),
           });
         }
-        const state =
-          ctx.mcpReq.requestState<z.infer<typeof confirmationState>>();
-        if (
-          state &&
-          acceptedContent(ctx.mcpReq.inputResponses, "authorize", confirmation)
-            ?.confirm !== true
-        )
-          return result({
-            status: "declined",
-            message: "Transaction authorization was declined or missing.",
-          });
-        const rpc = useExecutionClient ?? executionClient(env, network);
-        const agentBundler = bundler ?? executionBundler(env, chain, rpc);
-        const executionApi = createSkills({
-          ...skillsOptions,
-          client: () => rpc,
-        });
+        const { rpc, agentBundler, executionApi } = executionContext(wallet);
         const current = await simulateExecution(
           rpc,
           agentBundler,
           wallet,
           executionApi,
-          input as CommandInput<"prepare">,
-          state,
+          input,
+          expectedNonce === undefined ? undefined : BigInt(expectedNonce),
         );
-        if (state) {
-          if (ctx.mcpReq.signal.aborted) return result({ status: "cancelled" });
-          return result(
-            await broadcastExecution(rpc, agentBundler, wallet, current, state),
-          );
-        }
-        const cost = String(current.cost);
-        return inputRequired({
-          requestState: await sealAuthorization(env.SIGNER_ENCRYPTION_KEY, {
-            account: wallet.account,
-            signer: wallet.signer.address,
-            chainId: chain.id,
-            nonce: String(current.nonce),
-            gas: current.gas,
-            planHash: current.planHash,
-            requestHash: current.requestHash,
-            deadline: current.deadline,
-            prepared:
-              current.prepared.expiresAt !== undefined
-                ? current.prepared
-                : undefined,
-            maxEstimatedCost: cost,
-            expiresAt: Math.min(
-              current.prepared.expiresAt ?? Infinity,
-              Date.now() + 90_000,
-            ),
-          }),
-          inputRequests: {
-            authorize: inputRequired.elicit({
-              message: [
-                `Authorize this ${current.prepared.operation} on ${network.name} through Agent Wallet ${wallet.account}?`,
-                `Asset ${current.prepared.market.asset.symbol} (${current.prepared.market.asset.address}), Quote ${current.prepared.market.quote.symbol} (${current.prepared.market.quote.address}).`,
-                `Operation amounts and caps in raw token units: ${JSON.stringify(current.prepared.details)}.`,
-                current.prepared.inputs
-                  ? `Required input: ${current.prepared.inputs.required.amount} ${current.prepared.inputs.required.token.symbol}. Approval cap: ${current.prepared.inputs.approvalCap.amount}.`
-                  : "",
-                `Estimated gas budget: ${cost} wei on ${network.name}, paid by the Agent Wallet.`,
-              ]
-                .filter(Boolean)
-                .join("\n"),
-              requestedSchema: {
-                type: "object",
-                properties: {
-                  confirm: {
-                    type: "boolean",
-                    title: "Authorize this transaction",
-                  },
-                },
-                required: ["confirm"],
-              },
-            }),
-          },
-        });
+        return result(
+          await broadcastExecution(
+            rpc,
+            agentBundler,
+            wallet,
+            current,
+            ctx.mcpReq.signal,
+          ),
+        );
       } catch (error) {
         return failure(error);
       }
@@ -567,10 +539,8 @@ export function createWorker(
             (await rateLimited(env.AUTH_FAILURE_RATE_LIMIT, ip))
               ? limitResponse("Authentication failure rate limit reached")
               : respond({ error }, status);
-          const match = /^\/(0x[0-9a-fA-F]{40})\/(v1\.[0-9A-Za-z_-]{80})$/.exec(
-            path,
-          );
-          if (!network || !match)
+          const match = /^\/(0x[0-9a-fA-F]{40})\/([^/]+)$/.exec(path);
+          if (!network || !match || !signerCredentialPattern.test(match[2]))
             return await authFailure(
               "Unknown MCP endpoint or invalid credential",
               404,
@@ -638,10 +608,9 @@ export function createWorker(
             }
           : undefined;
         const handler = createMcpHandler(
-          ({ era }) =>
+          () =>
             createServer(
               env,
-              era === "modern",
               client,
               wallet,
               options.executionClient,

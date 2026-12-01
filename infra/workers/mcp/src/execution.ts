@@ -1,9 +1,7 @@
 import {
   agentError,
   createSkills,
-  jsonSafe,
   yieldOrdersAbi,
-  commandInputs,
   MAX_AGENT_DEADLINE_SECONDS,
   Operation,
   resolverDeploymentFor,
@@ -33,7 +31,6 @@ import {
   isAddressEqual,
   getAddress,
   keccak256,
-  stringToHex,
   zeroAddress,
   type Address,
   type Hex,
@@ -55,7 +52,6 @@ import {
   verifyResolverLiquidity,
   deploymentFor,
   getNetwork,
-  networkChainIds,
   type NetworkChainId,
 } from "@yld-cx/sdk/ethereum";
 import {
@@ -63,7 +59,6 @@ import {
   entryPoint07Address,
   getUserOperationHash,
 } from "viem/account-abstraction";
-import { z } from "zod";
 
 export class ExecutionError extends Error {}
 
@@ -433,11 +428,10 @@ export async function walletStatus(
   { implementation, blockNumber }: WalletAuthorization,
 ) {
   const { account, signer, network } = wallet;
-  const { balance, deposit } = await safeWalletFunds(
-    client,
-    account,
-    blockNumber,
-  );
+  const [{ balance, deposit }, nonce] = await Promise.all([
+    safeWalletFunds(client, account, blockNumber),
+    safeUserOperationNonce(client, account, blockNumber),
+  ]);
   return {
     chain: network.slug,
     chainId: network.chain.id,
@@ -448,46 +442,9 @@ export async function walletStatus(
     balance: { wei: String(balance), eth: formatEther(balance) },
     entryPointDeposit: { wei: String(deposit), eth: formatEther(deposit) },
     signer: { address: signer.address, authorized: true },
+    nonce: String(nonce),
     blockNumber: String(blockNumber),
   };
-}
-
-const uint = z.string().regex(/^\d{1,78}$/);
-const gasFields = z.strictObject({
-  callGasLimit: uint,
-  verificationGasLimit: uint,
-  preVerificationGas: uint,
-  maxFeePerGas: uint,
-  maxPriorityFeePerGas: uint,
-});
-export const confirmationState = z.strictObject({
-  account: z.string(),
-  signer: z.string(),
-  chainId: z.literal(networkChainIds),
-  nonce: uint,
-  planHash: z.string(),
-  requestHash: z.string(),
-  deadline: commandInputs.prepare.shape.deadline,
-  prepared: z
-    .custom<PreparedTransaction>(
-      (value) =>
-        typeof value === "object" &&
-        value !== null &&
-        "operation" in value &&
-        (value.operation === Operation.MarketSwap ||
-          value.operation === Operation.Resolve),
-    )
-    .optional(),
-  maxEstimatedCost: uint,
-  gas: gasFields,
-  expiresAt: z.number().int(),
-});
-export type ConfirmationState = z.infer<typeof confirmationState>;
-
-export function executionRequestHash(input: CommandInput<"prepare">) {
-  return keccak256(
-    stringToHex(JSON.stringify(commandInputs.prepare.parse(input))),
-  );
 }
 
 export async function simulateExecution(
@@ -496,7 +453,7 @@ export async function simulateExecution(
   wallet: ConnectedWallet,
   api: ReturnType<typeof createSkills>,
   input: CommandInput<"prepare">,
-  state?: ConfirmationState,
+  expectedNonce?: bigint,
 ) {
   const { network } = wallet;
   const chainId = network.chain.id;
@@ -537,38 +494,22 @@ export async function simulateExecution(
   )
     throw new ExecutionError("The bundler must support EntryPoint v0.7");
 
-  const { account, signer } = wallet;
+  const { account } = wallet;
   const [nonce, funds] = await Promise.all([
     safeUserOperationNonce(client, account, authorization.blockNumber),
     safeWalletFunds(client, account, authorization.blockNumber),
   ]);
-  const request = { ...input, chain: network.slug };
-  const requestHash = executionRequestHash(request);
-  if (
-    state &&
-    (state.expiresAt <= Date.now() ||
-      state.account !== account ||
-      state.signer !== signer.address ||
-      state.chainId !== chainId ||
-      state.requestHash !== requestHash ||
-      state.nonce !== String(nonce))
-  )
+  if (expectedNonce !== undefined && nonce !== expectedNonce)
     throw new ExecutionError(
-      "The authorization expired, the request changed, or the EntryPoint nonce advanced",
+      "The expected EntryPoint nonce changed. Check the preceding UserOperation status.",
     );
-  const prepared =
-    state?.prepared ??
-    (await api.prepare({
-      ...request,
-      account,
-      deadline: state?.deadline ?? input.deadline,
-    }));
+  const prepared = await api.prepare({ ...input, chain: network.slug, account });
   if (
     prepared.operation !== input.operation ||
     (prepared.expiresAt !== undefined && prepared.expiresAt <= Date.now())
   )
     throw new ExecutionError(
-      "The executable quote expired. Request a fresh preview",
+      "The executable quote expired. Request a fresh quote",
     );
 
   const { address: deployment } = deploymentFor(network.id);
@@ -693,33 +634,15 @@ export async function simulateExecution(
     );
 
   if (prepared.resolverProfit)
-    resolverNetProfit(
-      prepared.resolverProfit,
-      state ? BigInt(state.maxEstimatedCost) : cost,
-    );
+    resolverNetProfit(prepared.resolverProfit, cost);
   return {
     nonce,
-    requestHash,
     prepared,
-    deadline,
+    deadline: executionDeadline,
+    expiresAt: Math.min(prepared.expiresAt ?? Infinity, Date.now() + 90_000),
     cost,
     gas,
     operation,
-    planHash: keccak256(
-      stringToHex(
-        JSON.stringify(
-          jsonSafe({
-            chainId,
-            account,
-            signer: signer.address,
-            nonce,
-            callData: data,
-            plan: prepared.plan,
-            approvalCap: prepared.inputs?.approvalCap,
-          }),
-        ),
-      ),
-    ),
   };
 }
 
@@ -728,52 +651,29 @@ export async function broadcastExecution(
   bundler: AgentBundler,
   wallet: ConnectedWallet,
   current: Awaited<ReturnType<typeof simulateExecution>>,
-  state: ConfirmationState,
+  signal?: AbortSignal,
 ) {
   const chainId = wallet.network.chain.id;
-  if (
-    state.expiresAt < Date.now() ||
-    state.account !== wallet.account ||
-    state.signer !== wallet.signer.address ||
-    state.chainId !== chainId ||
-    state.nonce !== String(current.nonce) ||
-    state.planHash !== current.planHash ||
-    state.requestHash !== current.requestHash ||
-    current.cost > BigInt(state.maxEstimatedCost) ||
-    Object.entries(current.gas).some(
-      ([key, value]) =>
-        BigInt(value) > BigInt(state.gas[key as keyof typeof state.gas]),
-    )
-  )
-    throw new ExecutionError(
-      "The authorization is stale or the plan changed. Review a new preview before submitting.",
-    );
-
-  const userOperation = createSafeUserOperation(
-    wallet.account,
-    current.nonce,
-    current.operation.callData,
-    {
-      callGasLimit: BigInt(state.gas.callGasLimit),
-      verificationGasLimit: BigInt(state.gas.verificationGasLimit),
-      preVerificationGas: BigInt(state.gas.preVerificationGas),
-      maxFeePerGas: BigInt(state.gas.maxFeePerGas),
-      maxPriorityFeePerGas: BigInt(state.gas.maxPriorityFeePerGas),
-    },
-  );
+  const userOperation = current.operation;
   const userOperationHash = getUserOperationHash({
     chainId,
     entryPointAddress: entryPoint07Address,
     entryPointVersion: "0.7",
     userOperation,
   });
+  const submitted = {
+    status: "submitted",
+    userOperationHash,
+    chainId,
+    nonce: String(current.nonce),
+  };
 
   try {
     const existing = await bundler.getUserOperation({
       hash: userOperationHash,
     });
     if (existing)
-      return { status: "submitted", userOperationHash, chainId };
+      return submitted;
   } catch (error) {
     if (
       !(error instanceof Error) ||
@@ -793,10 +693,12 @@ export async function broadcastExecution(
     throw new ExecutionError(
       "The EntryPoint nonce changed. Check the preceding UserOperation status.",
     );
-  if (funds.balance + funds.deposit < BigInt(state.maxEstimatedCost))
-    throw new ExecutionError("The Agent Wallet has insufficient funds for the confirmed gas budget");
+  if (funds.balance + funds.deposit < current.cost)
+    throw new ExecutionError(
+      "The Agent Wallet has insufficient funds for the simulated gas budget",
+    );
 
-  const remaining = Math.floor((state.expiresAt - Date.now()) / 1000);
+  const remaining = Math.floor((current.expiresAt - Date.now()) / 1000);
   // Safe evaluates signature validity against the chain timestamp.
   const validUntil = Math.min(
     Number(block.timestamp) + remaining,
@@ -804,18 +706,20 @@ export async function broadcastExecution(
   );
   if (remaining <= 0 || validUntil <= Number(block.timestamp))
     throw new ExecutionError(
-      "The execution confirmation expired before signing",
+      "The execution plan expired before signing",
     );
+  if (signal?.aborted) return { status: "cancelled" };
   const signature = await signSafeUserOperation(
     client,
     wallet.signer,
     userOperation,
     validUntil,
   );
-  if (state.expiresAt <= Date.now())
+  if (current.expiresAt <= Date.now())
     throw new ExecutionError(
-      "The execution confirmation expired before submission",
+      "The execution plan expired before submission",
     );
+  if (signal?.aborted) return { status: "cancelled" };
   try {
     const hash = await bundler.sendUserOperation({
       ...userOperation,
@@ -826,12 +730,11 @@ export async function broadcastExecution(
       throw new Error("Unexpected UserOperation hash");
   } catch {
     return {
+      ...submitted,
       status: "submission_uncertain",
-      userOperationHash,
-      chainId,
       message:
         "Check this UserOperation hash with status before taking further action.",
     };
   }
-  return { status: "submitted", userOperationHash, chainId };
+  return submitted;
 }
