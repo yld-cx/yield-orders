@@ -9,6 +9,13 @@
   "routes": [{ "pattern": "mcp.yld.cx", "custom_domain": true }],
   "cache": { "enabled": true },
   "services": [{ "binding": "DATA", "service": "yld-data" }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "yld-memos",
+      "migrations_dir": "migrations",
+    },
+  ],
   "observability": { "enabled": false },
   "send_metrics": false,
   "ratelimits": [

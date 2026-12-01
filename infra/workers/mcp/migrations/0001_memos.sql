@@ -1,0 +1,4 @@
+CREATE TABLE memos (
+  id TEXT PRIMARY KEY NOT NULL,
+  md TEXT NOT NULL
+);

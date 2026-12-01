@@ -54,9 +54,17 @@ import {
   type AgentBundler,
   type WalletAuthorization,
 } from "./execution.ts";
+import {
+  MAX_MEMO_BYTES,
+  MemoError,
+  memoId,
+  readMemo,
+  updateMemo,
+} from "./memo.ts";
 
 interface Env extends RpcEnv {
   DATA?: Fetcher;
+  DB?: D1Database;
   DATA_ORIGIN?: string;
   MCP_RATE_LIMIT: RateLimit;
   SIGNER_RATE_LIMIT: RateLimit;
@@ -73,7 +81,12 @@ interface Env extends RpcEnv {
 
 const appOrigin = protocolInfo.url;
 const defaultNetwork = getNetwork(DEFAULT_NETWORK);
+const maxRequestBodySize = 24 * 1024;
+// JSON escapes can expand a plaintext byte to six bytes.
+const maxAgentRequestBodySize = 6 * MAX_MEMO_BYTES + maxRequestBodySize;
 const instructions = `Read the Yield Orders Skill for protocol mechanics and trading workflows at ${protocolInfo.skillUrl}. Use networks and markets for discovery, book for bid and ask liquidity, quote for costs, and balances and portfolio for account state. Use simulate to inspect an operation. With an Agent Wallet authorized for autonomous execution, execute independently simulates and submits, and status verifies the resulting receipt. Set up authorization at ${protocolInfo.agentWalletsUrl}. Agent Wallets pay UserOperation gas from wallet ETH or their EntryPoint deposit. Visit ${protocolInfo.url} for the app and ${protocolInfo.sourceUrl} for the source code.`;
+const memoInstructions =
+  "Use memo and update_memo as your persistent MEMORY.md across sessions and scheduled runs. Read memo at the beginning of each run and use update_memo to record relevant decisions, observations, lessons, and future plans. Organize and consolidate the Markdown as needed.";
 
 function secure(response: Response, origin?: string) {
   const headers = new Headers(response.headers);
@@ -216,6 +229,7 @@ type PriceProps = { referencePrice?: true };
 type PriceLoopback = (options: { props: PriceProps }) => Fetcher;
 type AuthorizedWallet = ConnectedWallet & {
   authorization: WalletAuthorization;
+  secret: string;
 };
 
 function dataOptions(env: Env): DataOptions {
@@ -262,7 +276,11 @@ function createServer(
   };
   const server = new McpServer(
     { name: "Yield Orders", version: "0.1.0" },
-    { instructions },
+    {
+      instructions: wallet
+        ? `${instructions} ${memoInstructions}`
+        : instructions,
+    },
   );
   for (const name of Object.keys(commandInputs) as Command[]) {
     server.registerTool(
@@ -329,6 +347,67 @@ function createServer(
   if (!wallet) return server;
   const { network } = wallet;
   const { chain } = network;
+  const memoStorage = () => {
+    if (!env.DB) throw new MemoError("Memo storage is unavailable");
+    return env.DB;
+  };
+  const memoFailure = (error: unknown) =>
+    failure(
+      error instanceof MemoError
+        ? error
+        : new MemoError("Memo storage is unavailable"),
+    );
+
+  server.registerTool(
+    "memo",
+    {
+      description:
+        "Read the connected Agent Wallet's persistent MEMORY.md at the start of a session or scheduled run. Returns empty Markdown when the memo is missing or cannot be decrypted with the current credential.",
+      inputSchema: z.strictObject({}),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => {
+      try {
+        const md = await readMemo(
+          memoStorage(),
+          memoId(chain.id, wallet.account),
+          wallet.secret,
+        );
+        return result({ md });
+      } catch (error) {
+        return memoFailure(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "update_memo",
+    {
+      description:
+        "Replace the connected Agent Wallet's persistent MEMORY.md using the current credential, including after signer rotation. Accepts up to 32 KiB of UTF-8 Markdown. Pass an empty string to clear it. This tool does not execute a transaction.",
+      inputSchema: z.strictObject({ md: z.string() }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ md }) => {
+      try {
+        await updateMemo(
+          memoStorage(),
+          memoId(chain.id, wallet.account),
+          wallet.secret,
+          md,
+        );
+        return result({ ok: true });
+      } catch (error) {
+        return memoFailure(error);
+      }
+    },
+  );
+
   server.registerTool(
     "wallet",
     {
@@ -622,7 +701,7 @@ export function createWorker(
           recentlyVerified.set(verificationKey, Date.now() + 60_000);
           if (await rateLimited(env.ACCOUNT_RATE_LIMIT, accountKey))
             return limitResponse("Agent Wallet rate limit reached");
-          wallet = { ...connected, authorization };
+          wallet = { ...connected, authorization, secret: match[2] };
           client = (chain) =>
             chain.id === network.chain.id ? rpc : read(chain);
         }
@@ -646,7 +725,9 @@ export function createWorker(
               referencePrice,
             ),
           {
-            maxRequestBodySize: 24 * 1024,
+            maxRequestBodySize: wallet
+              ? maxAgentRequestBodySize
+              : maxRequestBodySize,
             maxSubscriptions: 0,
             onerror: () => {},
           },
