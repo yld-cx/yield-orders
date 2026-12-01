@@ -90,10 +90,10 @@ Use `status` with the returned `userOperationHash` to check the transaction hash
 
 Each authenticated Agent Wallet has one encrypted `MEMORY.md` per network. It persists across sessions and scheduled runs and is available with broadcasting disabled or an unfunded wallet.
 
-- Call `memo()` at the start of each run. It returns `{ "md": "" }` if there is no memo.
-- `update_memo(md)` replaces the document with up to 32 KiB of UTF-8 text. Pass `""` to clear it.
+- Call `memo()` at the start of each run. It returns `{ "md": "" }` if the memo is missing or the current credential cannot decrypt it.
+- `update_memo(md)` replaces the document using the current credential. It accepts up to 32 KiB of UTF-8 text. Pass `""` to clear it.
 
-After secret rotation, the existing memo stays encrypted under the old secret.
+After signer rotation, the new credential reads an empty memo and can replace it on the next update. Revoked signers receive HTTP 401 from both tools.
 
 ## Safe deployment verification
 

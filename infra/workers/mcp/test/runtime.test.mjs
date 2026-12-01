@@ -255,7 +255,7 @@ test("Agent memo access requires an authorized credential and is isolated by wal
     .prepare("UPDATE memos SET md = ? WHERE id = ?")
     .bind(await getCiphertext(db, baseId), memoId(base.id, otherAccount))
     .run();
-  assert.equal((await readMemo(other)).isError, true);
+  assert.deepEqual((await readMemo(other)).structuredContent, { md: "" });
   wallets.get(`${base.id}:${account}`).clear();
   await assert.rejects(
     () => readMemo(connected),
@@ -263,13 +263,12 @@ test("Agent memo access requires an authorized credential and is isolated by wal
   );
 });
 
-test("Agent memo rejects replacement credentials and tampered ciphertext without changing the stored row", async (t) => {
+test("Agent memo starts empty after signer rotation or tampering and accepts writes from the current signer", async (t) => {
   const { db, fetch, authorize } = await memoRuntime(t);
   const account = testAgentWallet();
-  const credential = await newSigner(fetch);
   const original = await modernClient(
     fetch,
-    authorize("base", account, credential),
+    authorize("base", account, await newSigner(fetch)),
   );
   t.after(() => original.close());
   const id = memoId(base.id, account);
@@ -283,33 +282,48 @@ test("Agent memo rejects replacement credentials and tampered ciphertext without
     [{ ok: true }, { ok: true }],
   );
   const stored = await getCiphertext(db, id);
-  async function checkFailure(client, expected) {
-    for (const result of [
-      await readMemo(client),
-      await writeMemo(client, ""),
-    ]) {
-      assert.equal(result.isError, true);
-      assert.deepEqual(result.structuredContent, {
-        error: "Unable to decrypt the stored memo",
-      });
-    }
-    assert.equal(await getCiphertext(db, id), expected);
-  }
   const replacement = await modernClient(
     fetch,
     authorize("base", account, await newSigner(fetch)),
   );
   t.after(() => replacement.close());
-  await checkFailure(replacement, stored);
-  authorize("base", account, credential);
-  const bytes = Buffer.from(stored, "base64");
+  await assert.rejects(
+    () => readMemo(original),
+    (error) => error.data?.status === 401,
+  );
+  await assert.rejects(
+    () => writeMemo(original, "Revoked write"),
+    (error) => error.data?.status === 401,
+  );
+  assert.deepEqual((await readMemo(replacement)).structuredContent, { md: "" });
+  assert.equal(await getCiphertext(db, id), stored);
+  const rotated = "First memo after rotation";
+  assert.deepEqual((await writeMemo(replacement, rotated)).structuredContent, {
+    ok: true,
+  });
+  assert.deepEqual((await readMemo(replacement)).structuredContent, {
+    md: rotated,
+  });
+  const rotatedCiphertext = await getCiphertext(db, id);
+  assert.notEqual(rotatedCiphertext, stored);
+
+  const bytes = Buffer.from(rotatedCiphertext, "base64");
   bytes[bytes.length - 1] ^= 1;
   const tampered = bytes.toString("base64");
   await db
     .prepare("UPDATE memos SET md = ? WHERE id = ?")
     .bind(tampered, id)
     .run();
-  await checkFailure(original, tampered);
+  assert.deepEqual((await readMemo(replacement)).structuredContent, { md: "" });
+  assert.equal(await getCiphertext(db, id), tampered);
+  const recovered = "Memo replacing tampered ciphertext";
+  assert.deepEqual(
+    (await writeMemo(replacement, recovered)).structuredContent,
+    { ok: true },
+  );
+  assert.deepEqual((await readMemo(replacement)).structuredContent, {
+    md: recovered,
+  });
 });
 
 test("the Wrangler bundle works in workerd and excludes bearer credentials from logs and caches", async () => {

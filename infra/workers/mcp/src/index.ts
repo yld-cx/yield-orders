@@ -362,7 +362,7 @@ function createServer(
     "memo",
     {
       description:
-        "Read the connected Agent Wallet's persistent MEMORY.md at the start of a session or scheduled run. Returns empty Markdown when no memo exists.",
+        "Read the connected Agent Wallet's persistent MEMORY.md at the start of a session or scheduled run. Returns empty Markdown when the memo is missing or cannot be decrypted with the current credential.",
       inputSchema: z.strictObject({}),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -384,7 +384,7 @@ function createServer(
     "update_memo",
     {
       description:
-        "Replace the connected Agent Wallet's persistent MEMORY.md with up to 32 KiB of UTF-8 Markdown. Pass an empty string to clear it. This updates memory across sessions without executing a transaction.",
+        "Replace the connected Agent Wallet's persistent MEMORY.md using the current credential, including after signer rotation. Accepts up to 32 KiB of UTF-8 Markdown. Pass an empty string to clear it. This tool does not execute a transaction.",
       inputSchema: z.strictObject({ md: z.string() }),
       annotations: {
         readOnlyHint: false,
