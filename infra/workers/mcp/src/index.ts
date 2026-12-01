@@ -73,8 +73,7 @@ interface Env extends RpcEnv {
 
 const appOrigin = protocolInfo.url;
 const defaultNetwork = getNetwork(DEFAULT_NETWORK);
-const instructions =
-  `Read the Yield Orders Skill for protocol mechanics and trading workflows at ${protocolInfo.skillUrl}. Use networks and markets for discovery, book for bid and ask liquidity, quote for costs, and balances and portfolio for account state. Use simulate to inspect an operation. With an Agent Wallet authorized for autonomous execution, execute independently simulates and submits, and status verifies the resulting receipt. Set up authorization at ${protocolInfo.agentWalletsUrl}. Agent Wallets pay UserOperation gas from wallet ETH or their EntryPoint deposit. Visit ${protocolInfo.url} for the app and ${protocolInfo.sourceUrl} for the source code.`;
+const instructions = `Read the Yield Orders Skill for protocol mechanics and trading workflows at ${protocolInfo.skillUrl}. Use networks and markets for discovery, book for bid and ask liquidity, quote for costs, and balances and portfolio for account state. Use simulate to inspect an operation. With an Agent Wallet authorized for autonomous execution, execute independently simulates and submits, and status verifies the resulting receipt. Set up authorization at ${protocolInfo.agentWalletsUrl}. Agent Wallets pay UserOperation gas from wallet ETH or their EntryPoint deposit. Visit ${protocolInfo.url} for the app and ${protocolInfo.sourceUrl} for the source code.`;
 
 function secure(response: Response, origin?: string) {
   const headers = new Headers(response.headers);
@@ -107,29 +106,48 @@ function failure(error: unknown): CallToolResult {
   return { ...result({ error: message }), isError: true };
 }
 
-function readClient(env: Env, chain: Chain) {
+function scopedHttp(signal: AbortSignal) {
+  return (url: string, options: Parameters<typeof http>[1]) => {
+    const transport = http(url, options);
+    return (config: Parameters<typeof transport>[0]) => {
+      const rpc = transport(config);
+      const request: typeof rpc.request = (args, options) =>
+        rpc.request(args, { ...options, signal });
+      return {
+        ...rpc,
+        request,
+      };
+    };
+  };
+}
+
+function readClient(env: Env, chain: Chain, signal: AbortSignal) {
   const { slug } = getNetwork(`eip155:${chain.id}`);
   const urls = rpcUrls(env, slug, chain.id);
   return createPublicClient({
     chain,
-    transport: createRpcFallbackTransport({ http, fallback }, urls, {
-      timeout: 10000,
-    }),
+    transport: createRpcFallbackTransport(
+      { http: scopedHttp(signal), fallback },
+      urls,
+      { timeout: 10_000, batchWait: 10 },
+    ),
     batch: rpcMulticallBatch,
   });
 }
 function executionClient(
   env: Env,
   { slug, chain }: ConnectedWallet["network"],
+  signal: AbortSignal,
 ) {
   const [url] = rpcUrls(env, slug, chain.id);
   return createPublicClient({
     chain,
-    transport: createRpcHttpTransport(http, url, {
-      batch: false,
-      timeout: 15000,
+    transport: createRpcHttpTransport(scopedHttp(signal), url, {
+      timeout: 15_000,
       retryCount: 0,
+      batchWait: 10,
     }),
+    batch: rpcMulticallBatch,
   }) as PublicClient;
 }
 
@@ -232,10 +250,10 @@ function createServer(
   };
   const api = createSkills(skillsOptions);
   const executionEnabled = env.EXECUTION_ENABLED === "true";
-  const executionContext = (connected: ConnectedWallet) => {
-    const rpc = useExecutionClient ?? executionClient(env, connected.network);
-    const agentBundler =
-      bundler ?? executionBundler(env, connected.network.chain, rpc);
+  const executionContext = (wallet: ConnectedWallet, signal: AbortSignal) => {
+    const { network } = wallet;
+    const rpc = useExecutionClient ?? executionClient(env, network, signal);
+    const agentBundler = bundler ?? executionBundler(env, network.chain, rpc);
     return {
       rpc,
       agentBundler,
@@ -267,18 +285,21 @@ function createServer(
           openWorldHint: !["protocol", "networks"].includes(name),
         },
       },
-      async (input: CommandInput<Command>) => {
+      async (input: CommandInput<Command>, ctx) => {
         try {
           if (name === "simulate" && wallet) {
             const { atomic, ...operation } = input as CommandInput<"simulate">;
             if (
               atomic === undefined &&
-              getNetwork(operation.chain ?? wallet.network.slug).id === wallet.network.id &&
+              getNetwork(operation.chain ?? wallet.network.slug).id ===
+                wallet.network.id &&
               (!operation.account ||
                 isAddressEqual(getAddress(operation.account), wallet.account))
             ) {
-              const { rpc, agentBundler, executionApi } =
-                executionContext(wallet);
+              const { rpc, agentBundler, executionApi } = executionContext(
+                wallet,
+                ctx.mcpReq.signal,
+              );
               const { prepared, nonce, cost, gas } = await simulateExecution(
                 rpc,
                 agentBundler,
@@ -316,10 +337,10 @@ function createServer(
       inputSchema: z.strictObject({}),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    async () => {
+    async (_input, ctx) => {
       try {
         const status = await walletStatus(
-          client?.(chain) ?? readClient(env, chain),
+          client?.(chain) ?? readClient(env, chain, ctx.mcpReq.signal),
           wallet,
           wallet.authorization,
         );
@@ -366,7 +387,10 @@ function createServer(
             prepared: await api.prepare(input),
           });
         }
-        const { rpc, agentBundler, executionApi } = executionContext(wallet);
+        const { rpc, agentBundler, executionApi } = executionContext(
+          wallet,
+          ctx.mcpReq.signal,
+        );
         const current = await simulateExecution(
           rpc,
           agentBundler,
@@ -467,7 +491,8 @@ export function createWorker(
           const api = createSkills({
             client:
               options.client ??
-              ((chain) => readClient(env, chain) as PublicClient),
+              ((chain) =>
+                readClient(env, chain, request.signal) as PublicClient),
             uniswapApiKey: env.UNISWAP_API_KEY ?? "",
             ...dataOptions(env),
           });
@@ -528,7 +553,8 @@ export function createWorker(
       }
       try {
         const read =
-          options.client ?? ((chain) => readClient(env, chain) as PublicClient);
+          options.client ??
+          ((chain) => readClient(env, chain, request.signal) as PublicClient);
         let wallet: AuthorizedWallet | undefined;
         let client: SkillsOptions["client"] = read;
         if (url.pathname === "/") {
@@ -580,7 +606,9 @@ export function createWorker(
                 ? "Agent Wallet rate limit reached"
                 : "Authentication check rate limit reached",
             );
-          const rpc = read(network.chain) ?? readClient(env, network.chain);
+          const rpc =
+            read(network.chain) ??
+            readClient(env, network.chain, request.signal);
           const connected = { account, signer, network };
           const authorization = await walletAuthorization(rpc, connected);
           recentlyVerified.delete(verificationKey);

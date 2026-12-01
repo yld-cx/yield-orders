@@ -656,10 +656,14 @@ export class EthereumClient {
   }
 
   async prepareWalletCalls(action: EconomicAction, account: Address) {
-    await this.verifyDeployment();
-    const block = await this.publicClient.getBlock();
-    const plan = await this.transactionPlan(action, block.number);
-    const input = await this.requiredInput(action, block);
+    const [, block] = await Promise.all([
+      this.verifyDeployment(),
+      this.publicClient.getBlock(),
+    ]);
+    const [plan, input] = await Promise.all([
+      this.transactionPlan(action, block.number),
+      this.requiredInput(action, block),
+    ]);
     const walletCalls = await this.walletCalls(
       plan,
       account,

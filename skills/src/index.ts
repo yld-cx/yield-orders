@@ -954,6 +954,38 @@ class MarketReader {
       );
       return { action: { kind: "supply", tickId, amount } as const, details };
     }
+    const { action, asset, quote } = await this.provideFromPrice(input);
+    const { priceTick, durationDays } = action.initialize;
+    const existing = await this.sdk
+      .getTick(action.tickId, blockNumber)
+      .catch((error: unknown) => {
+        if (protocolErrorName(error) !== "NotFound") throw error;
+        return undefined;
+      });
+    return {
+      action,
+      details: {
+        ...(existing
+          ? await this.tickDetails(existing)
+          : { asset, quote, marginalTermYieldPercent: null }),
+        priceTick,
+        durationDays: String(durationDays),
+        priceQuotePerAsset: humanPrice(
+          priceAtTick(priceTick),
+          asset.decimals,
+          quote.decimals,
+        ),
+        existing: !!existing,
+      },
+    };
+  }
+
+  private async provideFromPrice(
+    input: Pick<
+      ParsedInput<"prepare">,
+      "tokenA" | "tokenB" | "asset" | "price" | "durationDays" | "amount"
+    >,
+  ) {
     const [tokenA, tokenB] = this.pair(
       required(input.tokenA, "tokenA"),
       required(input.tokenB, "tokenB"),
@@ -975,11 +1007,6 @@ class MarketReader {
       direction === 1,
     );
     const priceTick = direction === 0 ? baseTick : -baseTick;
-    const price = humanPrice(
-      priceAtTick(priceTick),
-      asset.decimals,
-      quote.decimals,
-    );
     const durationDays = input.durationDays ?? PRODUCT_MARKET.duration;
     const tickId = tickIdFor(pairId, direction, priceTick, durationDays);
     const amount = units(required(input.amount, "amount"), asset, true);
@@ -989,24 +1016,7 @@ class MarketReader {
       amount,
       initialize: { tokenA, tokenB, direction, priceTick, durationDays },
     } as const;
-    const existing = await this.sdk
-      .getTick(tickId, blockNumber)
-      .catch((error: unknown) => {
-        if (protocolErrorName(error) !== "NotFound") throw error;
-        return undefined;
-      });
-    return {
-      action,
-      details: {
-        ...(existing
-          ? await this.tickDetails(existing)
-          : { asset, quote, marginalTermYieldPercent: null }),
-        priceTick,
-        durationDays: String(durationDays),
-        priceQuotePerAsset: price,
-        existing: !!existing,
-      },
-    };
+    return { action, asset, quote };
   }
 
   async action(input: ParsedInput<"prepare">): Promise<EconomicAction> {
@@ -1032,6 +1042,8 @@ class MarketReader {
       settle: ["tickId"],
     };
     checkOperationFields(input, allowed[operation]);
+    if (operation === Operation.Provide && input.tickId === undefined)
+      return (await this.provideFromPrice(input)).action;
     const block = await this.sdk.publicClient.getBlock();
     if (input.operation === Operation.Provide)
       return (await this.provide(input, block.number)).action;

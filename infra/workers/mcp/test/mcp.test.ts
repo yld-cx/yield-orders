@@ -193,8 +193,13 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
   const weth = "0x4200000000000000000000000000000000000006";
   const usdc = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
   const timestamp = BigInt(Math.floor(Date.now() / 1000));
+  // Keep the mock Permit2 expiration constant across hash reconciliation.
+  t.mock.method(Date, "now", () => Number(timestamp) * 1000);
   const owners = new Set<string>();
-  const read = walletClient(new Map([[account, owners]]))(base);
+  let verifications = 0;
+  const read = walletClient(new Map([[account, owners]]), () => {
+    verifications++;
+  })(base);
   let nonce = 0n;
   let funds = 10n ** 18n;
   let simulations = 0;
@@ -204,13 +209,12 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
     getBlock: async () => ({ number: 20_000_000n, timestamp }),
     estimateFeesPerGas: async () => ({ maxFeePerGas: 2n, maxPriorityFeePerGas: 1n }),
     async multicall(input: { contracts: readonly { functionName: string; address: Address }[] }) {
-      if (input.contracts[0].functionName === "getEthBalance") return [funds, 0n];
+      if (input.contracts[0].functionName === "getEthBalance") return [funds, 0n, nonce];
       if (input.contracts[0].address?.toLowerCase() === weth)
         return [10n ** 18n, 0n, [0n, 0, 0]];
       return read.multicall(input as never);
     },
     async readContract(input: Parameters<PublicClient["readContract"]>[0]) {
-      if (input.functionName === "getNonce") return nonce;
       if (input.address === safeDeployment.module && input.functionName === "getOperationHash")
         return zeroHash;
       const address = input.address?.toLowerCase();
@@ -287,10 +291,12 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
       };
       assert.equal((await tool("wallet")).broadcastingEnabled, true);
       const previousSimulations = simulations;
+      const previousVerifications = verifications;
       const execution = await tool("execute", operation);
       assert.equal(execution.status, loseResponse ? "submission_uncertain" : "submitted");
       assert.equal(execution.nonce, String(nonce));
       assert.equal(simulations, previousSimulations + 1);
+      assert.equal(verifications, previousVerifications + 2);
       const { userOperationHash } = execution;
       assert.match(String(userOperationHash), /^0x[0-9a-f]{64}$/);
       assert.equal((await tool("status", { userOperationHash })).status, "pending");

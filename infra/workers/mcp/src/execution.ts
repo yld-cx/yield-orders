@@ -16,9 +16,8 @@ import {
   readSafeAgentSigner,
   safeDeployment,
   safeUserOperationData,
-  safeUserOperationNonce,
   safeUserOperationStubSignature,
-  safeWalletFunds,
+  safeWalletState,
   signSafeUserOperation,
   UnsupportedSafeError,
   UnsupportedSafeDeploymentError,
@@ -428,10 +427,11 @@ export async function walletStatus(
   { implementation, blockNumber }: WalletAuthorization,
 ) {
   const { account, signer, network } = wallet;
-  const [{ balance, deposit }, nonce] = await Promise.all([
-    safeWalletFunds(client, account, blockNumber),
-    safeUserOperationNonce(client, account, blockNumber),
-  ]);
+  const { balance, deposit, nonce } = await safeWalletState(
+    client,
+    account,
+    blockNumber,
+  );
   return {
     chain: network.slug,
     chainId: network.chain.id,
@@ -450,12 +450,12 @@ export async function walletStatus(
 export async function simulateExecution(
   client: PublicClient,
   bundler: AgentBundler,
-  wallet: ConnectedWallet,
+  wallet: ConnectedWallet & { authorization?: WalletAuthorization },
   api: ReturnType<typeof createSkills>,
   input: CommandInput<"prepare">,
   expectedNonce?: bigint,
 ) {
-  const { network } = wallet;
+  const { account, network } = wallet;
   const chainId = network.chain.id;
   if (
     input.chain !== undefined &&
@@ -476,15 +476,20 @@ export async function simulateExecution(
       `YieldResolver is not configured on ${network.name}`,
     );
 
-  const [authorization, supported, bundlerChain] = await Promise.all([
-    walletAuthorization(client, wallet),
+  const [state, supported, bundlerChain] = await Promise.all([
+    (async () => {
+      // The MCP route verifies the signer at the start of this request.
+      const authorization =
+        wallet.authorization ?? (await walletAuthorization(client, wallet));
+      if (!authorization)
+        throw new ExecutionError(
+          "The signer is not an authorized owner of a supported Safe Agent Wallet",
+        );
+      return safeWalletState(client, account, authorization.blockNumber);
+    })(),
     bundler.getSupportedEntryPoints(),
     bundler.getChainId(),
   ]);
-  if (!authorization)
-    throw new ExecutionError(
-      "The signer is not an authorized owner of a supported Safe Agent Wallet",
-    );
   if (bundlerChain !== chainId)
     throw new ExecutionError(
       `The bundler must be connected to ${network.name}`,
@@ -494,11 +499,7 @@ export async function simulateExecution(
   )
     throw new ExecutionError("The bundler must support EntryPoint v0.7");
 
-  const { account } = wallet;
-  const [nonce, funds] = await Promise.all([
-    safeUserOperationNonce(client, account, authorization.blockNumber),
-    safeWalletFunds(client, account, authorization.blockNumber),
-  ]);
+  const { nonce, balance, deposit } = state;
   if (expectedNonce !== undefined && nonce !== expectedNonce)
     throw new ExecutionError(
       "The expected EntryPoint nonce changed. Check the preceding UserOperation status.",
@@ -567,7 +568,7 @@ export async function simulateExecution(
         "YieldResolver simulation shows partial batch success",
       );
   }
-  if (funds.balance + funds.deposit === 0n)
+  if (balance + deposit === 0n)
     throw new ExecutionError(
       `Fund the Agent Wallet with ${network.chain.nativeCurrency.symbol} on ${network.name} or an EntryPoint deposit`,
     );
@@ -575,16 +576,18 @@ export async function simulateExecution(
   const operation = await (async () => {
     try {
       // Simulate both the wallet calls and the EntryPoint operation.
-      await client.call({
-        account: entryPoint07Address,
-        to: account,
-        data,
-        blockTag: "pending",
-      });
-      const fees = await client.estimateFeesPerGas({
-        chain: network.chain,
-        type: "eip1559",
-      });
+      const [, fees] = await Promise.all([
+        client.call({
+          account: entryPoint07Address,
+          to: account,
+          data,
+          blockTag: "pending",
+        }),
+        client.estimateFeesPerGas({
+          chain: network.chain,
+          type: "eip1559",
+        }),
+      ]);
       const request = {
         sender: account,
         nonce,
@@ -610,9 +613,11 @@ export async function simulateExecution(
       if (/AA21|prefund/i.test(message))
         throw new ExecutionError(
           `Fund the Agent Wallet with more ${network.chain.nativeCurrency.symbol} on ${network.name} or increase its EntryPoint deposit`,
+          { cause: error },
         );
       throw new ExecutionError(
-        `Agent Wallet UserOperation simulation failed: ${message}`,
+        "Agent Wallet UserOperation simulation failed",
+        { cause: error },
       );
     }
   })();
@@ -628,7 +633,7 @@ export async function simulateExecution(
       operation.verificationGasLimit +
       operation.preVerificationGas) *
     operation.maxFeePerGas;
-  if (funds.balance + funds.deposit < cost)
+  if (balance + deposit < cost)
     throw new ExecutionError(
       `The Agent Wallet needs approximately ${formatEther(cost)} ${network.chain.nativeCurrency.symbol} on ${network.name} for this operation`,
     );
@@ -669,11 +674,8 @@ export async function broadcastExecution(
   };
 
   try {
-    const existing = await bundler.getUserOperation({
-      hash: userOperationHash,
-    });
-    if (existing)
-      return submitted;
+    const existing = await bundler.getUserOperation({ hash: userOperationHash });
+    if (existing) return submitted;
   } catch (error) {
     if (
       !(error instanceof Error) ||
@@ -684,16 +686,16 @@ export async function broadcastExecution(
   const authorization = await walletAuthorization(client, wallet);
   if (!authorization)
     throw new ExecutionError("The signer is no longer authorized");
-  const [nonce, block, funds] = await Promise.all([
-    safeUserOperationNonce(client, wallet.account, authorization.blockNumber),
-    client.getBlock({ blockNumber: authorization.blockNumber }),
-    safeWalletFunds(client, wallet.account, authorization.blockNumber),
+  const { blockNumber } = authorization;
+  const [{ nonce, balance, deposit }, block] = await Promise.all([
+    safeWalletState(client, wallet.account, blockNumber),
+    client.getBlock({ blockNumber }),
   ]);
   if (nonce !== current.nonce)
     throw new ExecutionError(
       "The EntryPoint nonce changed. Check the preceding UserOperation status.",
     );
-  if (funds.balance + funds.deposit < current.cost)
+  if (balance + deposit < current.cost)
     throw new ExecutionError(
       "The Agent Wallet has insufficient funds for the simulated gas budget",
     );
@@ -705,9 +707,7 @@ export async function broadcastExecution(
     current.deadline ?? Infinity,
   );
   if (remaining <= 0 || validUntil <= Number(block.timestamp))
-    throw new ExecutionError(
-      "The execution plan expired before signing",
-    );
+    throw new ExecutionError("The execution plan expired before signing");
   if (signal?.aborted) return { status: "cancelled" };
   const signature = await signSafeUserOperation(
     client,
