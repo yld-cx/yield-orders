@@ -6,7 +6,13 @@ import { getWagmiConfig } from "@/lib/wagmi";
 import { Providers } from "@/components/layout/providers";
 import { AppShell } from "@/components/layout/app-shell";
 import { isNetworkSlug, ORIGIN } from "@/lib/registry";
+import { socialImageSize, socialMetadataDefaults } from "@/lib/social-preview";
 import "./globals.css";
+
+const socialTitle = "yld.cx - liquidity rental markets";
+const socialDescription = "Trade or rent tokens at your price.";
+const socialImageUrl = `${ORIGIN}/opengraph-image`;
+
 export const metadata: Metadata = {
   metadataBase: new URL(ORIGIN),
   title: {
@@ -16,18 +22,17 @@ export const metadata: Metadata = {
   description: "Trade or rent tokens at your price. Asset moves. Quote locks.",
   alternates: { canonical: "/" },
   openGraph: {
-    type: "website",
-    siteName: "yld.cx",
-    title: "yld.cx - liquidity rental markets",
-    description: "Trade or rent tokens at your price.",
+    ...socialMetadataDefaults.openGraph,
+    title: socialTitle,
+    description: socialDescription,
     url: ORIGIN,
-    images: [{ url: `${ORIGIN}/opengraph-image`, width: 1200, height: 630 }],
+    images: [{ url: socialImageUrl, ...socialImageSize }],
   },
   twitter: {
-    card: "summary_large_image",
-    title: "yld.cx - liquidity rental markets",
-    description: "Trade or rent tokens at your price.",
-    images: [`${ORIGIN}/opengraph-image`],
+    ...socialMetadataDefaults.twitter,
+    title: socialTitle,
+    description: socialDescription,
+    images: [socialImageUrl],
   },
   icons: { icon: "/icon.svg" },
   manifest: "/manifest.json",

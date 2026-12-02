@@ -1,9 +1,35 @@
 import { test, expect } from "@playwright/test";
+import sharp from "sharp";
 import { encodePlayStrategy, playPath, PlayStrategy } from "../../lib/play";
 
 const a = "0x4200000000000000000000000000000000000006",
   b = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
   key = `${a}:${b}`;
+
+test("Agent Wallets serves a custom social preview to crawlers", async ({
+  request,
+}) => {
+  const page = await request.get("/agents", {
+    headers: { "User-Agent": "TelegramBot (like TwitterBot)" },
+  });
+  expect(page.status()).toBe(200);
+  const head = (await page.text()).split("</head>")[0];
+  const url = "https://yld.cx/agents";
+  expect(head).toContain(`property="og:url" content="${url}"`);
+  expect(head).toContain('property="og:title" content="Agent Wallets"');
+  expect(head).toContain(`property="og:image" content="${url}/og"`);
+  expect(head).toContain('name="twitter:card" content="summary_large_image"');
+  expect(head).toContain(`name="twitter:image" content="${url}/og"`);
+
+  const preview = await request.get("/agents/og");
+  expect(preview.status()).toBe(200);
+  expect(preview.headers()["content-type"]).toContain("image/png");
+  expect(await sharp(await preview.body()).metadata()).toMatchObject({
+    format: "png",
+    width: 1200,
+    height: 630,
+  });
+});
 
 test("Yield Explorer serves PNG previews for network and scenario links", async ({
   request,

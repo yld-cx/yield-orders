@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound, permanentRedirect } from "next/navigation";
 import { parseMarketRoute, marketLabel, ORIGIN } from "@/lib/registry";
+import { socialImageSize, socialMetadataDefaults } from "@/lib/social-preview";
 import { MarketScreen } from "@/components/markets/market-screen";
 type Props = {
   params: Promise<{
@@ -26,15 +27,14 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     description,
     alternates: { canonical: url },
     openGraph: {
+      ...socialMetadataDefaults.openGraph,
       title,
       description,
       url,
-      type: "website",
-      siteName: "yld.cx",
-      images: [{ url: image, width: 1200, height: 630, alt: title }],
+      images: [{ url: image, ...socialImageSize, alt: title }],
     },
     twitter: {
-      card: "summary_large_image",
+      ...socialMetadataDefaults.twitter,
       title,
       description,
       images: [image],

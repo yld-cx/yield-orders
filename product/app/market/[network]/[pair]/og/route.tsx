@@ -1,5 +1,6 @@
 import { ImageResponse } from "next/og";
 import { parseMarketRoute, marketTokens } from "@/lib/registry";
+import { socialImageResponseOptions } from "@/lib/social-preview";
 import { SocialImage, tokenLogoData } from "@/components/layout/social-image";
 export async function GET(
   _request: Request,
@@ -30,13 +31,6 @@ export async function GET(
       network={route.network.name}
       logos={logos}
     />,
-    {
-      width: 1200,
-      height: 630,
-      headers: {
-        "Cache-Control":
-          "public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800",
-      },
-    },
+    socialImageResponseOptions,
   );
 }

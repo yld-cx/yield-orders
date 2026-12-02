@@ -29,7 +29,7 @@ import {
   deploymentFor,
 } from "@yld-cx/sdk/ethereum";
 import { Registry, pairKey } from "@yld-cx/sdk/registry";
-import { DISCOVERY_DEFAULTS } from "@yld-cx/sdk";
+import { DISCOVERY_DEFAULTS, QUERY_TIMING } from "@yld-cx/sdk";
 import type { ProviderPosition, UsePosition, TickState } from "@yld-cx/sdk";
 type TickOverrides = Map<bigint, Partial<TickState> | null>;
 const metadataRoute = /(?:https:\/\/md\.yld\.cx|\/api\/md)\/tokens\?/;
@@ -1164,6 +1164,93 @@ test("Agent Wallet pagination reads balances for the current ten-wallet page", a
   expect(balanceReads).toEqual(deployed);
   expect(aggregateBalanceRequests).toEqual([10, 2]);
   expect(configurationRequests).toEqual([10, 2]);
+});
+
+test("Agent Wallets keeps balances and signer visible during a background refresh", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await injectWallets(page, false, testMain);
+  const account = predictAgentWallet(testMain, 0).toLowerCase();
+  let signer: Hex = "0x00000000000000000000000000000000000000b2";
+  let block = "0x1312d00";
+  const fixture = safeRpc(8453, (address) =>
+    address === account ? { owners: [testMain, signer] } : undefined,
+  );
+  const nativeBalance = toFunctionSelector("getEthBalance(address)");
+  const readsFunds = (request: RpcRequest) =>
+    agentMulticall(request)?.some(({ callData }) =>
+      callData.startsWith(nativeBalance),
+    );
+  await rpc(page, true, undefined, (request) => {
+    if (request.method === "eth_blockNumber") return block;
+    if (
+      ["eth_chainId", "eth_getCode", "eth_getStorageAt"].includes(
+        request.method,
+      )
+    )
+      return fixture(request);
+    if (
+      readsFunds(request) ||
+      agentMulticall(request)?.every(
+        ({ target, callData }) =>
+          target.toLowerCase() === account || callData === masterCopyCall,
+      )
+    )
+      return fixture(request);
+  });
+  await page.goto("/agents");
+  await page.getByRole("main").getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "MetaMask", exact: true }).click();
+  await page.getByRole("button", { name: "Switch network" }).click();
+
+  const balance = page.getByText("Wallet balance · 0 ETH", { exact: true });
+  const deposit = page.getByText("EntryPoint deposit · 0 ETH", { exact: true });
+  const previousSigner = page.getByRole("heading", {
+    name: "Agent signer 0x0000…00b2",
+  });
+  await expect(balance).toBeVisible();
+  await expect(previousSigner).toBeVisible();
+
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let refreshing = false;
+  await page.route("https://mainnet.base.org", async (route) => {
+    const body = route.request().postDataJSON() as RpcRequest | RpcRequest[];
+    const requests = Array.isArray(body) ? body : [body];
+    if (
+      requests.some(
+        (request) => readsFunds(request) && request.params[1] === block,
+      )
+    ) {
+      refreshing = true;
+      await ready;
+    }
+    await route.fallback();
+  });
+  block = "0x1312d01";
+  signer = "0x00000000000000000000000000000000000000c3";
+  await page.clock.fastForward(QUERY_TIMING.defaultStale + 1);
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("visibilitychange")),
+  );
+  try {
+    await expect.poll(() => refreshing).toBe(true);
+    await expect(balance).toBeVisible();
+    await expect(deposit).toBeVisible();
+    await expect(previousSigner).toBeVisible();
+    await expect(page.getByRole("button", { name: "Revoke" })).toBeVisible();
+    await expect(page.getByText("Checking agent authorization…")).toHaveCount(
+      0,
+    );
+  } finally {
+    release();
+  }
+  await expect(
+    page.getByRole("heading", { name: "Agent signer 0x0000…00c3" }),
+  ).toBeVisible();
 });
 
 test("multiple injected providers, wallet selection, account and network switching", async ({
