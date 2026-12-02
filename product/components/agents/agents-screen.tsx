@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useConnection, useWalletClient } from "wagmi";
 import {
   decodeFunctionResult,
@@ -273,7 +273,7 @@ function AgentWalletCard({
 }) {
   const rpc = getSdk(network.slug).publicClient;
   const { chain } = network;
-  const [action, setAction] = useState<Action>();
+  const [action, setAction] = useState<{ type: Action; signer?: Address }>();
   const [connectionUrl, setConnectionUrl] = useState<string>();
   const [message, setMessage] = useState<string>();
   const [error, setError] = useState<string>();
@@ -285,6 +285,7 @@ function AgentWalletCard({
       blockNumber,
     ),
     staleTime: Infinity,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const [signer, funds] = await Promise.all([
         readSafeAgentSigner(rpc, owners, main, blockNumber),
@@ -299,7 +300,7 @@ function AgentWalletCard({
     setMessage(undefined);
     setError(undefined);
     setConnectionUrl(undefined);
-    setAction(next);
+    setAction({ type: next, signer });
   }
   return (
     <Card>
@@ -392,11 +393,11 @@ function AgentWalletCard({
         {error && <Message error>{error}</Message>}
         {action && (
           <WalletAction
-            action={action}
+            action={action.type}
             network={network}
             account={account}
             main={main}
-            signer={signer}
+            signer={action.signer}
             close={() => setAction(undefined)}
             onSuccess={(result) => {
               setAction(undefined);
@@ -405,7 +406,7 @@ function AgentWalletCard({
                   agentMcpUrl(network.slug, account, result.secret),
                 );
               setMessage(
-                action === "Revoke"
+                action.type === "Revoke"
                   ? "Agent authorization revoked onchain."
                   : "Transaction confirmed.",
               );
