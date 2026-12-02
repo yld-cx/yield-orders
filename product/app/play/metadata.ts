@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import type { NetworkSlug } from "@yld-cx/sdk/ethereum";
 import { ORIGIN } from "@/lib/registry";
+import { socialImageSize, socialMetadataDefaults } from "@/lib/social-preview";
 import {
   playPreviewSubtitle,
   playTokens,
@@ -46,15 +47,14 @@ export async function playMetadata(
     description,
     alternates: { canonical: url },
     openGraph: {
-      type: "website",
-      siteName: "yld.cx",
+      ...socialMetadataDefaults.openGraph,
       title,
       description: socialDescription,
       url,
-      images: [{ url: image, width: 1200, height: 630, alt: title }],
+      images: [{ url: image, ...socialImageSize, alt: title }],
     },
     twitter: {
-      card: "summary_large_image",
+      ...socialMetadataDefaults.twitter,
       title,
       description: socialDescription,
       images: [image],

@@ -1,10 +1,12 @@
 import { ImageResponse } from "next/og";
 import { getNetwork, type NetworkSlug } from "@yld-cx/sdk/ethereum";
+import { tokenLogoData } from "@/components/layout/social-image";
 import {
+  socialImageColors,
   socialImageFrame,
   socialImageNetworkStyle,
-  tokenLogoData,
-} from "@/components/layout/social-image";
+  socialImageResponseOptions,
+} from "@/lib/social-preview";
 import { playTokens, readPlaySelection } from "@/lib/play-market";
 import {
   orientPlayPrice,
@@ -19,7 +21,6 @@ import {
   readPlayValues,
 } from "@/lib/play";
 
-const brandColor = "#00ff4c";
 const headerRow = {
   display: "flex",
   alignItems: "center",
@@ -86,15 +87,9 @@ export async function playPreview(network?: NetworkSlug, encoded?: string) {
   return new ImageResponse(
     <div
       style={{
-        display: "flex",
-        flexDirection: "column",
-        justifyContent: strategy ? "flex-start" : "center",
-        width: "100%",
-        height: "100%",
-        gap: 75,
         ...socialImageFrame,
-        color: "#f5f7f6",
-        fontFamily: "sans-serif",
+        justifyContent: strategy ? "flex-start" : "center",
+        gap: 75,
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
@@ -140,7 +135,7 @@ export async function playPreview(network?: NetworkSlug, encoded?: string) {
               }}
             >
               <span>Yield Explorer</span>
-              <span style={{ color: brandColor }}>.</span>
+              <span style={{ color: socialImageColors.brand }}>.</span>
             </div>
           </div>
           <div style={headerRow}>
@@ -159,7 +154,7 @@ export async function playPreview(network?: NetworkSlug, encoded?: string) {
               }}
             >
               <span>Play</span>
-              <span style={{ color: brandColor }}>yld.cx</span>
+              <span style={{ color: socialImageColors.brand }}>yld.cx</span>
               <span>{networkName ? "way on" : "way"}</span>
               {networkName && (
                 <span style={socialImageNetworkStyle}>{networkName}</span>
@@ -233,13 +228,6 @@ export async function playPreview(network?: NetworkSlug, encoded?: string) {
         </div>
       )}
     </div>,
-    {
-      width: 1200,
-      height: 630,
-      headers: {
-        "Cache-Control":
-          "public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800",
-      },
-    },
+    socialImageResponseOptions,
   );
 }

@@ -1,32 +1,15 @@
 import { ImageResponse } from "next/og";
-import { socialImageFrame } from "@/components/layout/social-image";
-
-const brandColor = "#00ff4c";
+import {
+  socialImageColors,
+  socialImageFrame,
+  socialImageResponseOptions,
+  socialImageWordmarkStyle,
+} from "@/lib/social-preview";
 
 export function GET() {
   return new ImageResponse(
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        width: "100%",
-        height: "100%",
-        ...socialImageFrame,
-        color: "#f5f7f6",
-        fontFamily: "sans-serif",
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          fontSize: 58,
-          fontWeight: 900,
-          letterSpacing: -3,
-          color: brandColor,
-        }}
-      >
-        yld.cx
-      </div>
+    <div style={socialImageFrame}>
+      <div style={socialImageWordmarkStyle}>yld.cx</div>
       <div
         style={{
           display: "flex",
@@ -46,9 +29,9 @@ export function GET() {
             }}
           >
             <span>Agent Wallets</span>
-            <span style={{ color: brandColor }}>.</span>
+            <span style={{ color: socialImageColors.brand }}>.</span>
           </div>
-          <span style={{ fontSize: 34, color: "#b3bfb7" }}>
+          <span style={{ fontSize: 34, color: socialImageColors.muted }}>
             Safe wallets for your agents.
           </span>
         </div>
@@ -74,7 +57,7 @@ export function GET() {
               marginTop: 24,
               width: 110,
               height: 78,
-              border: `7px solid ${brandColor}`,
+              border: `7px solid ${socialImageColors.brand}`,
               borderRadius: 22,
             }}
           >
@@ -85,8 +68,8 @@ export function GET() {
                 left: 26,
                 width: 26,
                 height: 24,
-                borderTop: `7px solid ${brandColor}`,
-                borderRight: `7px solid ${brandColor}`,
+                borderTop: `7px solid ${socialImageColors.brand}`,
+                borderRight: `7px solid ${socialImageColors.brand}`,
               }}
             />
             <div
@@ -103,7 +86,7 @@ export function GET() {
                     width: 7,
                     height: 16,
                     borderRadius: 4,
-                    backgroundColor: brandColor,
+                    backgroundColor: socialImageColors.brand,
                   }}
                 />
               ))}
@@ -112,13 +95,6 @@ export function GET() {
         </div>
       </div>
     </div>,
-    {
-      width: 1200,
-      height: 630,
-      headers: {
-        "Cache-Control":
-          "public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800",
-      },
-    },
+    socialImageResponseOptions,
   );
 }
