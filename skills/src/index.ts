@@ -463,7 +463,6 @@ class MarketReader {
       throw new Error("Specify a market swap deadline within ten minutes");
     const swap = {
       chainId: this.network.chain.id,
-      mode: "wallet-router" as const,
       tokenIn: asset.address,
       tokenOut: quote.address,
       amount: String(amount),
@@ -675,7 +674,6 @@ class MarketReader {
           async (tokenIn, tokenOut, value, expiry) => {
             const request = {
               chainId,
-              mode: "resolver-router" as const,
               tokenIn,
               tokenOut,
               amount: String(value),
@@ -707,7 +705,6 @@ class MarketReader {
       if (isAddressEqual(token, accountingToken)) return value;
       const quote = await uniswap.price({
         chainId,
-        mode: "resolver-router",
         tokenIn: token,
         tokenOut: accountingToken,
         amount: String(value),

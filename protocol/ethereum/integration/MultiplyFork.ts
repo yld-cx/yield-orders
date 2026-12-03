@@ -40,7 +40,7 @@ import {
   type Hex,
 } from "viem";
 import { base } from "viem/chains";
-import { minimumSwapOutput, permit2Abi, ROUTE_VERSION, validateAgentSwap } from "@yld-cx/sdk/uniswap";
+import { CLASSIC_ROUTING, minimumSwapOutput, permit2Abi, ROUTE_VERSION, validateAgentSwap } from "@yld-cx/sdk/uniswap";
 import { BASE_RPC_URL } from "../hardhat.config.js";
 import fixtures from "../../../product/tests/fixtures/safe-runtime.json" with { type: "json" };
 import resolver from "../deployments/resolver.json" with { type: "json" };
@@ -423,7 +423,6 @@ describe("Multiply with canonical Safe bytecode", async () => {
       });
       const input = {
         chainId: 8453,
-        mode: "wallet-router",
         tokenIn: from,
         tokenOut: to,
         amount: String(amount),
@@ -433,13 +432,13 @@ describe("Multiply with canonical Safe bytecode", async () => {
       } as const;
       const quote = {
         chainId: 8453,
-        mode: "wallet-router",
+        swapper,
         tokenIn: from,
         tokenOut: to,
         amountIn: String(amount),
         minimumAmountOut: String(minimum),
         estimatedAmountOut: String(output),
-        routing: "CLASSIC",
+        routing: CLASSIC_ROUTING,
         routeVersion: ROUTE_VERSION,
         routeId: "base-fork-v3",
         quotedAt: Date.now(),
@@ -531,8 +530,14 @@ describe("Multiply with canonical Safe bytecode", async () => {
     assert.equal(state.position.size, size);
     const rental = await sdk.getUsePosition(state.position.index);
     const repaymentYield = accruedMultiplyYield(rental, deadline);
-    const closing = { ...order(state, multiplyKind.close), token: weth, deadline, flashAmount: flash + repaymentYield };
-    const sell = await route(state.account, weth, stable, rental.quotePrincipal, deadline);
+    const closing = {
+      ...order(state, multiplyKind.close),
+      token: weth,
+      deadline,
+      flashAmount: flash + repaymentYield,
+      recoveryToken: state.tokenBalance,
+    };
+    const sell = await route(state.account, weth, stable, rental.quotePrincipal + closing.recoveryToken, deadline);
     assert.ok(sell.minimum > closing.flashAmount);
     closing.minimumReturn = sell.minimum - closing.flashAmount;
     const exit = authorizeMultiply(periphery.address, state, closing, [
@@ -559,6 +564,124 @@ describe("Multiply with canonical Safe bytecode", async () => {
         fullTermYieldUSDC: formatRatio(rental.fullTermYieldAsset, 1_000_000n),
       }),
     );
+
+    // Reuse the Safe for a Dump and close using the actual repayment against Base Permit2 and V3.
+    state = await stateForPool();
+    const dumpDeadline = state.block.timestamp + 300n;
+    const dumpReference = await route(state.account, stable, weth, 2n * funding, dumpDeadline);
+    const borrowed = dumpReference.minimum;
+    const dumpSale = await route(state.account, weth, stable, borrowed, dumpDeadline);
+    const dumpPrice = snappedPrice(formatRatio(dumpSale.minimum * 995n, borrowed * 1000n, 24), 0, 0, 1);
+    const dumpTick = (await yld.simulate.createTick([poolPair, 1 - pumpDirection, dumpPrice.priceTick, 7n])).result;
+    await yld.write.createTick([poolPair, 1 - pumpDirection, dumpPrice.priceTick, 7n]);
+    const depositAbi = parseAbi(["function deposit() payable"]);
+    await wallet.writeContract({ address: weth, abi: depositAbi, functionName: "deposit", value: 10n * borrowed });
+    await send(multiplyApproval(weth, yld.address, 10n * borrowed));
+    await yld.write.supply([dumpTick, 10n * borrowed, relayer.account.address]);
+    await send(multiplyApproval(stable, state.account, funding));
+
+    state = await stateForPool();
+    const [dumpLocked, dumpYield] = await sdk.quoteUse(dumpTick, borrowed);
+    const dumpOpen = {
+      ...order(state, multiplyKind.dump),
+      token: weth,
+      deadline: dumpDeadline,
+      flashAmount: dumpLocked - funding,
+      funding,
+    };
+    const measureDump = (after: boolean) =>
+      multiplyCall(
+        periphery.address,
+        encodeFunctionData({ abi: multiplyAbi, functionName: "measureSwap", args: [dumpOpen, after] }),
+      );
+    const dumpAuthorization = authorizeMultiply(periphery.address, state, dumpOpen, [
+      multiplyApproval(stable, yld.address, dumpLocked),
+      multiplyCall(
+        yld.address,
+        actionData({
+          kind: "use",
+          tickId: dumpTick,
+          amount: borrowed,
+          maxFullTermYieldAsset: dumpYield,
+          deadline: dumpDeadline,
+        }),
+      ),
+      multiplyApproval(stable, yld.address, 0n),
+      measureDump(false),
+      ...dumpSale.calls,
+      measureDump(true),
+    ]);
+    await send(dumpAuthorization.execute(await dumpAuthorization.sign(sdkWallet)), relayer);
+
+    state = await stateForPool();
+    const dumpRental = await sdk.getUsePosition(state.position.index);
+    const maximumDebt = dumpRental.assetAmount + accruedMultiplyYield(dumpRental, dumpDeadline);
+    const maxSpend = dumpLocked + state.usdcBalance;
+    const dumpClose = {
+      ...order(state, multiplyKind.close),
+      token: weth,
+      deadline: dumpDeadline,
+      flashAmount: dumpLocked,
+      recoveryUSDC: state.usdcBalance,
+      minimumReturn: 1n,
+    };
+    const repaymentPath = encodePacked(["address", "uint24", "address"], [weth, 500, stable]);
+    const dumpExit = authorizeMultiply(periphery.address, state, dumpClose, [
+      multiplyApproval(stable, periphery.address, maxSpend),
+      multiplyCall(
+        periphery.address,
+        encodeFunctionData({
+          abi: multiplyAbi,
+          functionName: "buyRepayment",
+          args: [
+            dumpClose,
+            universalRouter,
+            permit2,
+            [
+              {
+                path: repaymentPath,
+                hopFloors: [],
+                amountOut: maximumDebt,
+                maximumIn: maxSpend,
+                v3: true,
+              },
+            ],
+          ],
+        }),
+      ),
+      multiplyApproval(stable, periphery.address, 0n),
+      multiplyApproval(weth, yld.address, maximumDebt),
+      multiplyCall(
+        yld.address,
+        actionData({
+          kind: "repay",
+          positionId: state.position.index,
+          maxYieldAsset: maximumDebt - dumpRental.assetAmount,
+        }),
+      ),
+      multiplyApproval(weth, yld.address, 0n),
+    ]);
+    const dumpClosed = await send(dumpExit.execute(await dumpExit.sign(sdkWallet)), relayer);
+    assert.ok(multiplyPayout(dumpClosed, periphery.address, state.account, owner) > 0n);
+    const afterDump = await stateForPool();
+    assert.deepEqual(afterDump.position, { amount: 0n, size: 0n, index: 0n });
+    assert.equal(afterDump.tokenBalance, 0n);
+    assert.equal(
+      await client.readContract({
+        address: stable,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [periphery.address, permit2],
+      }),
+      0n,
+    );
+    const [remainingPermit] = await client.readContract({
+      address: permit2,
+      abi: permit2Abi,
+      functionName: "allowance",
+      args: [periphery.address, stable, universalRouter],
+    });
+    assert.equal(remainingPermit, 0n);
   });
 
   it(

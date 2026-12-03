@@ -6,33 +6,20 @@ const weth = resolverChainConfig[8453].wrappedNative;
 const path = multiplyPath("base", weth);
 const usdc = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 
-test("opens the canonical WETH playground and restores a wallet-free play", async ({
+test("opens the first Base market and only offers executable wallet-free previews", async ({
   page,
+  isMobile,
 }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "share", {
-      value: async ({ text }: ShareData) =>
-        sessionStorage.setItem("multiply-share", text ?? ""),
+      configurable: true,
+      value: async (data: ShareData) =>
+        sessionStorage.setItem("multiply-share", JSON.stringify(data)),
     });
   });
-  await page.route(/\/api\/market-price\?/, (route) =>
-    route.fulfill({
-      json: {
-        baseToken: weth,
-        quoteToken: usdc,
-        source: "metadata",
-        price: { meta: "2000" },
-        timestamp: Date.now(),
-      },
-    }),
-  );
   await page.goto("/multiply");
   await expect(page).toHaveURL(new RegExp(`${path}$`));
-  await expect(
-    page.getByRole("button", { name: "Select token, WETH" }),
-  ).toBeVisible();
   await expect(page.getByText("USDC", { exact: true })).toBeVisible();
-  await expect(page.getByText("Simulation mode · Hypothetical")).toHaveCount(0);
   const share = page
     .getByRole("region", { name: "Multiply" })
     .locator("header")
@@ -44,14 +31,36 @@ test("opens the canonical WETH playground and restores a wallet-free play", asyn
   await share.click();
   expect(
     await page.evaluate(() => sessionStorage.getItem("multiply-share")),
-  ).toContain(`https://yld.cx${path}`);
+  ).toBe(JSON.stringify({ url: `https://yld.cx${path}` }));
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "share", { value: undefined });
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (url: string) =>
+          sessionStorage.setItem("multiply-clipboard", url),
+      },
+    });
+  });
+  await share.click();
   await expect(
-    page.getByRole("button", { name: "$1", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByText("Position size", { exact: true })).toBeVisible();
+    page.getByRole("button", { name: "Copied", exact: true }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => sessionStorage.getItem("multiply-clipboard")),
+  ).toBe(`https://yld.cx${path}`);
+  const defaultPreset = page.getByRole("button", { name: "$1", exact: true });
+  await expect(defaultPreset).toHaveAttribute("aria-pressed", "true");
+  await expect(defaultPreset).toHaveCSS("color", "rgb(231, 185, 77)");
   await expect(page.getByText("$2", { exact: true })).toBeVisible();
-
-  await page.getByRole("button", { name: "$5", exact: true }).click();
+  const fiveDollarPreset = page.getByRole("button", {
+    name: "$5",
+    exact: true,
+  });
+  if (!isMobile) {
+    await fiveDollarPreset.hover();
+    await expect(fiveDollarPreset).toHaveCSS("color", "rgb(231, 185, 77)");
+  }
+  await fiveDollarPreset.click();
   await expect(page.getByText("$10", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "$10+", exact: true }).click();
   await expect(
@@ -59,27 +68,11 @@ test("opens the canonical WETH playground and restores a wallet-free play", asyn
   ).toHaveText("USDC");
   await page.getByRole("textbox", { name: "Custom USDC amount" }).fill("12.5");
   await expect(page.getByText("$25", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Pump 📈" }).click();
-  await expect(page.getByText("Hypothetical PnL")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pump 📈" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "📉 Dump" })).toBeDisabled();
   await expect(
-    page.getByRole("button", { name: "Close · $12.5" }),
+    page.getByText("Execution preview unavailable on this network"),
   ).toBeVisible();
-  await share.click();
-  expect(
-    await page.evaluate(() => sessionStorage.getItem("multiply-share")),
-  ).toContain("Virtual simulation");
-
-  await page.reload();
-  await expect(
-    page.getByRole("button", { name: "Close · $12.5" }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Close · $12.5" }).click();
-  await expect(page.getByText("Virtual result")).toBeVisible();
-  await page.getByRole("button", { name: "Play again" }).click();
-  await expect(
-    page.getByRole("button", { name: "$1", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("button", { name: "📉 Dump" })).toBeEnabled();
 });
 
 test("keeps the picker token-only and switches Multiply networks through the header", async ({
@@ -87,7 +80,7 @@ test("keeps the picker token-only and switches Multiply networks through the hea
 }) => {
   await page.goto(path);
   await page.getByRole("button", { name: "Select token, WETH" }).click();
-  const picker = page.getByRole("dialog", { name: "Select token" });
+  const picker = page.getByRole("dialog", { name: "Choose a token" });
   await expect(
     picker.getByRole("combobox", { name: "Token selection" }),
   ).toBeVisible();
@@ -128,7 +121,7 @@ test("keeps the picker token-only and switches Multiply networks through the hea
 test("opens the Yield market for the current token and Multiply for a different token", async ({
   page,
 }) => {
-  const picker = page.getByRole("dialog", { name: "Select token" });
+  const picker = page.getByRole("dialog", { name: "Choose a token" });
   const token = "0x42000000000000000000000000000000000000aa";
   await page.route(/\/api\/tokens\?chainId=8453/, (route) =>
     route.fulfill({

@@ -1,6 +1,7 @@
 import {
   same,
   swapCalls,
+  SwapTradeType,
   type SwapQuoteResult,
   type SwapInput,
 } from "@yld-cx/sdk/uniswap";
@@ -51,10 +52,13 @@ export async function swapRequest(
   }
   if (
     result.chainId !== input.chainId ||
-    result.mode !== input.mode ||
+    !same(result.swapper, input.swapper) ||
     !same(result.tokenIn, input.tokenIn) ||
     !same(result.tokenOut, input.tokenOut) ||
-    result.amountIn !== input.amount
+    (input.tradeType === SwapTradeType.ExactOutput
+      ? result.estimatedAmountOut !== input.amount || !result.maximumAmountIn
+      : result.amountIn !== input.amount ||
+        result.maximumAmountIn !== undefined)
   )
     throw new Error(
       "Swap quote no longer matches this order. Request a fresh quote.",

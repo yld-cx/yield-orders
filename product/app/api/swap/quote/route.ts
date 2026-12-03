@@ -34,11 +34,6 @@ export async function POST(request: Request) {
       await boundedJson(new Response(request.body), 4096),
     );
     rateLimit(input.swapper, 20);
-    if (input.mode !== "wallet-router")
-      throw new SwapError(
-        "Only wallet swaps are supported by this endpoint",
-        403,
-      );
     if (!walletSwapAvailable(input.chainId, input.tokenIn, input.tokenOut))
       throw new SwapError("Unsupported swap chain or token pair", 400);
     const service = new UniswapClient({

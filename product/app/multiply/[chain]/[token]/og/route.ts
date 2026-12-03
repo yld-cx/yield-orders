@@ -55,7 +55,11 @@ export async function GET(
         { style: { fontSize: 32, color: socialImageColors.muted } },
         "7 days to play 🕹️",
       ),
-      h("div", { style: { fontSize: 27 } }, "yld.cx"),
+      h(
+        "div",
+        { style: { fontSize: 27, color: socialImageColors.brand } },
+        "yld.cx",
+      ),
     ),
     { ...socialImageSize, headers: { "Cache-Control": "public, max-age=300" } },
   );

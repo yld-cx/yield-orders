@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import { useNetwork } from "./providers";
 import { BrandLogo } from "./brand-logo";
 import { NetworkSelector } from "./network-selector";
-import { LayoutGrid, List, Menu, ChartNoAxesCombined } from "lucide-react";
+import { Calculator, List, Menu, Sparkle } from "lucide-react";
 import { networks, type NetworkSlug } from "@yld-cx/sdk/ethereum";
 import { WalletConnect } from "@/components/wallet/wallet-connect";
 import { Button } from "@yld-cx/ui/components/ui/button";
@@ -44,7 +44,7 @@ function HeaderNavigation({
         className="justify-start"
         onClick={onNavigate}
       >
-        <LayoutGrid size={17} aria-hidden="true" />
+        <Sparkle size={17} aria-hidden="true" />
         Yield
       </Button>
       <Button
@@ -74,7 +74,7 @@ function HeaderNavigation({
         className="justify-start"
         onClick={onNavigate}
       >
-        <ChartNoAxesCombined size={17} aria-hidden="true" />
+        <Calculator size={17} aria-hidden="true" />
         Multiply
       </Button>
     </nav>

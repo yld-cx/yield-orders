@@ -276,7 +276,6 @@ export async function uniswapReference(
     amount?: bigint;
     maximumImpact?: number;
     retries?: number;
-    mode?: SwapInput["mode"];
     slippage?: number;
   } = {},
 ) {
@@ -285,7 +284,6 @@ export async function uniswapReference(
     service,
     {
       chainId,
-      mode: options.mode ?? "wallet-router",
       tokenIn: base.address,
       tokenOut: quote.address,
       amount: String(

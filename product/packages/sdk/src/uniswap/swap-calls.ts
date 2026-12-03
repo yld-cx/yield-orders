@@ -15,8 +15,10 @@ import {
 import { ROUTE_VERSION, permit2Abi, swapNetwork } from "./config.ts";
 import {
   isSwapSlippage,
+  maximumSwapInput,
   minimumSwapOutput,
   same,
+  SwapTradeType,
   type SwapInput,
   type SwapQuoteResult,
 } from "./types.ts";
@@ -33,7 +35,8 @@ export async function swapCalls(
   const network = swapNetwork(chainId);
   if (
     !network ||
-    quote.mode !== "wallet-router" ||
+    !same(quote.swapper, owner) ||
+    quote.maximumAmountIn !== undefined ||
     quote.chainId !== chainId ||
     quote.expiresAt <= now ||
     !same(quote.transaction.to, network.router) ||
@@ -140,7 +143,14 @@ const settle = parseAbiParameters(
 const take = parseAbiParameters(
   "address currency, address recipient, uint256 amount",
 );
-const routerCommand = { v3: "00", refund: "04", v2: "08", v4: "10" } as const;
+const routerCommand = {
+  v3: "00",
+  v3ExactOutput: "01",
+  refund: "04",
+  v2: "08",
+  v2ExactOutput: "09",
+  v4: "10",
+} as const;
 const v4Action = {
   single: "06",
   path: "07",
@@ -331,10 +341,11 @@ function validateV4Swap(data: Hex, input: SwapInput) {
 }
 
 function validateLegacySwap(command: string, data: Hex, input: SwapInput) {
-  const [recipient, amount, minimum, path, payerIsUser, hopFloors] =
-    command === routerCommand.v3
-      ? decodeCanonical(v3Swap, data)
-      : decodeCanonical(v2Swap, data);
+  const v3 =
+    command === routerCommand.v3 || command === routerCommand.v3ExactOutput;
+  const [recipient, amount, minimum, path, payerIsUser, hopFloors] = v3
+    ? decodeCanonical(v3Swap, data)
+    : decodeCanonical(v2Swap, data);
   const hops =
     typeof path === "string" ? (path.length - 42) / 46 : path.length - 1;
   const first = typeof path === "string" ? path.slice(0, 42) : path[0];
@@ -348,11 +359,11 @@ function validateLegacySwap(command: string, data: Hex, input: SwapInput) {
     hops < 1 ||
     hops > maxRouteLegs ||
     (hopFloors.length !== 0 && hopFloors.length !== hops) ||
-    !same(first, input.tokenIn) ||
-    !same(last, input.tokenOut)
+    !same(first, v3 && input.tradeType ? input.tokenOut : input.tokenIn) ||
+    !same(last, v3 && input.tradeType ? input.tokenIn : input.tokenOut)
   )
     throw invalid();
-  return { amount, minimum, exactPermit: false };
+  return { amount, minimum, exactPermit: false, v3, path, hopFloors };
 }
 
 /** Exact-input ERC-20 paths and splits whose legs pay and settle directly from/to the wallet. */
@@ -361,14 +372,14 @@ export function validateAgentSwap(
   input: SwapInput & { deadline: number },
   minimumOut: bigint,
 ) {
+  if (input.tradeType || quote.maximumAmountIn !== undefined) throw invalid();
   const { transaction } = quote;
   const estimatedOutput = BigInt(quote.estimatedAmountOut);
   const minimumOutput = BigInt(quote.minimumAmountOut);
   if (
     quote.chainId !== input.chainId ||
     quote.routeVersion !== ROUTE_VERSION ||
-    quote.mode !== "wallet-router" ||
-    input.mode !== "wallet-router" ||
+    !same(quote.swapper, input.swapper) ||
     same(input.tokenIn, zeroAddress) ||
     same(input.tokenOut, zeroAddress) ||
     same(input.tokenIn, input.tokenOut) ||
@@ -447,4 +458,111 @@ export function validateAgentSwap(
     throw invalid();
   // Open debt settlement is safe only with an exact Permit2 approval in this batch.
   return { exactPermit };
+}
+
+/** Extract exact-output limits and paths after validating every quoted V2/V3 leg. */
+export function exactOutputRepaymentRoute(
+  quote: SwapQuoteResult,
+  input: SwapInput & { deadline: number },
+) {
+  const { transaction } = quote;
+  const output = BigInt(input.amount);
+  const estimatedIn = BigInt(quote.amountIn);
+  const maxInput = BigInt(quote.maximumAmountIn ?? 0);
+  if (
+    input.tradeType !== SwapTradeType.ExactOutput ||
+    !same(quote.swapper, input.swapper) ||
+    quote.chainId !== input.chainId ||
+    quote.routeVersion !== ROUTE_VERSION ||
+    !isSwapSlippage(input.slippage) ||
+    !same(quote.tokenIn, input.tokenIn) ||
+    !same(quote.tokenOut, input.tokenOut) ||
+    same(input.tokenIn, input.tokenOut) ||
+    same(input.tokenIn, zeroAddress) ||
+    same(input.tokenOut, zeroAddress) ||
+    output <= 0n ||
+    BigInt(quote.estimatedAmountOut) !== output ||
+    BigInt(quote.minimumAmountOut) !== output ||
+    estimatedIn <= 0n ||
+    maxInput < estimatedIn ||
+    maxInput > maximumSwapInput(estimatedIn, input.slippage) ||
+    maxInput >= 2n ** 160n ||
+    transaction.chainId !== input.chainId ||
+    transaction.value !== "0" ||
+    !same(transaction.to, swapNetwork(input.chainId)?.router ?? "") ||
+    transaction.data.length > 8_194
+  )
+    throw invalid();
+  const { args } = decodeFunctionData({
+    abi: routerAbi,
+    data: transaction.data,
+  });
+  const [commands, inputs, deadline] = args;
+  const legs = commands.slice(2).match(/../g) ?? [];
+  if (
+    !legs.length ||
+    legs.length > maxRouteLegs ||
+    legs.length !== inputs.length ||
+    deadline !== BigInt(input.deadline) ||
+    deadline <= BigInt(Math.floor(Date.now() / 1000)) ||
+    encodeFunctionData({ abi: routerAbi, functionName: "execute", args }) !==
+      transaction.data.toLowerCase()
+  )
+    throw invalid();
+  let amountOut = 0n;
+  let maximumIn = 0n;
+  const repaymentLegs = legs.map((command, index) => {
+    if (
+      command !== routerCommand.v2ExactOutput &&
+      command !== routerCommand.v3ExactOutput
+    )
+      throw invalid();
+    const leg = validateLegacySwap(command, inputs[index], input);
+    amountOut += leg.amount;
+    maximumIn += leg.minimum;
+    return {
+      v3: leg.v3,
+      path:
+        typeof leg.path === "string"
+          ? leg.path
+          : encodeAbiParameters(parseAbiParameters("address[]"), [leg.path]),
+      hopFloors: leg.hopFloors,
+      amountOut: leg.amount,
+      maximumIn: leg.minimum,
+    };
+  });
+  if (amountOut !== output || maximumIn !== maxInput) throw invalid();
+  return { maximumIn, legs: repaymentLegs };
+}
+
+export function validateExactOutputSwap(
+  quote: SwapQuoteResult,
+  input: SwapInput & { deadline: number },
+) {
+  return exactOutputRepaymentRoute(quote, input).maximumIn;
+}
+
+/** Reuse a validated single-leg route for a caller-prefunded exact-input swap. */
+export function exactInputSurplusPath(
+  quote: SwapQuoteResult,
+  input: SwapInput & { deadline: number },
+) {
+  validateAgentSwap(quote, input, 1n);
+  const {
+    args: [commands, inputs],
+  } = decodeFunctionData({ abi: routerAbi, data: quote.transaction.data });
+  if (inputs.length !== 1) throw invalid();
+  if (commands === `0x${routerCommand.v3}`) {
+    const [, , , path, , hopFloors] = decodeCanonical(v3Swap, inputs[0]);
+    return { path, hopFloors, v3: true };
+  }
+  if (commands === `0x${routerCommand.v2}`) {
+    const [, , , path, , hopFloors] = decodeCanonical(v2Swap, inputs[0]);
+    return {
+      path: encodeAbiParameters(parseAbiParameters("address[]"), [path]),
+      hopFloors,
+      v3: false,
+    };
+  }
+  throw invalid();
 }

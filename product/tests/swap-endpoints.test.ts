@@ -12,7 +12,6 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(() => vi.useRealTimers());
 const input = {
   chainId: 8453,
-  mode: "wallet-router",
   tokenIn: "0x4200000000000000000000000000000000000006",
   tokenOut: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
   amount: "100",
@@ -43,15 +42,11 @@ describe("public swap boundary", () => {
       ).status,
     ).toBe(403);
   });
-  it.each([undefined, "Bearer arbitrary"])(
-    "does not expose resolver quote mode with authorization %s",
-    async (authorization) => {
-      const resolverRequest = request({ ...input, mode: "resolver-router" });
-      if (authorization)
-        resolverRequest.headers.set("authorization", authorization);
-      expect((await POST(resolverRequest)).status).toBe(403);
-    },
-  );
+  it("rejects the removed mode field without requesting a provider quote", async () => {
+    const response = await POST(request({ ...input, mode: "resolver-router" }));
+    expect(response.status).toBe(400);
+    expect(mocks.quote).not.toHaveBeenCalled();
+  });
   it("caps streamed JSON and rejects client-supplied quote payloads", async () => {
     expect((await POST(request({ padding: "x".repeat(5000) }))).status).toBe(
       413,

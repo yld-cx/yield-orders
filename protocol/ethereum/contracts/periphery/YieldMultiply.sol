@@ -4,6 +4,7 @@ pragma solidity ^0.8.38;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {YieldOrders} from "../YieldOrders.sol";
+import {YieldMath} from "../libraries/YieldMath.sol";
 
 interface IMultiplyMorpho {
     function flashLoan(address token, uint256 assets, bytes calldata data) external;
@@ -31,6 +32,14 @@ interface IMultiplyMultiSend {
     function multiSend(bytes calldata transactions) external payable;
 }
 
+interface IMultiplyRouter {
+    function execute(bytes calldata commands, bytes[] calldata inputs, uint256 deadline) external payable;
+}
+
+interface IMultiplyPermit2 {
+    function approve(address token, address spender, uint160 amount, uint48 expiration) external;
+}
+
 /// @notice Executes single-owner Safe transactions bound to a specific Multiply operation.
 contract YieldMultiply {
     using SafeERC20 for IERC20;
@@ -38,8 +47,7 @@ contract YieldMultiply {
     enum Kind {
         Pump,
         Dump,
-        Close,
-        Recover
+        Close
     }
 
     struct MultiplyPosition {
@@ -69,7 +77,23 @@ contract YieldMultiply {
         bytes signature;
         uint256 executorBaseline;
         uint256 usdcBaseline;
-        uint256 tokenBaseline;
+    }
+
+    struct RepaymentLeg {
+        bytes path;
+        uint256[] hopFloors;
+        uint256 amountOut;
+        uint256 maximumIn;
+        bool v3;
+    }
+
+    struct SurplusSwap {
+        address router;
+        bytes path;
+        uint256[] hopFloors;
+        uint256 quotedAmount;
+        uint256 minimumOut;
+        bool v3;
     }
 
     error InvalidExecution();
@@ -149,23 +173,26 @@ contract YieldMultiply {
                 order.recoveryUSDC != 0 ||
                 order.recoveryToken != 0 ||
                 order.minimumReturn != 0 ||
-                (order.prefunded && (positions[order.account].amount != 0 || accountUSDC != order.funding))
+                accountToken != 0 ||
+                accountUSDC != (order.prefunded ? order.funding : 0)
             ) revert InvalidExecution();
         } else {
-            if (order.funding != 0 || order.prefunded) revert InvalidExecution();
-            if (order.kind == Kind.Close) {
-                MultiplyPosition memory position = positions[order.account];
-                if (ids.length == 0 || position.amount == 0 || position.size == 0 || order.recoveryToken != 0)
-                    revert InvalidExecution();
-                (uint256 latest, uint256 reserve) = _validateRentals(order, ids, false);
-                if (position.index != latest || order.recoveryUSDC > reserve || order.recoveryUSDC > accountUSDC)
-                    revert InvalidExecution();
-            } else if (
-                ids.length != 0 ||
-                order.flashAmount != 0 ||
+            MultiplyPosition memory position = positions[order.account];
+            if (
+                order.funding != 0 ||
+                order.prefunded ||
+                position.amount == 0 ||
+                position.size == 0 ||
                 order.recoveryUSDC > accountUSDC ||
-                order.recoveryToken > accountToken
+                order.recoveryToken != accountToken
             ) revert InvalidExecution();
+            if (ids.length != 0) {
+                (uint256 latest, uint256 reserve) = _validateRentals(order, ids, false);
+                if (position.index != latest || order.recoveryUSDC != (reserve < accountUSDC ? reserve : accountUSDC))
+                    revert InvalidExecution();
+            } else if (order.flashAmount != 0 || order.recoveryUSDC != accountUSDC) {
+                revert InvalidExecution();
+            }
         }
 
         Context memory context = Context({
@@ -173,8 +200,7 @@ contract YieldMultiply {
             transactions: transactions,
             signature: signature,
             executorBaseline: USDC.balanceOf(address(this)),
-            usdcBaseline: accountUSDC - (order.prefunded ? order.funding : order.recoveryUSDC),
-            tokenBaseline: accountToken - order.recoveryToken
+            usdcBaseline: accountUSDC - (order.prefunded ? order.funding : order.recoveryUSDC)
         });
         activeAccount = order.account;
         activeContext = contextHash(order);
@@ -253,12 +279,6 @@ contract YieldMultiply {
                 abi.encodeCall(IERC20.transferFrom, (order.owner, order.account, order.funding))
             );
         }
-        bytes memory tokenApproval;
-        bytes memory tokenCleanup;
-        if (!opening) {
-            tokenApproval = _call(order.token, abi.encodeCall(IERC20.approve, (address(this), type(uint256).max)));
-            tokenCleanup = _call(order.token, abi.encodeCall(IERC20.approve, (address(this), 0)));
-        }
         bytes memory transactions = bytes.concat(
             _call(address(this), abi.encodeCall(this.confirmContext, (activeContext))),
             funding,
@@ -270,11 +290,9 @@ contract YieldMultiply {
                 )
             ),
             c.transactions,
-            tokenApproval,
             _call(address(USDC), abi.encodeCall(IERC20.approve, (address(this), type(uint256).max))),
-            _call(address(this), abi.encodeCall(this.finish, (order, c.usdcBaseline, c.tokenBaseline))),
-            _call(address(USDC), abi.encodeCall(IERC20.approve, (address(this), 0))),
-            tokenCleanup
+            _call(address(this), abi.encodeCall(this.finish, (order, c.usdcBaseline))),
+            _call(address(USDC), abi.encodeCall(IERC20.approve, (address(this), 0)))
         );
         if (
             !IMultiplySafe(order.account).execTransaction(
@@ -304,11 +322,114 @@ contract YieldMultiply {
         if (USDC.balanceOf(msg.sender) != expected) revert BalanceInvariant();
     }
 
-    function finish(Execution calldata order, uint256 usdcBaseline, uint256 tokenBaseline) external {
+    function _checkClosingCall(Execution calldata order) private view {
+        if (
+            phase != 2 ||
+            msg.sender != activeAccount ||
+            contextHash(order) != activeContext ||
+            order.kind != Kind.Close ||
+            checkpoint != 1
+        ) revert Unauthorized();
+    }
+
+    /// Buy the exact shortfall at execution time using the signed routes and spending limits.
+    function buyRepayment(
+        Execution calldata order,
+        address router,
+        address permit2,
+        RepaymentLeg[] calldata legs
+    ) external {
+        _checkClosingCall(order);
+        uint256 debt;
+        uint256[] memory ids = _rentalIds(order.account);
+        for (uint256 i; i < ids.length; ++i) {
+            YieldOrders.Position memory p = YLD.getPosition(ids[i]);
+            if (p.maturity <= block.timestamp) continue;
+            if (YLD.getTick(p.tickId).asset != order.token) revert InvalidExecution();
+            debt +=
+                p.assetAmount +
+                YieldMath.accruedRepayYield(
+                    p.fullTermYieldAsset,
+                    block.timestamp - p.openedAt,
+                    p.maturity - p.openedAt
+                );
+        }
+        IERC20 token = IERC20(order.token);
+        uint256 tokenBefore = token.balanceOf(order.account);
+        if (tokenBefore >= debt) return;
+        uint256 shortfall = debt - tokenBefore;
+
+        uint256 capacity;
+        uint256 maximumIn;
+        uint256 count;
+        while (capacity < shortfall && count < legs.length) {
+            capacity += legs[count].amountOut;
+            maximumIn += legs[count].maximumIn;
+            ++count;
+        }
+        if (capacity < shortfall || maximumIn == 0 || maximumIn > type(uint160).max) revert InvalidExecution();
+        bytes memory commands = new bytes(count);
+        bytes[] memory inputs = new bytes[](count);
+        uint256 remaining = shortfall;
+        for (uint256 i; i < count; ++i) {
+            RepaymentLeg calldata leg = legs[i];
+            uint256 amountOut = remaining < leg.amountOut ? remaining : leg.amountOut;
+            commands[i] = leg.v3 ? bytes1(0x01) : bytes1(0x09);
+            inputs[i] =
+                leg.v3
+                    ? abi.encode(order.account, amountOut, leg.maximumIn, leg.path, true, leg.hopFloors)
+                    : abi.encode(
+                        order.account,
+                        amountOut,
+                        leg.maximumIn,
+                        abi.decode(leg.path, (address[])),
+                        true,
+                        leg.hopFloors
+                    );
+            remaining -= amountOut;
+        }
+
+        uint256 baseline = USDC.balanceOf(address(this));
+        USDC.safeTransferFrom(order.account, address(this), maximumIn);
+        if (USDC.balanceOf(address(this)) != baseline + maximumIn) revert BalanceInvariant();
+        USDC.forceApprove(permit2, maximumIn);
+        IMultiplyPermit2(permit2).approve(address(USDC), router, uint160(maximumIn), uint48(block.timestamp));
+        IMultiplyRouter(router).execute(commands, inputs, order.deadline);
+        IMultiplyPermit2(permit2).approve(address(USDC), router, 0, 0);
+        USDC.forceApprove(permit2, 0);
+        uint256 unused = USDC.balanceOf(address(this)) - baseline;
+        if (unused > maximumIn || token.balanceOf(order.account) != debt) revert BalanceInvariant();
+        if (unused != 0) USDC.safeTransfer(order.account, unused);
+    }
+
+    /// Sell the exact-input fallback's variable surplus after all repayments.
+    function sellSurplus(Execution calldata order, SurplusSwap calldata swap) external {
+        _checkClosingCall(order);
+        IERC20 token = IERC20(order.token);
+        uint256 amount = token.balanceOf(order.account);
+        if (amount == 0) return;
+        if (amount > swap.quotedAmount || swap.minimumOut == 0 || _rentalIds(order.account).length != 0)
+            revert InvalidExecution();
+        uint256 minimum = (swap.minimumOut * amount) / swap.quotedAmount;
+        if (minimum == 0) minimum = 1;
+        uint256 routerBaseline = token.balanceOf(swap.router);
+        token.safeTransferFrom(order.account, swap.router, amount);
+        if (token.balanceOf(swap.router) != routerBaseline + amount) revert BalanceInvariant();
+        uint256 beforeUSDC = USDC.balanceOf(order.account);
+        bytes[] memory inputs = new bytes[](1);
+        inputs[0] =
+            swap.v3
+                ? abi.encode(order.account, amount, minimum, swap.path, false, swap.hopFloors)
+                : abi.encode(order.account, amount, minimum, abi.decode(swap.path, (address[])), false, swap.hopFloors);
+        IMultiplyRouter(swap.router).execute(abi.encodePacked(swap.v3 ? uint8(0) : uint8(8)), inputs, order.deadline);
+        if (USDC.balanceOf(order.account) < beforeUSDC + minimum || token.balanceOf(swap.router) != routerBaseline)
+            revert BalanceInvariant();
+    }
+
+    function finish(Execution calldata order, uint256 usdcBaseline) external {
         if (phase != 2 || msg.sender != activeAccount || contextHash(order) != activeContext) revert Unauthorized();
         phase = 3;
         IERC20 token = IERC20(order.token);
-        uint256 tokenAvailable = token.balanceOf(order.account) - tokenBaseline;
         uint256 available = USDC.balanceOf(order.account) - usdcBaseline - order.flashAmount;
         uint256[] memory ids = _rentalIds(order.account);
         if (_opening(order.kind)) {
@@ -320,10 +441,7 @@ contract YieldMultiply {
             usdcBaseline += reserve;
             available = 0;
         } else {
-            if (checkpoint != 1 || ids.length != 0) revert InvalidExecution();
-            delete positions[order.account];
-            if (tokenAvailable != 0) token.safeTransferFrom(order.account, order.owner, tokenAvailable);
-            if (token.balanceOf(order.account) != tokenBaseline) revert BalanceInvariant();
+            if (checkpoint != 1 || ids.length != 0 || token.balanceOf(order.account) != 0) revert InvalidExecution();
         }
         if (order.flashAmount != 0) USDC.safeTransferFrom(order.account, address(this), order.flashAmount);
         if (available < order.minimumReturn) revert MinimumReturn();
@@ -333,6 +451,7 @@ contract YieldMultiply {
             if (USDC.balanceOf(order.owner) != before + available) revert BalanceInvariant();
         }
         if (USDC.balanceOf(order.account) != usdcBaseline) revert BalanceInvariant();
+        if (!_opening(order.kind)) delete positions[order.account];
         payout = available;
         emit Paid(order.account, order.owner, available);
     }
@@ -374,21 +493,13 @@ contract YieldMultiply {
             matured = matured || p.maturity <= block.timestamp;
         }
         if (latest == 0) revert InvalidExecution();
-        if (opening) {
-            // An exact-input Pump can acquire slightly more TOKEN than the ticks can lock.
-            if (pump) {
-                if (exposure > openingToken || openingToken - exposure > openingToken / 100 + 1)
-                    revert InvalidExecution();
-            } else if (exposure != openingToken) revert InvalidExecution();
-        }
-        if (pump || !matured) {
-            MultiplyPosition memory stored = positions[order.account];
-            uint256 amount = opening ? order.funding : stored.amount;
-            uint256 size = opening ? openingSize : stored.size;
-            uint256 inflows = amount + (pump ? rentalUSDC : size);
-            uint256 outflows = pump ? size : rentalUSDC;
-            if (inflows >= outflows) reserve = inflows - outflows;
-            else if (!matured) revert BalanceInvariant();
-        }
+        if (opening && (pump ? exposure > openingToken : exposure != openingToken)) revert InvalidExecution();
+        MultiplyPosition memory stored = positions[order.account];
+        uint256 amount = opening ? order.funding : stored.amount;
+        uint256 size = opening ? openingSize : stored.size;
+        uint256 inflows = amount + (pump ? rentalUSDC : size);
+        uint256 outflows = pump ? size : rentalUSDC;
+        if (inflows >= outflows) reserve = inflows - outflows;
+        else if (!matured) revert BalanceInvariant();
     }
 }

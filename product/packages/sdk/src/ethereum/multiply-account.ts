@@ -15,30 +15,36 @@ import {
   zeroHash,
   type Address,
   type Hex,
+  type StateOverride,
   type WalletClient,
 } from "viem";
 import { pairKey } from "../registry/addresses.ts";
 import {
-  inspectPositionSafe,
   multiSendAbi,
   packSafeCalls,
-  positionSafeAddress,
-  positionSafeDeployment,
   safeAbi,
   safeDeployment,
-  verifySafeDeployment,
   type SafeCall,
-} from "../safe.ts";
+} from "../safe/core.ts";
+import {
+  inspectPositionSafe,
+  positionSafeAddress,
+  positionSafeDeployment,
+  verifyPositionSafeDeployment,
+} from "../safe/multiply.ts";
 import { protocolAbi } from "./abi.ts";
 import type { EthereumClient } from "./client.ts";
 import { getNetwork, type NetworkChainId } from "./networks.ts";
-import { multiplyAbi, multiplyDeployments } from "./multiply.generated.ts";
+import {
+  morphoDeployments,
+  multiplyAbi,
+  multiplyDeployments,
+} from "./multiply.generated.ts";
 
 export { multiplyAbi };
 export const MULTIPLY_DAYS = 7;
 export const MULTIPLY_TERM = BigInt(MULTIPLY_DAYS * 86400);
 export const MULTIPLY_MAX_RENTALS = 8;
-const PAGE_SIZE = 32n;
 export type MultiplySide = "dump" | "pump";
 export type MultiplyMarket = ReturnType<typeof multiplyMarket>;
 export type MultiplyExecution = Parameters<typeof encodeExecution>[1];
@@ -94,7 +100,7 @@ export async function verifyMultiplyDeployment(
       functionName: "USDC",
     }),
     sdk.verifyDeployment(),
-    verifySafeDeployment(sdk.publicClient, market.chainId, "position"),
+    verifyPositionSafeDeployment(sdk.publicClient, market.chainId),
   ]);
   if (!code || keccak256(code) !== codeHash)
     throw new Error("Unexpected YieldMultiply bytecode");
@@ -145,6 +151,7 @@ export function validateMultiplyRentals(
   );
   if (
     !latest ||
+    rentals.length > MULTIPLY_MAX_RENTALS ||
     position.amount <= 0n ||
     position.size <= 0n ||
     latest.id !== position.index
@@ -181,23 +188,15 @@ export async function readMultiply(
   );
   const account = predictPositionAccount(owner, market);
   const { multiply } = multiplyNetwork(market.chainId);
-  const ids = async () => {
-    const active: bigint[] = [];
-    for (let offset = 0n; ; offset += PAGE_SIZE) {
-      const page = await sdk.publicClient.readContract({
-        address: sdk.address,
-        abi: protocolAbi,
-        functionName: "getUsePositions",
-        args: [account, offset, PAGE_SIZE],
-        blockNumber: block.number,
-      });
-      active.push(...page);
-      if (page.length < PAGE_SIZE) return active;
-    }
-  };
   const [wallet, active, stored] = await Promise.all([
     readPositionAccount(sdk, owner, market, block.number),
-    ids(),
+    sdk.publicClient.readContract({
+      address: sdk.address,
+      abi: protocolAbi,
+      functionName: "getUsePositions",
+      args: [account, 0n, BigInt(MULTIPLY_MAX_RENTALS + 1)],
+      blockNumber: block.number,
+    }),
     multiply
       ? sdk.publicClient.readContract({
           address: multiply,
@@ -245,7 +244,7 @@ export async function readMultiply(
 const executionParam = multiplyAbi.find(
   (item) => item.type === "function" && item.name === "contextHash",
 )!.inputs[0];
-export const multiplyKind = { pump: 0, dump: 1, close: 2, recover: 3 } as const;
+export const multiplyKind = { pump: 0, dump: 1, close: 2 } as const;
 
 export function encodeExecution(
   address: Address,
@@ -332,7 +331,6 @@ export function authorizeMultiply(
   const step = (data: Hex) => multiplyCall(address, data);
   const usdcBaseline =
     state.usdcBalance - (order.prefunded ? order.funding : order.recoveryUSDC);
-  const tokenBaseline = state.tokenBalance - order.recoveryToken;
   const transactions = calls.length ? packSafeCalls(calls) : "0x";
   const batch = [
     step(
@@ -364,21 +362,15 @@ export function authorizeMultiply(
       }),
     ),
     ...calls,
-    ...(order.kind >= multiplyKind.close
-      ? [multiplyApproval(order.token, address, (1n << 256n) - 1n)]
-      : []),
     multiplyApproval(usdc, address, (1n << 256n) - 1n),
     step(
       encodeFunctionData({
         abi: multiplyAbi,
         functionName: "finish",
-        args: [order, usdcBaseline, tokenBaseline],
+        args: [order, usdcBaseline],
       }),
     ),
     multiplyApproval(usdc, address, 0n),
-    ...(order.kind >= multiplyKind.close
-      ? [multiplyApproval(order.token, address, 0n)]
-      : []),
   ];
   const typedData = {
     domain: { chainId, verifyingContract: order.account },
@@ -401,12 +393,13 @@ export function authorizeMultiply(
       nonce: order.nonce,
     },
   } as const;
+  const safeTxHash = hashTypedData(typedData);
   const approval = multiplyCall(
     order.account,
     encodeFunctionData({
       abi: safeAbi,
       functionName: "approveHash",
-      args: [hashTypedData(typedData)],
+      args: [safeTxHash],
     }),
   );
   const approvedSignature = concatHex([
@@ -414,14 +407,18 @@ export function authorizeMultiply(
     zeroHash,
     "0x01",
   ]);
+  const signedOrder = { ...order };
+  const execute = (signature: Hex) =>
+    encodeExecution(address, signedOrder, transactions, signature);
   return {
     approval,
     approvedSignature,
+    approvedExecution: execute(approvedSignature),
+    safeTxHash,
     typedData,
-    execute: (signature: Hex) =>
-      encodeExecution(address, order, transactions, signature),
+    execute,
     sign: (wallet: WalletClient) =>
-      wallet.signTypedData({ ...typedData, account: order.owner }),
+      wallet.signTypedData({ ...typedData, account: signedOrder.owner }),
   };
 }
 
@@ -438,12 +435,76 @@ export function multiplyContractSignature(owner: Address, signature: Hex) {
 
 export type MultiplyAuthorization = ReturnType<typeof authorizeMultiply>;
 
+function balanceSlot(owner: Address, slot: bigint) {
+  return keccak256(
+    encodeAbiParameters(
+      [{ type: "address" }, { type: "uint256" }],
+      [owner, slot],
+    ),
+  );
+}
+
+/** Match the configured USD token's packed or plain balance mapping against Morpho's actual balance. */
+export async function findMultiplyFundingSlot(
+  sdk: EthereumClient,
+  market: MultiplyMarket,
+  blockNumber: bigint,
+) {
+  const address = market.quoteToken;
+  const holder = morphoDeployments[market.chainId];
+  const actual = await sdk.publicClient.readContract({
+    address,
+    abi: erc20Abi,
+    functionName: "balanceOf",
+    args: [holder],
+    blockNumber,
+  });
+  if (actual === 0n) throw new Error("Simulation funding unavailable");
+  const slots = await Promise.all(
+    Array.from({ length: 16 }, async (_, index) => {
+      const slot = BigInt(index);
+      const value = await sdk.publicClient.getStorageAt({
+        address,
+        slot: balanceSlot(holder, slot),
+        blockNumber,
+      });
+      return value && BigInt(value) === actual ? slot : undefined;
+    }),
+  );
+  const matches = slots.filter((slot) => slot !== undefined);
+  if (matches.length !== 1) throw new Error("Simulation funding unavailable");
+  return matches[0];
+}
+
+export function simulateMultiplyFunding(
+  state: MultiplyState,
+  slot: bigint,
+  funding: bigint,
+): StateOverride {
+  return [
+    {
+      address: state.market.quoteToken,
+      stateDiff: [
+        {
+          slot: balanceSlot(state.owner, slot),
+          value: toHex(funding, { size: 32 }),
+        },
+      ],
+    },
+  ];
+}
+
 export async function simulateMultiplyExecution(
   sdk: EthereumClient,
   address: Address,
   state: MultiplyState,
   auth: MultiplyAuthorization,
   preparation: readonly SafeCall[],
+  options: {
+    stateOverrides?: StateOverride;
+    replay?: readonly SafeCall[];
+    readAfter?: readonly SafeCall[];
+  } = {},
 ) {
   const { owner, market, account } = state;
   const balance = multiplyCall(
@@ -462,29 +523,25 @@ export async function simulateMultiplyExecution(
       args: [account],
     }),
   );
-  const execution = auth.execute(auth.approvedSignature);
+  const calls = [...preparation, auth.approval, auth.approvedExecution];
+  const replay = options.replay ?? [];
+  const readAfter = options.readAfter ?? [];
   const simulation = await sdk.publicClient.simulateCalls({
     account: owner,
     blockNumber: state.block.number,
     validation: false,
-    calls: [
-      balance,
-      ...preparation,
-      auth.approval,
-      execution,
-      balance,
-      position,
-    ],
+    stateOverrides: options.stateOverrides,
+    calls: [...replay, balance, ...calls, balance, position, ...readAfter],
   });
   for (const result of simulation.results)
     if (result.status === "failure") throw result.error;
-  const results = simulation.results.map((result) =>
-    result.status === "success" ? result.data : "0x",
-  );
+  const results = simulation.results
+    .slice(replay.length)
+    .map((result) => (result.status === "success" ? result.data : "0x"));
   const amount = decodeFunctionResult({
     abi: multiplyAbi,
     functionName: "execute",
-    data: results.at(-3)!,
+    data: results[calls.length],
   });
   const before = decodeFunctionResult({
     abi: erc20Abi,
@@ -494,21 +551,23 @@ export async function simulateMultiplyExecution(
   const after = decodeFunctionResult({
     abi: erc20Abi,
     functionName: "balanceOf",
-    data: results.at(-2)!,
+    data: results[calls.length + 1],
   });
   const [committed, size, index] = decodeFunctionResult({
     abi: multiplyAbi,
     functionName: "positions",
-    data: results.at(-1)!,
+    data: results[calls.length + 2],
   });
   return {
     returnAmount: amount,
     ownerDelta: after - before,
+    ownerBalanceBefore: before,
     position: { amount: committed, size, index },
     gas: simulation.results
-      .slice(1, -2)
+      .slice(replay.length + 1, replay.length + 1 + calls.length)
       .reduce((sum, result) => sum + result.gasUsed, 0n),
     blockNumber: state.block.number,
     timestamp: simulation.block.timestamp,
+    reads: results.slice(calls.length + 3),
   };
 }

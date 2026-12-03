@@ -1,5 +1,5 @@
 import { PRODUCT_MARKET } from "@yld-cx/sdk";
-import { getNetwork } from "@yld-cx/sdk/ethereum";
+import { getNetwork, type MultiplyMarket } from "@yld-cx/sdk/ethereum";
 import { pairKey } from "@yld-cx/sdk/registry";
 
 export const QUERY_NAMES = {
@@ -17,7 +17,14 @@ export const QUERY_NAMES = {
   agentWallets: "agent-wallets",
   agentWalletSigner: "agent-wallet-signer",
   agentWalletDeposit: "agent-wallet-deposit",
+  multiplyPosition: "multiply-position",
+  multiplyLiquidity: "multiply-liquidity",
+  multiplyMaximum: "multiply-maximum",
+  multiplySelected: "multiply-selected",
+  multiplyClose: "multiply-close",
 } as const;
+
+type MultiplyMarketKey = Pick<MultiplyMarket, "chainId" | "key">;
 
 function canonicalKey(network: string, key: string) {
   if (!key) return key; // Disabled Open Market query while selecting tokens.
@@ -117,6 +124,56 @@ export const queryKeys = {
       canonicalKey(network, key),
       tickId?.toString(),
       amount.toString(),
+    ] as const,
+  multiplyPosition: ({ chainId, key }: MultiplyMarketKey, owner?: string) =>
+    [QUERY_NAMES.multiplyPosition, chainId, key, owner] as const,
+  multiplyLiquidity: ({ chainId, key }: MultiplyMarketKey, baseTick?: number) =>
+    [QUERY_NAMES.multiplyLiquidity, chainId, key, baseTick] as const,
+  multiplyMaximum: (
+    { chainId, key }: MultiplyMarketKey,
+    owner: string | undefined,
+    amount: bigint,
+    blockNumber?: bigint,
+    realOwner?: string,
+  ) =>
+    [
+      QUERY_NAMES.multiplyMaximum,
+      chainId,
+      key,
+      owner,
+      amount.toString(),
+      blockNumber?.toString(),
+      realOwner,
+    ] as const,
+  multiplySelected: (
+    { chainId, key }: MultiplyMarketKey,
+    owner: string | undefined,
+    amount: bigint,
+    multiplier: number,
+    blockNumber?: bigint,
+    realOwner?: string,
+  ) =>
+    [
+      QUERY_NAMES.multiplySelected,
+      chainId,
+      key,
+      owner,
+      amount.toString(),
+      multiplier,
+      blockNumber?.toString(),
+      realOwner,
+    ] as const,
+  multiplyClose: (
+    { chainId, key }: MultiplyMarketKey,
+    owner?: string,
+    index?: bigint,
+  ) =>
+    [
+      QUERY_NAMES.multiplyClose,
+      chainId,
+      key,
+      owner,
+      index?.toString(),
     ] as const,
   portfolio: (network: string, owner?: string) =>
     [

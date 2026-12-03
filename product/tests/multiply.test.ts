@@ -2,26 +2,37 @@ import { describe, expect, it, vi } from "vitest";
 import {
   encodeAbiParameters,
   encodeFunctionData,
+  encodeFunctionResult,
+  erc20Abi,
   getAddress,
   parseAbi,
   parseAbiParameters,
   zeroAddress,
+  type WalletClient,
 } from "viem";
 import {
   accruedMultiplyYield,
+  authorizeMultiply,
   MultiplyClient,
+  multiplyAbi,
+  multiplyApproval,
+  multiplyKind,
   multiplyMarket,
   predictPositionAccount,
   resolverChainConfig,
+  simulateMultiplyExecution,
   validateMultiplyRentals,
   type EthereumClient,
+  type MultiplyClose,
+  type MultiplyState,
 } from "@yld-cx/sdk/ethereum";
 import {
+  CLASSIC_ROUTING,
   minimumSwapOutput,
   ROUTE_VERSION,
   swapNetwork,
 } from "@yld-cx/sdk/uniswap";
-import { predictAgentWallet } from "@yld-cx/sdk/safe";
+import { predictAgentWallet, type SafeCall } from "@yld-cx/sdk/safe";
 import { defaultMultiplyPath, parseMultiplyRoute } from "@/lib/multiply-route";
 import { registry } from "@/lib/registry";
 
@@ -29,6 +40,131 @@ const owner = "0x00000000000000000000000000000000000000a1" as const;
 const cbBTC = "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf";
 const market = multiplyMarket("base", cbBTC);
 const account = predictPositionAccount(owner, market);
+
+it("revalidates and submits the same prepared Multiply strategy", async () => {
+  const executor = "0x00000000000000000000000000000000000000a2";
+  const snapshot: MultiplyState = {
+    account,
+    owner,
+    market,
+    block: { number: 10n } as MultiplyState["block"],
+    deployed: true,
+    nonce: 1n,
+    usdcBalance: 0n,
+    tokenBalance: 0n,
+    position: { amount: 5n, size: 10n, index: 1n },
+    rentals: [],
+    side: null,
+    maturity: null,
+    valid: false,
+  };
+  const order = {
+    account,
+    owner,
+    token: market.token,
+    nonce: snapshot.nonce,
+    deadline: BigInt(Math.floor(Date.now() / 1000) + 60),
+    flashAmount: 0n,
+    funding: 0n,
+    recoveryUSDC: 0n,
+    recoveryToken: 0n,
+    minimumReturn: 1n,
+    kind: multiplyKind.close,
+    prefunded: false,
+  };
+  const calls = [multiplyApproval(market.token, executor, 0n)];
+  const preparation: SafeCall[] = [];
+  const authorization = authorizeMultiply(executor, snapshot, order, calls);
+  const balance = (amount: bigint) =>
+    encodeFunctionResult({
+      abi: erc20Abi,
+      functionName: "balanceOf",
+      result: amount,
+    });
+  const simulateCalls = vi.fn(
+    async (_: { blockNumber: bigint; calls: SafeCall[] }) => ({
+      block: { timestamp: 100n },
+      results: [
+        balance(4n),
+        "0x",
+        encodeFunctionResult({
+          abi: multiplyAbi,
+          functionName: "execute",
+          result: 3n,
+        }),
+        balance(7n),
+        encodeFunctionResult({
+          abi: multiplyAbi,
+          functionName: "positions",
+          result: [0n, 0n, 0n],
+        }),
+      ].map((data) => ({ status: "success", gasUsed: 1n, data })),
+    }),
+  );
+  const approvedHashes = vi.fn().mockResolvedValue(0n);
+  const sdk = {
+    publicClient: {
+      simulateCalls,
+      getCode: vi.fn().mockResolvedValue(undefined),
+      readContract: approvedHashes,
+    },
+  } as unknown as EthereumClient;
+  const client = new MultiplyClient(sdk, market, async () => {
+    throw new Error("Resubmission must use the prepared route");
+  });
+  const result = await simulateMultiplyExecution(
+    sdk,
+    executor,
+    snapshot,
+    authorization,
+    preparation,
+  );
+  const plan: MultiplyClose = {
+    kind: "close",
+    protectedReturn: true,
+    address: executor,
+    state: snapshot,
+    order,
+    calls,
+    preparation,
+    authorization,
+    simulation: result,
+    pnl: -2n,
+  };
+  const latest = vi.spyOn(client, "readMultiply").mockResolvedValue({
+    ...snapshot,
+    block: { ...snapshot.block, number: 11n },
+  });
+  const submission = await client.prepareSubmission(plan);
+  await submission.revalidate();
+
+  const signature = `0x${"1".repeat(130)}` as const;
+  const signTypedData = vi.fn().mockResolvedValue(signature);
+  const wallet = { signTypedData } as unknown as WalletClient;
+  const batch = await submission.calls(wallet, true);
+  expect(batch).toEqual(simulateCalls.mock.calls[0][0].calls.slice(1, -2));
+  expect(batch).toEqual(simulateCalls.mock.calls[1][0].calls.slice(1, -2));
+  expect(simulateCalls.mock.calls[1][0].blockNumber).toBe(11n);
+  expect(signTypedData).not.toHaveBeenCalled();
+  expect(approvedHashes).toHaveBeenCalledWith(
+    expect.objectContaining({ args: [owner, authorization.safeTxHash] }),
+  );
+  expect(await submission.calls(wallet, false)).toEqual([
+    authorization.execute(signature),
+  ]);
+  expect(signTypedData).toHaveBeenCalledWith({
+    ...authorization.typedData,
+    account: owner,
+  });
+
+  latest.mockResolvedValue({ ...snapshot, nonce: 2n });
+  await expect(submission.revalidate()).rejects.toThrow(
+    "Position Account changed",
+  );
+  await expect(
+    client.prepareSubmission({ ...plan, protectedReturn: false }),
+  ).rejects.toThrow("minimum return");
+});
 
 function rental(id: bigint, side: "pump" | "dump", user = account) {
   return {
@@ -59,7 +195,7 @@ function rental(id: bigint, side: "pump" | "dump", user = account) {
 }
 
 describe("Multiply identity and reconstruction", () => {
-  it("prefers the listed WETH market and otherwise uses the first listed market in the quote currency", () => {
+  it("uses the first eligible market in Yield List order", () => {
     const network = "eip155:8453";
     const weth = resolverChainConfig[8453].wrappedNative;
     const wrappedMarket = registry.getMarket(network, weth, market.quoteToken)!;
@@ -71,14 +207,14 @@ describe("Multiply identity and reconstruction", () => {
     const lookup = vi
       .spyOn(registry, "getMarketsByToken")
       .mockReturnValueOnce([bitcoinMarket, wrappedMarket])
-      .mockReturnValueOnce([bitcoinMarket])
+      .mockReturnValueOnce([wrappedMarket, bitcoinMarket])
       .mockReturnValueOnce([]);
-    const preferred = defaultMultiplyPath("base");
-    const fallback = defaultMultiplyPath("base");
+    const bitcoinFirst = defaultMultiplyPath("base");
+    const wrappedFirst = defaultMultiplyPath("base");
     const empty = defaultMultiplyPath("base");
     lookup.mockRestore();
-    expect(preferred).toBe(`/multiply/base/${weth}`);
-    expect(fallback).toBe(`/multiply/base/${cbBTC}`);
+    expect(bitcoinFirst).toBe(`/multiply/base/${cbBTC}`);
+    expect(wrappedFirst).toBe(`/multiply/base/${weth}`);
     expect(empty).toBeUndefined();
   });
 
@@ -192,7 +328,7 @@ describe("Multiply rental routing", () => {
       ]);
       return {
         chainId: input.chainId,
-        mode: input.mode,
+        swapper: input.swapper,
         tokenIn: input.tokenIn,
         tokenOut: input.tokenOut,
         amountIn: input.amount,
@@ -202,7 +338,7 @@ describe("Multiply rental routing", () => {
         quotedAt: Date.now(),
         expiresAt: input.deadline! * 1000,
         routeId: "test",
-        routing: "CLASSIC",
+        routing: CLASSIC_ROUTING,
         transaction: {
           chainId: input.chainId,
           to: swapNetwork(input.chainId)!.router,

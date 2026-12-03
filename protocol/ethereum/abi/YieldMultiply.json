@@ -185,6 +185,123 @@
   {
     "inputs": [
       {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "account",
+            "type": "address"
+          },
+          {
+            "internalType": "address",
+            "name": "owner",
+            "type": "address"
+          },
+          {
+            "internalType": "address",
+            "name": "token",
+            "type": "address"
+          },
+          {
+            "internalType": "uint256",
+            "name": "nonce",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "deadline",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "flashAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "funding",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "minimumReturn",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "recoveryUSDC",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "recoveryToken",
+            "type": "uint256"
+          },
+          {
+            "internalType": "enum YieldMultiply.Kind",
+            "name": "kind",
+            "type": "uint8"
+          },
+          {
+            "internalType": "bool",
+            "name": "prefunded",
+            "type": "bool"
+          }
+        ],
+        "internalType": "struct YieldMultiply.Execution",
+        "name": "order",
+        "type": "tuple"
+      },
+      {
+        "internalType": "address",
+        "name": "router",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "permit2",
+        "type": "address"
+      },
+      {
+        "components": [
+          {
+            "internalType": "bytes",
+            "name": "path",
+            "type": "bytes"
+          },
+          {
+            "internalType": "uint256[]",
+            "name": "hopFloors",
+            "type": "uint256[]"
+          },
+          {
+            "internalType": "uint256",
+            "name": "amountOut",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "maximumIn",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "v3",
+            "type": "bool"
+          }
+        ],
+        "internalType": "struct YieldMultiply.RepaymentLeg[]",
+        "name": "legs",
+        "type": "tuple[]"
+      }
+    ],
+    "name": "buyRepayment",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "bytes32",
         "name": "hash",
         "type": "bytes32"
@@ -453,11 +570,6 @@
         "internalType": "uint256",
         "name": "usdcBaseline",
         "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "tokenBaseline",
-        "type": "uint256"
       }
     ],
     "name": "finish",
@@ -590,6 +702,118 @@
       }
     ],
     "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "account",
+            "type": "address"
+          },
+          {
+            "internalType": "address",
+            "name": "owner",
+            "type": "address"
+          },
+          {
+            "internalType": "address",
+            "name": "token",
+            "type": "address"
+          },
+          {
+            "internalType": "uint256",
+            "name": "nonce",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "deadline",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "flashAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "funding",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "minimumReturn",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "recoveryUSDC",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "recoveryToken",
+            "type": "uint256"
+          },
+          {
+            "internalType": "enum YieldMultiply.Kind",
+            "name": "kind",
+            "type": "uint8"
+          },
+          {
+            "internalType": "bool",
+            "name": "prefunded",
+            "type": "bool"
+          }
+        ],
+        "internalType": "struct YieldMultiply.Execution",
+        "name": "order",
+        "type": "tuple"
+      },
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "router",
+            "type": "address"
+          },
+          {
+            "internalType": "bytes",
+            "name": "path",
+            "type": "bytes"
+          },
+          {
+            "internalType": "uint256[]",
+            "name": "hopFloors",
+            "type": "uint256[]"
+          },
+          {
+            "internalType": "uint256",
+            "name": "quotedAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "minimumOut",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "v3",
+            "type": "bool"
+          }
+        ],
+        "internalType": "struct YieldMultiply.SurplusSwap",
+        "name": "swap",
+        "type": "tuple"
+      }
+    ],
+    "name": "sellSurplus",
+    "outputs": [],
+    "stateMutability": "nonpayable",
     "type": "function"
   }
 ]

@@ -37,6 +37,7 @@ import {
   type PublicClient,
 } from "viem";
 import {
+  CLASSIC_ROUTING,
   DEFAULT_SWAP_SLIPPAGE,
   ROUTE_VERSION,
   permit2Abi,
@@ -134,14 +135,14 @@ function validateExternalPlan(
     const { exactPermit } = validateAgentSwap(
       {
         chainId,
-        mode: "wallet-router",
+        swapper: account,
         tokenIn: market.asset.address,
         tokenOut: market.quote.address,
         amountIn: amount,
         minimumAmountOut: details.minimumAmountOut,
         estimatedAmountOut: details.estimatedAmountOut,
         routeVersion: ROUTE_VERSION,
-        routing: "CLASSIC",
+        routing: CLASSIC_ROUTING,
         quotedAt: 0,
         expiresAt: prepared.expiresAt,
         routeId: "",
@@ -149,7 +150,6 @@ function validateExternalPlan(
       },
       {
         chainId,
-        mode: "wallet-router",
         tokenIn: market.asset.address,
         tokenOut: market.quote.address,
         amount,

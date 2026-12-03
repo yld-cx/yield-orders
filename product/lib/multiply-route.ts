@@ -16,15 +16,7 @@ export function multiplyPath(network: string, token: string) {
 export function defaultMultiplyPath(network: NetworkSlug) {
   const { chain, id } = getNetwork(network);
   const { usdToken: quote } = multiplyNetwork(chain.id);
-
-  const wrappedNative =
-    resolverChainConfig[chain.id].wrappedNative.toLowerCase();
-  const markets = registry.getMarketsByToken(id, quote);
-  const market =
-    markets.find(
-      ({ token0, token1 }) =>
-        token0.address === wrappedNative || token1.address === wrappedNative,
-    ) ?? markets[0];
+  const [market] = registry.getMarketsByToken(id, quote);
   if (!market) return;
 
   const token =

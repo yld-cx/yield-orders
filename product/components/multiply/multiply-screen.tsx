@@ -4,17 +4,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, ChevronDown, Share2 } from "lucide-react";
-import {
-  formatUnits,
-  getAddress,
-  hashTypedData,
-  isAddressEqual,
-  type Address,
-} from "viem";
+import { formatUnits, getAddress, isAddressEqual, type Address } from "viem";
 import { useConnection } from "wagmi";
-import { safeAbi } from "@yld-cx/sdk/safe";
 import {
-  decimalFraction,
   explainError,
   formatRatio,
   getNetwork,
@@ -22,15 +14,13 @@ import {
   MultiplyClient,
   multiplyNetwork,
   multiplyPayout,
-  readMultiply,
-  simulateMultiplyExecution,
   tokenAmount,
-  type MultiplyClose,
   type MultiplyMarket,
   type MultiplyPlan,
   type MultiplySide,
 } from "@yld-cx/sdk/ethereum";
 import { Button } from "@yld-cx/ui/components/ui/button";
+import { Skeleton } from "@yld-cx/ui/components/ui/skeleton";
 import { Switch } from "@yld-cx/ui/components/ui/switch";
 import {
   InputGroup,
@@ -60,8 +50,8 @@ import {
   multiplyTokenFallback,
   parseMultiplyRoute,
 } from "@/lib/multiply-route";
-import { displayReference, type MarketReference } from "@/lib/market-reference";
-import { amountText, timestampText } from "@/lib/utils";
+import { type MarketReference } from "@/lib/market-reference";
+import { amountText, shortAddress, timestampText } from "@/lib/utils";
 import { swapRequest } from "@/lib/swap-flow";
 import { queryKeys } from "@/lib/query-keys";
 import { marketPath, ORIGIN } from "@/lib/registry";
@@ -76,20 +66,11 @@ const directionStyle = {
 const minimum = 2;
 const defaultAmount = 1;
 
-type VirtualPlay = {
-  side: MultiplySide;
-  amount: string;
-  multiplier: number;
-  entry: string;
-  maturity: number;
-  result?: string;
-};
+type Preview = Awaited<ReturnType<MultiplyClient["previewMultiply"]>>;
 type Result = {
   side: MultiplySide | null;
   amount: bigint;
-  size: bigint;
   returned: bigint;
-  mode: "confirmed" | "virtual" | "simulated";
 };
 
 function ratioText(n: bigint, d: bigint, precision = 2) {
@@ -111,39 +92,6 @@ function timeLeft(maturity: bigint, now: number) {
   if (seconds >= 3600)
     return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
-function readVirtual(key: string): VirtualPlay | null {
-  try {
-    const play = JSON.parse(
-      localStorage.getItem(key) ?? "null",
-    ) as VirtualPlay | null;
-    if (
-      !play ||
-      !["dump", "pump"].includes(play.side) ||
-      !/^[1-9]\d{0,29}$/.test(play.amount) ||
-      !Number.isSafeInteger(play.multiplier) ||
-      play.multiplier < minimum ||
-      !Number.isSafeInteger(play.maturity) ||
-      decimalFraction(play.entry)[0] <= 0n ||
-      (play.result !== undefined && !/^\d{1,100}$/.test(play.result))
-    )
-      return null;
-    return play;
-  } catch {
-    return null;
-  }
-}
-
-function virtualValue(play: VirtualPlay, price: string) {
-  const amount = BigInt(play.amount);
-  const [entry, entryScale] = decimalFraction(play.entry);
-  const [now, nowScale] = decimalFraction(price);
-  const move = now * entryScale - entry * nowScale;
-  const pnl =
-    (amount * BigInt(play.multiplier) * (play.side === "pump" ? move : -move)) /
-    (entry * nowScale);
-  return amount + pnl < 0n ? 0n : amount + pnl;
 }
 
 function MarketSelector({
@@ -186,7 +134,7 @@ function MarketSelector({
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Select token</DialogTitle>
+          <DialogTitle>Choose a token</DialogTitle>
           <DialogDescription className="sr-only">
             Choose the token for your Multiply play.
           </DialogDescription>
@@ -262,13 +210,12 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
   const [lock, setLock] = useState(false);
   const [now, setNow] = useState(0);
   const [feedback, setFeedback] = useState("");
-  const [play, setPlay] = useState<VirtualPlay | null>(null);
+  const [preview, setPreview] = useState<Preview>();
   const [completed, setCompleted] = useState<{
     owner: Address;
     result: Result;
   }>();
   const [shared, setShared] = useState(false);
-  const storageKey = `yld:virtual-multiply:${market.chainId}:${market.key}`;
   useEffect(() => {
     const bytes = crypto.getRandomValues(new Uint8Array(20));
     const owner = getAddress(
@@ -276,7 +223,6 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     );
     const first = setTimeout(() => {
       setQuoteOwner(owner);
-      setPlay(readVirtual(storageKey));
       setNow(Math.floor(Date.now() / 1000));
     }, 0);
     const timer = setInterval(
@@ -287,7 +233,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
       clearTimeout(first);
       clearInterval(timer);
     };
-  }, [storageKey]);
+  }, [market.chainId, market.key]);
 
   const marketRead = useMarket(market.network, market.key);
   const metadata = marketRead.market;
@@ -301,7 +247,9 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     (isAddressEqual(metadata.token0.address as Address, market.quoteToken)
       ? metadata.token0
       : metadata.token1);
-  const symbol = token?.symbol ?? multiplyTokenFallback(market) ?? "Token";
+  const symbol = token?.symbol || multiplyTokenFallback(market);
+  const tokenLabel = symbol ?? shortAddress(market.token);
+  const loadingSymbol = !symbol && marketRead.isPending;
   const quoteSymbol = deployment.usdSymbol;
   const decimals = quote?.decimals ?? 6;
   let amount = 0n;
@@ -309,7 +257,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     amount = tokenAmount(preset === 10 ? custom : String(preset), decimals);
   } catch {}
   const state = useQuery({
-    queryKey: ["multiply-position", market.chainId, market.key, realOwner],
+    queryKey: queryKeys.multiplyPosition(market, realOwner),
     queryFn: () => client.readMultiply(realOwner!),
     enabled: !!realOwner,
     retry: false,
@@ -319,25 +267,28 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
   const positionRead = realOwner ? state.data : undefined;
   const invalid = !!positionRead?.rentals.length && !positionRead.valid;
   const active = positionRead?.valid ? positionRead : undefined;
-  const recovery =
+  const settled =
     positionRead?.deployed &&
     !positionRead.rentals.length &&
+    positionRead.position.amount > 0n &&
     (positionRead.usdcBalance > 0n || positionRead.tokenBalance > 0n);
   const result =
-    realOwner && completed?.owner === realOwner
-      ? completed.result
-      : virtual && play?.result !== undefined
-        ? {
-            side: play.side,
-            amount: BigInt(play.amount),
-            size: BigInt(play.amount) * BigInt(play.multiplier),
-            returned: BigInt(play.result),
-            mode: "virtual" as const,
-          }
-        : undefined;
-  const virtualActive =
-    virtual && play && play.result === undefined ? play : null;
-  const opening = !invalid && !active && !recovery && !result && !virtualActive;
+    realOwner && completed?.owner === realOwner ? completed.result : undefined;
+  const opening = !invalid && !active && !settled && !result;
+  const [quotedSelection, setQuotedSelection] = useState({
+    amount: 0n,
+    multiplier: minimum,
+  });
+  useEffect(() => {
+    const timer = setTimeout(
+      () => setQuotedSelection({ amount, multiplier }),
+      300,
+    );
+    return () => clearTimeout(timer);
+  }, [amount, multiplier]);
+  const selectionReady =
+    amount === quotedSelection.amount &&
+    multiplier === quotedSelection.multiplier;
   const owner = realOwner ?? quoteOwner;
   const price = useQuery({
     queryKey: queryKeys.reference(market.network, market.key),
@@ -352,62 +303,50 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
       if (!response.ok) throw new Error("Market price unavailable");
       return response.json();
     },
-    enabled: virtual || opening,
+    enabled: opening && onchainDeployed,
     retry: false,
     staleTime: 30_000,
-    refetchInterval: virtualActive ? 30_000 : false,
     refetchIntervalInBackground: false,
   });
   const reference = price.data;
-  const referencePrice =
-    reference &&
-    (reference.price.amm || reference.price.meta) &&
-    reference.baseToken &&
-    reference.quoteToken &&
-    displayReference(
-      reference,
-      reference.baseToken.toLowerCase() === market.quoteToken.toLowerCase(),
-      reference.price.amm ? "amm" : "meta",
-    );
-
   const liquidity = useQuery({
-    queryKey: [
-      "multiply-liquidity",
-      market.chainId,
-      market.key,
+    queryKey: queryKeys.multiplyLiquidity(
+      market,
       reference?.baseTick ?? metadata?.baseTick,
-    ],
+    ),
     queryFn: () =>
       client.discoverRentals({
         baseTick: reference?.baseTick ?? metadata!.baseTick,
         stepTicks: metadata!.stepTicks,
       }),
-    enabled: opening && !!metadata && !!marketRead.pair.data?.[3],
+    enabled:
+      opening && onchainDeployed && !!metadata && !!marketRead.pair.data?.[3],
     staleTime: 30_000,
     refetchInterval: 60_000,
     refetchIntervalInBackground: false,
     retry: false,
   });
   const maximum = useQuery({
-    queryKey: [
-      "multiply-maximum",
-      market.chainId,
-      market.key,
+    queryKey: queryKeys.multiplyMaximum(
+      market,
       owner,
-      amount.toString(),
-      liquidity.data?.block.number.toString(),
+      quotedSelection.amount,
+      liquidity.data?.block.number,
       realOwner,
-    ],
+    ),
     queryFn: () =>
       client.quoteMaxMultiplier(
-        { owner: owner!, market, amount },
+        { owner: owner!, market, amount: quotedSelection.amount },
         liquidity.data!,
-        realOwner ? (quote) => client.quoteMultiply(quote) : undefined,
+        realOwner
+          ? (quote) => client.quoteMultiply(quote)
+          : (quote) => client.previewMultiply(quote, false),
       ),
     enabled:
       opening &&
+      onchainDeployed &&
       !!owner &&
-      amount > 0n &&
+      quotedSelection.amount > 0n &&
       !!liquidity.data &&
       (!realOwner || (!!positionRead && !state.isError)),
     staleTime: 60_000,
@@ -420,20 +359,19 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
   );
   const selectedSize = amount * BigInt(multiplier);
   const selected = useQuery({
-    queryKey: [
-      "multiply-selected",
-      market.chainId,
-      market.key,
+    queryKey: queryKeys.multiplySelected(
+      market,
       owner,
-      amount.toString(),
+      amount,
       multiplier,
-      liquidity.data?.block.number.toString(),
+      liquidity.data?.block.number,
       realOwner,
-    ],
+    ),
     queryFn: async () => {
       const check = async (side: MultiplySide) => {
         const limits = maximum.data?.[side];
-        if (!limits || multiplier > limits.maximum) return false;
+        if (!limits || multiplier > limits.bound || multiplier > maxMultiplier)
+          return false;
         if (limits.executable.includes(multiplier)) return true;
         try {
           const route = await client.quoteOpeningRoute(
@@ -441,6 +379,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
             liquidity.data!,
           );
           if (realOwner) await client.quoteMultiply(route);
+          else await client.previewMultiply(route, false);
           return true;
         } catch {
           return false;
@@ -451,6 +390,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     },
     enabled:
       opening &&
+      selectionReady &&
       !!owner &&
       !!liquidity.data &&
       !!maximum.data &&
@@ -459,15 +399,13 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     retry: false,
   });
   const closeValue = useQuery({
-    queryKey: [
-      "multiply-close",
-      market.chainId,
-      market.key,
+    queryKey: queryKeys.multiplyClose(
+      market,
       realOwner,
-      active?.position.index.toString(),
-    ],
-    queryFn: () => client.simulateClose(realOwner!),
-    enabled: !!realOwner && (!!active || !!recovery) && !lock && !state.isError,
+      positionRead?.position.index,
+    ),
+    queryFn: () => client.simulateClose(realOwner!, positionRead),
+    enabled: !!realOwner && (!!active || !!settled) && !lock && !state.isError,
     staleTime: refreshMs,
     refetchInterval: refreshMs,
     refetchIntervalInBackground: false,
@@ -484,34 +422,13 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     void closeValue.refetch();
   };
 
-  function updateVirtual(next: VirtualPlay | null) {
-    setPlay(next);
-    try {
-      if (next) localStorage.setItem(storageKey, JSON.stringify(next));
-      else localStorage.removeItem(storageKey);
-    } catch {}
-  }
-  async function share(current?: Result) {
+  async function share() {
     setShared(false);
     const url = `${ORIGIN}${multiplyPath(market.network, market.token)}`;
-    const directional = current?.side
-      ? ` · ${current.side === "pump" ? "Pump" : "Dump"} · ${ratioText(current.size, current.amount)}×`
-      : "";
-    const status =
-      current?.mode === "confirmed"
-        ? "Confirmed result"
-        : current?.mode === "virtual"
-          ? "Virtual simulation"
-          : "Simulated onchain PnL";
-    const pnl =
-      current && current.amount > 0n
-        ? current.returned - current.amount
-        : undefined;
-    const text = `${symbol}${directional}${pnl === undefined ? "" : `\n${status} · ${signed(pnl)}${ratioText(pnl * 100n, current!.amount, 1)}%`}\n\nPlay the yld.cx way 👑\n\n${url}`;
     try {
-      if (navigator.share) await navigator.share({ text });
+      if (navigator.share) await navigator.share({ url });
       else {
-        await navigator.clipboard.writeText(text);
+        await navigator.clipboard.writeText(url);
         setShared(true);
       }
     } catch (error) {
@@ -521,24 +438,16 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
   }
 
   async function walletAction(
-    plan: MultiplyPlan | MultiplyClose,
+    plan: MultiplyPlan,
   ): Promise<PreparedWalletAction> {
-    const {
-      state: snapshot,
-      address,
-      order,
-      preparation,
-      authorization,
-      simulation,
-    } = plan;
-    const isOpen = "opening" in plan;
+    const { state: snapshot, address, order, simulation } = plan;
+    const isOpen = plan.kind === "open";
     const values = isOpen ? simulation.position : snapshot.position;
     const openingMaturity = simulation.timestamp + MULTIPLY_TERM;
-    const [gasPrice, code] = await Promise.all([
+    const [gasPrice, submission] = await Promise.all([
       sdk.publicClient.getGasPrice().catch(() => undefined),
-      sdk.publicClient.getCode({ address: snapshot.owner }),
+      client.prepareSubmission(plan),
     ]);
-    const contractOwner = !!code && code !== "0x";
 
     const settlingBalances = !isOpen && snapshot.rentals.length === 0;
     const details = [
@@ -562,7 +471,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
               value:
                 plan.opening.input.side === "pump"
                   ? `${amountText(plan.opening.fullYield, decimals)} ${quoteSymbol}`
-                  : `${amountText(plan.opening.fullYield, token?.decimals ?? 0)} ${symbol}`,
+                  : `${amountText(plan.opening.fullYield, token?.decimals ?? 0)} ${tokenLabel}`,
             },
             { label: "Capital at risk", value: money(order.funding, decimals) },
           ]
@@ -579,7 +488,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
               value: money(order.recoveryUSDC, decimals),
             },
             {
-              label: `Remaining ${symbol}`,
+              label: `Remaining ${tokenLabel}`,
               value: amountText(order.recoveryToken, token?.decimals ?? 0),
             },
           ]
@@ -602,76 +511,27 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
             : `${formatUnits(simulation.gas * gasPrice, 18)} ${getNetwork(market.network).chain.nativeCurrency.symbol}`,
       },
     ];
-    const assertLive = () => {
-      if (BigInt(Math.floor(Date.now() / 1000)) >= order.deadline)
-        throw new Error("Quote expired. Review a fresh quote.");
-    };
     return {
+      ...submission,
       kind: "prepared-wallet",
       owner: snapshot.owner,
       details,
       explanation: isOpen
         ? "Close by repaying Asset and accrued Yield before maturity. At expiry, the rental settles and the Locked Quote goes to liquidity providers."
-        : snapshot.rentals.length
-          ? `Closing repays open rentals or settles matured rentals and returns the available ${quoteSymbol} to your wallet.`
-          : "Return these remaining market balances to your wallet. When a token swap is unavailable, you receive the remaining tokens directly.",
-      requiresBatch: preparation.length > 0 || contractOwner,
-      revalidate: async () => {
-        assertLive();
-        const latest = await readMultiply(sdk, snapshot.owner, market);
-        if (
-          latest.nonce !== snapshot.nonce ||
-          latest.usdcBalance !== snapshot.usdcBalance ||
-          latest.tokenBalance !== snapshot.tokenBalance ||
-          latest.deployed !== snapshot.deployed ||
-          latest.position.index !== snapshot.position.index
-        )
-          throw new Error("Position Account changed. Review a fresh quote.");
-        await simulateMultiplyExecution(
-          sdk,
-          address,
-          latest,
-          authorization,
-          preparation,
-        );
-      },
-      calls: async (wallet, atomic) => {
-        assertLive();
-        if (atomic || contractOwner) {
-          const approved =
-            snapshot.deployed &&
-            (await sdk.publicClient.readContract({
-              address: snapshot.account,
-              abi: safeAbi,
-              functionName: "approvedHashes",
-              args: [snapshot.owner, hashTypedData(authorization.typedData)],
-            }));
-          return [
-            ...preparation,
-            ...(!approved ? [authorization.approval] : []),
-            authorization.execute(authorization.approvedSignature),
-          ];
-        }
-        return [
-          ...preparation,
-          authorization.execute(await authorization.sign(wallet)),
-        ];
-      },
+        : `Closing settles the rentals and returns the available ${quoteSymbol} to your wallet.`,
       onReceipt: (receipt) => {
         if (!isOpen)
           setCompleted({
             owner: snapshot.owner,
             result: {
               side: snapshot.side,
-              amount: settlingBalances ? 0n : values.amount,
-              size: values.size,
+              amount: values.amount,
               returned: multiplyPayout(
                 receipt,
                 address,
                 snapshot.account,
                 snapshot.owner,
               ),
-              mode: "confirmed",
             },
           });
         retryRefresh();
@@ -682,15 +542,14 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     if (!realOwner || !metadata) throw new Error("Market unavailable");
     setLock(true);
     try {
-      const snapshot = await client.discoverRentals({
-        baseTick: reference?.baseTick ?? metadata.baseTick,
-        stepTicks: metadata.stepTicks,
-      });
-      const quote = await client.quoteOpeningRoute(
-        { owner: realOwner, market, amount, multiplier, side },
-        snapshot,
+      const plan = await client.prepareOpen(
+        { owner: realOwner, amount, multiplier, side },
+        {
+          baseTick: reference?.baseTick ?? metadata.baseTick,
+          stepTicks: metadata.stepTicks,
+        },
       );
-      return await walletAction(await client.quoteMultiply(quote));
+      return await walletAction(plan);
     } finally {
       setLock(false);
     }
@@ -699,43 +558,39 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     if (!realOwner) throw new Error("Wallet unavailable");
     setLock(true);
     try {
-      return await walletAction(await client.quoteClose(realOwner));
+      return await walletAction(await client.prepareClose(realOwner));
     } finally {
       setLock(false);
     }
   }
 
-  let virtualReturn: bigint | undefined;
-  if (virtualActive && referencePrice && !price.isError) {
+  async function preparePreview(side: MultiplySide) {
+    if (!virtual || !quoteOwner || !metadata) return;
+    setLock(true);
+    setFeedback("");
+    setPreview(undefined);
     try {
-      virtualReturn =
-        now >= virtualActive.maturity
-          ? 0n
-          : virtualValue(virtualActive, referencePrice);
-    } catch {}
+      setPreview(
+        await client.previewOpen(
+          { owner: quoteOwner, amount, multiplier, side },
+          {
+            baseTick: reference?.baseTick ?? metadata.baseTick,
+            stepTicks: metadata.stepTicks,
+          },
+        ),
+      );
+    } catch (error) {
+      setFeedback(explainError(error));
+    } finally {
+      setLock(false);
+    }
   }
-  const position = active
-    ? active.position
-    : virtualActive
-      ? {
-          amount: BigInt(virtualActive.amount),
-          size: BigInt(virtualActive.amount) * BigInt(virtualActive.multiplier),
-        }
-      : undefined;
-  const side = active?.side ?? virtualActive?.side ?? result?.side;
-  const activeReturn = active ? live?.simulation.returnAmount : virtualReturn;
-  const maturity =
-    active?.maturity ?? (virtualActive ? BigInt(virtualActive.maturity) : null);
-  const shareResult: Result | undefined =
-    result ??
-    (position && activeReturn !== undefined
-      ? {
-          ...position,
-          side: side ?? null,
-          returned: activeReturn,
-          mode: virtual ? "virtual" : "simulated",
-        }
-      : undefined);
+
+  const position =
+    active?.position ?? (settled ? positionRead.position : undefined);
+  const side = active?.side ?? result?.side;
+  const activeReturn = live?.simulation.returnAmount;
+  const maturity = active?.maturity;
 
   return (
     <section
@@ -744,12 +599,12 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     >
       <div className="space-y-7 rounded-3xl border border-white/10 bg-linear-to-b from-emerald-950/25 to-card px-5 py-7 text-center shadow-xl sm:px-8 sm:py-9">
         <header className="relative grid justify-items-center gap-1">
-          {!invalid && (opening || result || (position && maturity)) && (
+          {!invalid && (opening || result || position) && (
             <Button
               variant="outline"
               size="sm"
               className="absolute top-0 right-0"
-              onClick={() => void share(shareResult)}
+              onClick={() => void share()}
             >
               <Share2 aria-hidden="true" />
               {shared ? "Copied" : "Share"}
@@ -759,7 +614,17 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
             👑
           </div>
           <div className="flex flex-wrap items-center justify-center gap-1">
-            <MarketSelector market={market} symbol={symbol} />
+            {loadingSymbol ? (
+              <div
+                role="status"
+                aria-label="Loading token symbol"
+                className="flex box-content h-[1lh] items-center border border-transparent py-1 text-[clamp(2rem,10vw,3rem)]"
+              >
+                <Skeleton className="h-[0.75em] w-[3em] motion-reduce:animate-none" />
+              </div>
+            ) : (
+              <MarketSelector market={market} symbol={tokenLabel} />
+            )}
             {side && (
               <span
                 className={`text-base font-semibold ${side === "pump" ? "text-emerald-300" : "text-rose-300"}`}
@@ -779,11 +644,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
           </p>
         ) : result ? (
           <div className="space-y-5">
-            <p className="text-sm text-muted-foreground">
-              {result.mode === "confirmed"
-                ? "Confirmed result"
-                : "Virtual result"}
-            </p>
+            <p className="text-sm text-muted-foreground">Confirmed result</p>
             {result.amount > 0n && (
               <Pnl
                 value={result.returned - result.amount}
@@ -791,20 +652,13 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                 decimals={decimals}
               />
             )}
-            <Metric
-              label={
-                result.mode === "confirmed"
-                  ? "Returned to wallet"
-                  : "Simulated return"
-              }
-            >
+            <Metric label="Returned to wallet">
               {money(result.returned, decimals)}
             </Metric>
             <Button
               className="w-full"
               onClick={() => {
-                if (result.mode === "virtual") updateVirtual(null);
-                else setCompleted(undefined);
+                setCompleted(undefined);
                 setPreset(defaultAmount);
                 setMultiplier(minimum);
               }}
@@ -812,13 +666,11 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
               Play again
             </Button>
           </div>
-        ) : position && maturity ? (
+        ) : position ? (
           <div className="space-y-5">
             {activeReturn === undefined ? (
               <p className="py-2 text-sm text-muted-foreground">
-                {stale
-                  ? "Simulation stale · Close unavailable"
-                  : "Close unavailable"}
+                Close unavailable
               </p>
             ) : (
               <>
@@ -828,7 +680,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                   decimals={decimals}
                 />
                 <p className="text-xs text-muted-foreground">
-                  {virtual ? "Hypothetical PnL" : "Simulated onchain PnL"}
+                  Simulated onchain PnL
                 </p>
               </>
             )}
@@ -841,55 +693,23 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                 {money(position.size, decimals)}
               </Metric>
               <Metric label="Time remaining">
-                {now ? timeLeft(maturity, now) : "—"}
+                {maturity ? (now ? timeLeft(maturity, now) : "—") : "Settled"}
               </Metric>
             </div>
-            {virtual ? (
-              <Button
-                className="w-full"
-                disabled={activeReturn === undefined}
-                onClick={() => {
-                  if (virtualActive && activeReturn !== undefined)
-                    updateVirtual({
-                      ...virtualActive,
-                      result: activeReturn.toString(),
-                    });
-                }}
-              >
-                {activeReturn === undefined
-                  ? "Close unavailable"
-                  : `Close · ${money(activeReturn, decimals)}`}
-              </Button>
-            ) : (
-              <TransactionFlow
-                network={market.network}
-                label="Close"
-                showNetworkGuard={false}
-                triggerClassName=""
-                disabled={!live}
-                triggerLabel={
-                  live
-                    ? `Close · ${money(live.simulation.returnAmount, decimals)}`
-                    : "Close unavailable"
-                }
-                prepare={prepareClose}
-              />
-            )}
+            <TransactionFlow
+              network={market.network}
+              label="Close"
+              showNetworkGuard={false}
+              triggerClassName=""
+              disabled={!live}
+              triggerLabel={
+                live
+                  ? `Close · ${money(live.simulation.returnAmount, decimals)}`
+                  : "Close unavailable"
+              }
+              prepare={prepareClose}
+            />
           </div>
-        ) : recovery ? (
-          <TransactionFlow
-            network={market.network}
-            label="Close"
-            showNetworkGuard={false}
-            triggerClassName=""
-            disabled={!live}
-            triggerLabel={
-              live
-                ? `Close · ${money(live.simulation.returnAmount, decimals)}`
-                : "Close unavailable"
-            }
-            prepare={prepareClose}
-          />
         ) : (
           <div className="space-y-5">
             <div
@@ -901,12 +721,14 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                 <Button
                   key={value}
                   type="button"
-                  className="h-11"
+                  className={`h-11 hover:border-primary/40 hover:bg-primary/15 hover:text-primary dark:hover:bg-primary/15 ${preset === value ? "border-primary/30 bg-primary/10 text-primary" : ""}`}
+                  disabled={lock}
                   aria-pressed={preset === value}
                   variant={preset === value ? "secondary" : "outline"}
                   onClick={() => {
                     setPreset(value);
                     setMultiplier(minimum);
+                    setPreview(undefined);
                     setFeedback("");
                   }}
                 >
@@ -921,10 +743,13 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                 <InputGroupInput
                   aria-label={`Custom ${quoteSymbol} amount`}
                   inputMode="decimal"
+                  disabled={lock}
                   value={custom}
                   onChange={(event) => {
                     setCustom(event.target.value);
                     setMultiplier(minimum);
+                    setPreview(undefined);
+                    setFeedback("");
                   }}
                   className="tabular-nums"
                 />
@@ -949,8 +774,14 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                 max={Math.max(maxMultiplier, multiplier)}
                 step={1}
                 value={multiplier}
-                disabled={maxMultiplier === minimum && multiplier === minimum}
-                onChange={(event) => setMultiplier(Number(event.target.value))}
+                disabled={
+                  lock || (maxMultiplier === minimum && multiplier === minimum)
+                }
+                onChange={(event) => {
+                  setMultiplier(Number(event.target.value));
+                  setPreview(undefined);
+                  setFeedback("");
+                }}
               />
               <div className="flex justify-between text-xs text-muted-foreground">
                 <span>{minimum}×</span>
@@ -958,11 +789,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                   Math.max(
                     maximum.data.pump.maximum,
                     maximum.data.dump.maximum,
-                  ) >= minimum && (
-                    <span>
-                      {maxMultiplier}× {virtual ? "QUOTED MAX" : "MAX"}
-                    </span>
-                  )}
+                  ) >= minimum && <span>{maxMultiplier}× MAX</span>}
               </div>
             </div>
             <div className="rounded-xl bg-muted/40 px-4 py-3 text-left">
@@ -977,22 +804,9 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                     key={direction}
                     className={`h-12 font-semibold ${directionStyle[direction]}`}
                     disabled={
-                      !amount ||
-                      !referencePrice ||
-                      (multiplier !== minimum && !selected.data?.[direction])
+                      !selectionReady || !selected.data?.[direction] || lock
                     }
-                    onClick={() => {
-                      if (referencePrice)
-                        updateVirtual({
-                          side: direction,
-                          amount: amount.toString(),
-                          multiplier,
-                          entry: referencePrice,
-                          maturity:
-                            Math.floor(Date.now() / 1000) +
-                            Number(MULTIPLY_TERM),
-                        });
-                    }}
+                    onClick={() => void preparePreview(direction)}
                   >
                     {directionLabel[direction]}
                   </Button>
@@ -1005,17 +819,57 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                     triggerClassName={`h-12 font-semibold ${directionStyle[direction]}`}
                     triggerLabel={directionLabel[direction]}
                     disabled={
-                      state.isError || !selected.data?.[direction] || lock
+                      !selectionReady ||
+                      state.isError ||
+                      !selected.data?.[direction] ||
+                      lock
                     }
                     prepare={() => prepareOpen(direction)}
                   />
                 ),
               )}
             </div>
-            {virtual && !referencePrice && (
+            {virtual && !onchainDeployed && (
               <p className="text-xs text-muted-foreground">
-                Market reference unavailable
+                Execution preview unavailable on this network
               </p>
+            )}
+            {virtual && preview && (
+              <div
+                className="space-y-2 border-y border-border py-3 text-left"
+                aria-live="polite"
+              >
+                <p className="text-sm font-medium">
+                  {directionLabel[preview.side]} execution preview
+                </p>
+                <Metric label="Committed amount">
+                  {money(preview.position.amount, decimals)}
+                </Metric>
+                <Metric label="Position size">
+                  {money(preview.position.size, decimals)}
+                </Metric>
+                <Metric label="Opening gas">
+                  {preview.openingGas.toLocaleString()} gas
+                </Metric>
+                {preview.closeReturn === undefined ? (
+                  <p className="text-sm text-muted-foreground">
+                    Close unavailable
+                  </p>
+                ) : (
+                  <>
+                    <Metric label="Immediate close proceeds">
+                      {money(preview.closeReturn, decimals)}
+                    </Metric>
+                    <Metric label="Simulated PnL">
+                      {money(
+                        preview.closeReturn - preview.position.amount,
+                        decimals,
+                        true,
+                      )}
+                    </Metric>
+                  </>
+                )}
+              </div>
             )}
             {realOwner && state.isError && (
               <Message error>{explainError(state.error)}</Message>
@@ -1035,7 +889,11 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
             aria-label="Onchain"
             checked={!virtual}
             disabled={!canGoOnchain}
-            onCheckedChange={(onchain) => setPractice(!onchain)}
+            onCheckedChange={(onchain) => {
+              setPractice(!onchain);
+              setPreview(undefined);
+              setFeedback("");
+            }}
             title={
               !onchainDeployed
                 ? "Onchain mode requires a deployment on this network"

@@ -95,9 +95,35 @@ contract MultiplySafeMock {
 }
 
 contract MultiplySwapMock {
+    mapping(address => uint160) public permitted;
+
     function swap(IERC20 input, MockERC20 output, uint256 pay, uint256 receive_) external {
         input.transferFrom(msg.sender, address(this), pay);
         output.mint(msg.sender, receive_);
+    }
+
+    function approve(address, address spender, uint160 amount, uint48) external {
+        require(spender == address(this), "router");
+        permitted[msg.sender] = amount;
+    }
+
+    function execute(bytes calldata commands, bytes[] calldata inputs, uint256) external {
+        for (uint256 i; i < commands.length; ++i) {
+            (address recipient, uint256 amount, uint256 limit, address[] memory path, bool payer, ) = abi.decode(
+                inputs[i],
+                (address, uint256, uint256, address[], bool, uint256[])
+            );
+            if (commands[i] == 0x09) {
+                require(payer && amount <= limit && amount <= permitted[msg.sender], "exact output");
+                permitted[msg.sender] -= uint160(amount);
+                IERC20(path[0]).transferFrom(msg.sender, address(this), amount);
+                MockERC20(path[1]).mint(recipient, amount);
+            } else {
+                require(commands[i] == 0x08 && !payer && amount * 2 >= limit, "prefunded swap");
+                IERC20(path[0]).transfer(address(1), amount);
+                MockERC20(path[1]).mint(recipient, amount * 2);
+            }
+        }
     }
 }
 
@@ -160,7 +186,6 @@ contract YieldMultiplyTest {
 
     function authorize(YieldMultiply.Execution memory e, bytes memory calls) private {
         uint256 u = usdc.balanceOf(address(safe)) - (e.prefunded ? e.funding : e.recoveryUSDC);
-        uint256 t = token.balanceOf(address(safe)) - e.recoveryToken;
         bytes memory funding =
             !e.prefunded && e.funding != 0
                 ? entry(address(usdc), abi.encodeCall(IERC20.transferFrom, (e.owner, e.account, e.funding)))
@@ -173,13 +198,9 @@ contract YieldMultiplyTest {
                 abi.encodeCall(multiply.confirmFunding, (u + e.funding + e.flashAmount + e.recoveryUSDC))
             ),
             calls,
-            uint8(e.kind) >= uint8(YieldMultiply.Kind.Close)
-                ? approval(e.token, address(multiply), type(uint256).max)
-                : bytes(""),
             approval(address(usdc), address(multiply), type(uint256).max),
-            entry(address(multiply), abi.encodeCall(multiply.finish, (e, u, t))),
-            approval(address(usdc), address(multiply), 0),
-            uint8(e.kind) >= uint8(YieldMultiply.Kind.Close) ? approval(e.token, address(multiply), 0) : bytes("")
+            entry(address(multiply), abi.encodeCall(multiply.finish, (e, u))),
+            approval(address(usdc), address(multiply), 0)
         );
         safe.approve(
             keccak256(abi.encode(e.nonce, address(batch), abi.encodeCall(IMultiplyMultiSend.multiSend, (packed))))
@@ -242,14 +263,14 @@ contract YieldMultiplyTest {
                 approval(address(usdc), address(yld), e.flashAmount),
                 entry(address(yld), abi.encodeCall(yld.multicall, (repayments))),
                 approval(address(usdc), address(yld), 0),
-                swap(token, usdc, locked, receive_)
+                swap(token, usdc, locked + e.recoveryToken, receive_)
             );
     }
 
     function testFlashOpenAcrossTicksAndPayoutAfterRepay() external {
-        usdc.mint(address(safe), 51);
-        token.mint(address(safe), 1);
-        (YieldMultiply.Execution memory open, bytes memory calls) = opening(YieldMultiply.Kind.Pump, true, 902);
+        ReentrantToken unrelated = new ReentrantToken();
+        unrelated.mint(address(safe), 51);
+        (YieldMultiply.Execution memory open, bytes memory calls) = opening(YieldMultiply.Kind.Pump, true, 1800);
         authorize(open, calls);
         usdc.arm(address(multiply), abi.encodeCall(multiply.execute, (open, calls, hex"01")));
         require(multiply.execute(open, calls, hex"01") == 0, "opening payout");
@@ -261,13 +282,17 @@ contract YieldMultiplyTest {
         YieldMultiply.Execution memory close = order(YieldMultiply.Kind.Close);
         close.flashAmount = 910;
         close.minimumReturn = 200;
+        close.recoveryToken = token.balanceOf(address(safe));
+        require(close.recoveryToken > 800, "partial Pump locking");
+        usdc.mint(address(safe), 51);
         calls = closePump(close, 1200);
         authorize(close, calls);
         uint256 before = usdc.balanceOf(address(this));
         uint256 returned = multiply.execute(close, calls, hex"01");
         require(returned == usdc.balanceOf(address(this)) - before && returned > 200, "payout");
         require(usdc.balanceOf(address(safe)) == 51, "unrelated safe USDC");
-        require(token.balanceOf(address(safe)) >= 1, "unrelated safe token");
+        require(token.balanceOf(address(safe)) == 0, "all Pump exposure sold");
+        require(unrelated.balanceOf(address(safe)) == 51, "unrelated ERC20");
         require(usdc.balanceOf(address(multiply)) == 123, "executor balance");
         require(usdc.balanceOf(address(morpho)) == 100_000, "flash exact");
         require(usdc.allowance(address(multiply), address(morpho)) == 0, "flash approval");
@@ -296,6 +321,95 @@ contract YieldMultiplyTest {
         authorize(close, calls);
         require(multiply.execute(close, calls, hex"01") == 60, "losing close");
         require(usdc.balanceOf(address(safe)) == 51, "unrelated USDC");
+    }
+
+    function testDumpSwapsVariableSurplusBeforePayout() external {
+        (YieldMultiply.Execution memory open, bytes memory calls) = opening(YieldMultiply.Kind.Dump, false, 980);
+        authorize(open, calls);
+        multiply.execute(open, calls, hex"01");
+        (, , uint256 index) = multiply.positions(address(safe));
+        token.mint(address(router), 51);
+        uint256 routerBalance = token.balanceOf(address(router));
+        YieldMultiply.Execution memory close = order(YieldMultiply.Kind.Close);
+        close.flashAmount = 940;
+        close.recoveryUSDC = 80;
+        close.minimumReturn = 658;
+        address[] memory path = new address[](2);
+        path[0] = address(token);
+        path[1] = address(usdc);
+        YieldMultiply.SurplusSwap memory sale = YieldMultiply.SurplusSwap(
+            address(router),
+            abi.encode(path),
+            new uint256[](0),
+            350,
+            700,
+            false
+        );
+        calls = bytes.concat(
+            swap(usdc, token, 1020, 1300),
+            approval(address(token), address(yld), 1001),
+            entry(address(yld), abi.encodeCall(yld.repay, (index, 1))),
+            approval(address(token), address(yld), 0),
+            approval(address(token), address(multiply), 350),
+            entry(address(multiply), abi.encodeCall(multiply.sellSurplus, (close, sale))),
+            approval(address(token), address(multiply), 0)
+        );
+        authorize(close, calls);
+        require(multiply.execute(close, calls, hex"01") == 658, "surplus included in payout");
+        require(token.balanceOf(address(router)) == routerBalance, "router inventory preserved");
+        require(token.balanceOf(address(safe)) == 0, "safe ready to reuse");
+    }
+
+    function testDumpBuysOnlyActualRepaymentAcrossQuotedLegs() external {
+        (YieldMultiply.Execution memory open, bytes memory calls) = opening(YieldMultiply.Kind.Dump, false, 980);
+        authorize(open, calls);
+        multiply.execute(open, calls, hex"01");
+        (, , uint256 index) = multiply.positions(address(safe));
+        YieldOrders.Position memory rental = yld.getPosition(index);
+        vm.warp(rental.openedAt + 3 days);
+
+        YieldMultiply.Execution memory close = order(YieldMultiply.Kind.Close);
+        close.flashAmount = 1_040 - 80;
+        close.recoveryUSDC = 80;
+        address[] memory path = new address[](2);
+        path[0] = address(usdc);
+        path[1] = address(token);
+        YieldMultiply.RepaymentLeg[] memory legs = new YieldMultiply.RepaymentLeg[](2);
+        legs[0] = YieldMultiply.RepaymentLeg(abi.encode(path), new uint256[](0), 500, 500, false);
+        legs[1] = YieldMultiply.RepaymentLeg(abi.encode(path), new uint256[](0), 540, 540, false);
+        calls = bytes.concat(
+            approval(address(usdc), address(multiply), 1_040),
+            entry(
+                address(multiply),
+                abi.encodeCall(multiply.buyRepayment, (close, address(router), address(router), legs))
+            ),
+            approval(address(usdc), address(multiply), 0),
+            approval(address(token), address(yld), 1_040),
+            entry(address(yld), abi.encodeCall(yld.repay, (index, 40))),
+            approval(address(token), address(yld), 0)
+        );
+        authorize(close, calls);
+        uint256 payout = multiply.execute(close, calls, hex"01");
+        require(payout > 40 && payout < 80, "used actual accrued repayment");
+        require(token.balanceOf(address(safe)) == 0, "no repayment surplus");
+        require(usdc.balanceOf(address(multiply)) == 123, "executor principal");
+        require(usdc.allowance(address(multiply), address(router)) == 0, "executor approval restored");
+        require(router.permitted(address(multiply)) == 0, "permit cleared");
+    }
+
+    function testCloseRejectsUnconvertedToken() external {
+        (YieldMultiply.Execution memory open, bytes memory calls) = opening(YieldMultiply.Kind.Pump, false, 901);
+        authorize(open, calls);
+        multiply.execute(open, calls, hex"01");
+        (, , uint256 index) = multiply.positions(address(safe));
+        vm.warp(yld.getPosition(index).maturity);
+        YieldMultiply.Execution memory close = order(YieldMultiply.Kind.Close);
+        close.recoveryToken = 1;
+        calls = entry(address(yld), abi.encodeCall(yld.close, (index)));
+        authorize(close, calls);
+        expectFailure(close, calls, hex"01");
+        require(yld.getPosition(index).user == address(safe), "failed Close leaves rental intact");
+        require(token.balanceOf(address(safe)) == 1, "failed Close leaves proceeds intact");
     }
 
     function testUnauthorizedAndChangedContext() external {
@@ -398,26 +512,44 @@ contract YieldMultiplyTest {
         expectFailure(close, calls, hex"01");
     }
 
-    function testSettlingRentalsAndRecoveringResiduals() external {
+    function testMatureClosePaysResidualsAtomically() external {
+        _matureClose(false);
+    }
+
+    function testCloseAfterExternalSettlementPaysResiduals() external {
+        _matureClose(true);
+    }
+
+    function _matureClose(bool settleExternally) private {
         (YieldMultiply.Execution memory e, bytes memory calls) = opening(YieldMultiply.Kind.Pump, false, 902);
         authorize(e, calls);
         multiply.execute(e, calls, hex"01");
         (, , uint256 index) = multiply.positions(address(safe));
         vm.warp(yld.getPosition(index).maturity);
+        if (settleExternally) yld.close(index);
 
         e = order(YieldMultiply.Kind.Close);
-        calls = entry(address(yld), abi.encodeCall(yld.close, (index)));
-        authorize(e, calls);
-        require(multiply.execute(e, calls, hex"01") == 0, "maturity settlement");
-
-        e = order(YieldMultiply.Kind.Recover);
         e.recoveryToken = 2;
-        e.minimumReturn = 3;
+        e.minimumReturn = 5;
         calls = swap(token, usdc, 2, 4);
+        if (!settleExternally) calls = bytes.concat(entry(address(yld), abi.encodeCall(yld.close, (index))), calls);
         authorize(e, calls);
-        require(multiply.execute(e, calls, hex"01") == 4, "recovery");
+        expectFailure(e, calls, hex"01");
+        (uint128 committed, , ) = multiply.positions(address(safe));
+        require(committed == 100 && token.balanceOf(address(safe)) == 2, "atomic rollback");
+
+        e.minimumReturn = 4;
+        authorize(e, calls);
+        require(multiply.execute(e, calls, hex"01") == 4, "maturity payout");
+        require(yld.getUsePositions(address(safe), 0, 8).length == 0, "rentals settled");
+        (committed, , ) = multiply.positions(address(safe));
+        require(committed == 0, "account cleared");
         require(token.balanceOf(address(safe)) == 0 && usdc.balanceOf(address(safe)) == 0, "ready to reuse");
         require(token.allowance(address(safe), address(multiply)) == 0, "TOKEN approval cleanup");
+
+        (e, calls) = opening(YieldMultiply.Kind.Pump, false, 900);
+        authorize(e, calls);
+        multiply.execute(e, calls, hex"01");
     }
 
     function expectFailure(YieldMultiply.Execution memory e, bytes memory calls, bytes memory signature) private {

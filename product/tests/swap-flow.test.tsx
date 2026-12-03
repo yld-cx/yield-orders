@@ -12,7 +12,9 @@ import {
   SwapRateLimitError,
 } from "../lib/swap-flow.ts";
 import {
+  CLASSIC_ROUTING,
   PERMIT2,
+  ROUTE_VERSION,
   permit2Abi,
   swapNetwork,
   type SwapQuoteResult,
@@ -33,14 +35,14 @@ const permitTransaction = {
 };
 const quote: SwapQuoteResult = {
   chainId: 8453,
-  mode: "wallet-router",
+  swapper: OWNER,
   tokenIn: TOKEN,
   tokenOut: OWNER,
   amountIn: "100",
   estimatedAmountOut: "200",
   minimumAmountOut: "199",
-  routing: "CLASSIC",
-  routeVersion: "2.1.2",
+  routing: CLASSIC_ROUTING,
+  routeVersion: ROUTE_VERSION,
   quotedAt: 0,
   expiresAt: 100,
   routeId: "test",
@@ -51,7 +53,6 @@ afterEach(() => vi.unstubAllGlobals());
 describe("swap quote identity", () => {
   const input: SwapInput = {
     chainId: 8453,
-    mode: "wallet-router",
     tokenIn: TOKEN,
     tokenOut: OWNER,
     amount: "100",
@@ -100,7 +101,7 @@ describe("swap quote identity", () => {
     { tokenOut: TOKEN },
     { amountIn: "101" },
     { chainId: 1 },
-    { mode: "resolver-router" },
+    { swapper: TOKEN },
   ])("rejects changed quote identity %j", async (changed) => {
     vi.stubGlobal("fetch", async () =>
       Response.json({ ...quote, expiresAt: Date.now() + 45000, ...changed }),
@@ -193,12 +194,15 @@ describe("swap wallet planning", () => {
       swapCalls(rpc(0n, 0n, 99n), quote, OWNER, 8453, 0),
     ).rejects.toThrow("available token balance");
   });
-  it("rejects stale quotes, wrong-chain and resolver-mode calldata before reading RPC", async () => {
+  it("rejects stale, wrong-chain, wrong-swapper and exact-output quotes before reading RPC", async () => {
     const client = rpc();
     await expect(swapCalls(client, quote, OWNER, 8453, 101)).rejects.toThrow();
     await expect(swapCalls(client, quote, OWNER, 1, 0)).rejects.toThrow();
     await expect(
-      swapCalls(client, { ...quote, mode: "resolver-router" }, OWNER, 8453, 0),
+      swapCalls(client, { ...quote, swapper: TOKEN }, OWNER, 8453, 0),
+    ).rejects.toThrow();
+    await expect(
+      swapCalls(client, { ...quote, maximumAmountIn: "101" }, OWNER, 8453, 0),
     ).rejects.toThrow();
     expect(client.multicall).not.toHaveBeenCalled();
   });
