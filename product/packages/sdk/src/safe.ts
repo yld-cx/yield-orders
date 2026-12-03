@@ -102,6 +102,9 @@ export const safeFactoryAbi = parseAbi([
 export const safeAbi = parseAbi([
   "function masterCopy() view returns (address)",
   "function setup(address[] owners, uint256 threshold, address to, bytes data, address fallbackHandler, address paymentToken, uint256 payment, address paymentReceiver)",
+  "function nonce() view returns (uint256)",
+  "function approveHash(bytes32 hashToApprove)",
+  "function approvedHashes(address owner, bytes32 hash) view returns (uint256)",
   "function getOwners() view returns (address[])",
   "function isOwner(address owner) view returns (bool)",
   "function getThreshold() view returns (uint256)",
@@ -120,7 +123,7 @@ export const safe4337ModuleAbi = parseAbi([
   "function getOperationHash((address sender, uint256 nonce, bytes initCode, bytes callData, bytes32 accountGasLimits, uint256 preVerificationGas, bytes32 gasFees, bytes paymasterAndData, bytes signature) userOp) view returns (bytes32)",
 ]);
 const moduleSetupAbi = parseAbi(["function enableModules(address[] modules)"]);
-const multiSendAbi = parseAbi([
+export const multiSendAbi = parseAbi([
   "function multiSend(bytes transactions) payable",
 ]);
 
@@ -198,6 +201,7 @@ export function deployAgentWallet(main: Address, index: number) {
 export async function verifySafeDeployment(
   client: PublicClient,
   expectedChainId: number,
+  purpose: "agent" | "position" = "agent",
 ) {
   const [chainId, blockNumber] = await Promise.all([
     client.getChainId(),
@@ -208,16 +212,26 @@ export async function verifySafeDeployment(
     !networks.some(({ chain }) => chain.id === chainId)
   )
     throw new UnsupportedSafeDeploymentError(
-      "The RPC is on the wrong network for this Agent Wallet",
+      purpose === "agent"
+        ? "The RPC is on the wrong network for this Agent Wallet"
+        : "The RPC is on the wrong network for this Position Account",
     );
   await Promise.all(
-    dependencies.map(async ([name, address, hash]) => {
-      const code = await client.getCode({ address, blockNumber });
-      if (!code || keccak256(code) !== hash)
-        throw new UnsupportedSafeDeploymentError(
-          `Unsupported Safe deployment on chain ${chainId}: ${name} bytecode did not match`,
-        );
-    }),
+    dependencies
+      .filter(
+        ([name]) =>
+          purpose === "agent" ||
+          !["SafeModuleSetup", "Safe4337Module", "EntryPoint v0.7"].includes(
+            name,
+          ),
+      )
+      .map(async ([name, address, hash]) => {
+        const code = await client.getCode({ address, blockNumber });
+        if (!code || keccak256(code) !== hash)
+          throw new UnsupportedSafeDeploymentError(
+            `Unsupported Safe deployment on chain ${chainId}: ${name} bytecode did not match`,
+          );
+      }),
   );
   return blockNumber;
 }
@@ -570,14 +584,6 @@ function safeBatch(calls: readonly SafeCall[]) {
       throw new Error("Invalid Safe execution call");
   }
   if (calls.length === 1) return { ...calls[0], operation: 0 };
-  const transactions = concatHex(
-    calls.map(({ to, value, data }) =>
-      encodePacked(
-        ["uint8", "address", "uint256", "uint256", "bytes"],
-        [0, to, value, BigInt((data.length - 2) / 2), data],
-      ),
-    ),
-  );
   return {
     to: safeDeployment.multiSend,
     value: 0n,
@@ -585,9 +591,20 @@ function safeBatch(calls: readonly SafeCall[]) {
     data: encodeFunctionData({
       abi: multiSendAbi,
       functionName: "multiSend",
-      args: [transactions],
+      args: [packSafeCalls(calls)],
     }),
   };
+}
+
+export function packSafeCalls(calls: readonly SafeCall[]) {
+  return concatHex(
+    calls.map(({ to, value, data }) =>
+      encodePacked(
+        ["uint8", "address", "uint256", "uint256", "bytes"],
+        [0, to, value, BigInt((data.length - 2) / 2), data],
+      ),
+    ),
+  );
 }
 
 export function safeOwnerExecution(
@@ -819,4 +836,112 @@ export async function signSafeUserOperation(
     args: [toPackedUserOperation({ ...operation, signature: validity })],
   });
   return concatHex([validity, await signer.sign({ hash })]);
+}
+
+const positionNamespace = "yld.cx/multiply/safe/v1";
+
+function positionCreationArgs(
+  owner: Address,
+  chainId: number,
+  marketKey: string,
+) {
+  if (!validOwner(owner) || !networks.some(({ chain }) => chain.id === chainId))
+    throw new Error("Invalid Position Account owner or network");
+  const initializer = encodeFunctionData({
+    abi: safeAbi,
+    functionName: "setup",
+    args: [
+      [owner],
+      1n,
+      zeroAddress,
+      "0x",
+      zeroAddress,
+      zeroAddress,
+      0n,
+      zeroAddress,
+    ],
+  });
+  const nonce = BigInt(
+    keccak256(
+      encodeAbiParameters(
+        [
+          { type: "string" },
+          { type: "uint256" },
+          { type: "string" },
+          { type: "address" },
+        ],
+        [positionNamespace, BigInt(chainId), marketKey, owner],
+      ),
+    ),
+  );
+  return [safeDeployment.singleton, initializer, nonce] as const;
+}
+
+export function positionSafeAddress(
+  owner: Address,
+  chainId: number,
+  marketKey: string,
+) {
+  const [, initializer, nonce] = positionCreationArgs(
+    owner,
+    chainId,
+    marketKey,
+  );
+  return getCreate2Address({
+    from: safeDeployment.factory,
+    salt: keccak256(
+      encodePacked(["bytes32", "uint256"], [keccak256(initializer), nonce]),
+    ),
+    bytecodeHash: proxyInitCodeHash,
+  });
+}
+
+export function positionSafeDeployment(
+  owner: Address,
+  chainId: number,
+  marketKey: string,
+): SafeCall {
+  return {
+    to: safeDeployment.factory,
+    value: 0n,
+    data: encodeFunctionData({
+      abi: safeFactoryAbi,
+      functionName: "createProxyWithNonce",
+      args: positionCreationArgs(owner, chainId, marketKey),
+    }),
+  };
+}
+
+export async function inspectPositionSafe(
+  client: PublicClient,
+  address: Address,
+  owner: Address,
+  blockNumber: bigint,
+) {
+  const code = await client.getCode({ address, blockNumber });
+  if (!code || code === "0x") return { deployed: false, nonce: 0n };
+  if (keccak256(code) !== proxyCodeHash)
+    throw new UnsupportedSafeError("Unexpected Position Account bytecode");
+  const [owners, threshold, [modules, next], handler, guard, singleton, nonce] =
+    await client.multicall({
+      contracts: [
+        ...safeConfigurationCalls(address),
+        { address, abi: safeAbi, functionName: "nonce" },
+      ],
+      allowFailure: false,
+      multicallAddress: multicall,
+      blockNumber,
+    });
+  if (
+    owners.length !== 1 ||
+    !isAddressEqual(owners[0], owner) ||
+    threshold !== 1n ||
+    modules.length !== 0 ||
+    !isAddressEqual(next, sentinel) ||
+    guard !== zeroHash ||
+    handler !== zeroHash ||
+    singleton.toLowerCase() !== singletonWord
+  )
+    throw new UnsupportedSafeError("Unexpected Position Account configuration");
+  return { deployed: true, nonce };
 }
