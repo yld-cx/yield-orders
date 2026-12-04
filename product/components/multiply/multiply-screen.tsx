@@ -252,10 +252,14 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
   const loadingSymbol = !symbol && marketRead.isPending;
   const quoteSymbol = deployment.usdSymbol;
   const decimals = quote?.decimals ?? 6;
-  let amount = 0n;
+  const fundingInput = preset === 10 ? custom : String(preset);
+  let funding: bigint | undefined;
   try {
-    amount = tokenAmount(preset === 10 ? custom : String(preset), decimals);
+    funding = /^0(?:\.0+)?$/.test(fundingInput)
+      ? 0n
+      : tokenAmount(fundingInput, decimals);
   } catch {}
+  const amount = funding ?? 0n;
   const state = useQuery({
     queryKey: queryKeys.multiplyPosition(market, realOwner),
     queryFn: () => client.readMultiply(realOwner!),
@@ -265,6 +269,9 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     refetchIntervalInBackground: false,
   });
   const positionRead = realOwner ? state.data : undefined;
+  const hasAccountCapital =
+    !!positionRead &&
+    (positionRead.usdcBalance > 0n || positionRead.tokenBalance > 0n);
   const invalid = !!positionRead?.rentals.length && !positionRead.valid;
   const active = positionRead?.valid ? positionRead : undefined;
   const result =
@@ -282,6 +289,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     return () => clearTimeout(timer);
   }, [amount, multiplier]);
   const selectionReady =
+    funding !== undefined &&
     amount === quotedSelection.amount &&
     multiplier === quotedSelection.multiplier;
   const owner = realOwner ?? quoteOwner;
@@ -341,7 +349,8 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
       opening &&
       onchainDeployed &&
       !!owner &&
-      quotedSelection.amount > 0n &&
+      funding !== undefined &&
+      (quotedSelection.amount > 0n || hasAccountCapital) &&
       !!liquidity.data &&
       (!realOwner || (!!positionRead && !state.isError)),
     staleTime: 60_000,
@@ -352,9 +361,16 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     maximum.data?.pump.maximum ?? 0,
     maximum.data?.dump.maximum ?? 0,
   );
+  const quotedEquity = selectionReady ? maximum.data?.equity : undefined;
+  const initialEquity =
+    quotedEquity ??
+    (funding !== undefined && !positionRead?.tokenBalance
+      ? funding + (positionRead?.usdcBalance ?? 0n)
+      : undefined);
   const selectedSize =
-    (selectionReady ? (maximum.data?.equity ?? amount) : amount) *
-    BigInt(multiplier);
+    initialEquity === undefined
+      ? undefined
+      : initialEquity * BigInt(multiplier);
   const selected = useQuery({
     queryKey: queryKeys.multiplySelected(
       market,
@@ -525,7 +541,12 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
           };
           setCompleted({ owner: snapshot.owner, result: confirmed });
           void client
-            .readClosingEquity(snapshot.owner, returned, receipt.blockNumber)
+            .readClosingEquity(
+              snapshot.owner,
+              returned,
+              receipt.blockNumber,
+              plan.price,
+            )
             .then(({ equity, tokenBalance, usdcBalance }) => {
               setCompleted((current) =>
                 current?.result === confirmed
@@ -548,7 +569,8 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     };
   }
   async function prepareOpen(side: MultiplySide) {
-    if (!realOwner || !metadata) throw new Error("Market unavailable");
+    if (!realOwner || !metadata || funding === undefined)
+      throw new Error("Market unavailable");
     setLock(true);
     try {
       const plan = await client.prepareOpen(
@@ -574,7 +596,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
   }
 
   async function preparePreview(side: MultiplySide) {
-    if (!virtual || !quoteOwner || !metadata) return;
+    if (!virtual || !quoteOwner || !metadata || funding === undefined) return;
     setLock(true);
     setFeedback("");
     setPreview(undefined);
@@ -743,10 +765,13 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
           </div>
         ) : (
           <div className="space-y-5">
+            <p id="multiply-funding" className="text-sm font-medium text-left">
+              Additional funding
+            </p>
             <div
               className="grid grid-cols-3 gap-2"
               role="group"
-              aria-label="Amount"
+              aria-labelledby="multiply-funding"
             >
               {[1, 5, 10].map((value) => (
                 <Button
@@ -772,7 +797,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
             {preset === 10 && (
               <InputGroup>
                 <InputGroupInput
-                  aria-label={`Custom ${quoteSymbol} amount`}
+                  aria-label={`Custom ${quoteSymbol} funding`}
                   inputMode="decimal"
                   disabled={lock}
                   value={custom}
@@ -823,9 +848,16 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                   ) >= minimum && <span>{maxMultiplier}× MAX</span>}
               </div>
             </div>
-            <div className="rounded-xl bg-muted/40 px-4 py-3 text-left">
+            <div className="space-y-2 rounded-xl bg-muted/40 px-4 py-3 text-left">
+              {hasAccountCapital && (
+                <Metric label="Initial equity">
+                  {initialEquity === undefined
+                    ? "—"
+                    : money(initialEquity, decimals)}
+                </Metric>
+              )}
               <Metric label="Position size" className="text-md">
-                {amount ? money(selectedSize, decimals) : "—"}
+                {selectedSize ? money(selectedSize, decimals) : "—"}
               </Metric>
             </div>
             <div className="grid grid-cols-2 gap-3">

@@ -388,18 +388,53 @@ describe("Multiply rental routing", () => {
             : 600_000n,
       },
     } as unknown as EthereumClient;
-    const funded = new MultiplyClient(fundedSdk, market, mockSwap);
+    const fundedQuote = vi.fn(mockSwap);
+    const funded = new MultiplyClient(fundedSdk, market, fundedQuote);
     const reusable = await funded.quoteOpeningRoute(
       { ...input, side: "pump", multiplier: 2 },
       snapshot,
     );
     expect(reusable).toMatchObject({
-      amount: 1_100_000n,
-      funding: 0n,
+      amount: 2_100_000n,
+      funding: input.amount,
       tokenBalance: 500_000n,
       usdcBalance: 600_000n,
+      size: 4_200_000n,
+      flashAmount: 2_100_000n,
+    });
+    expect(
+      fundedQuote.mock.calls.map(([quote]) => [quote.tokenIn, quote.amount]),
+    ).toEqual([
+      [market.quoteToken, "1600000"],
+      [market.quoteToken, "3700000"],
+    ]);
+    const reusableOnly = await funded.quoteOpeningRoute(
+      { ...input, amount: 0n, side: "pump", multiplier: 2 },
+      snapshot,
+    );
+    expect(reusableOnly).toMatchObject({
+      amount: 1_100_000n,
+      funding: 0n,
       size: 2_200_000n,
-      flashAmount: 1_100_000n,
+    });
+    const assetOnlySdk = {
+      ...fundedSdk,
+      publicClient: {
+        ...fundedSdk.publicClient,
+        readContract: async ({ address }: { address: string }) =>
+          address.toLowerCase() === market.token.toLowerCase() ? 500_000n : 0n,
+      },
+    } as unknown as EthereumClient;
+    const assetOnly = new MultiplyClient(assetOnlySdk, market, mockSwap);
+    const assetOnlyOpening = await assetOnly.quoteOpeningRoute(
+      { ...input, amount: 0n, side: "pump", multiplier: 2 },
+      snapshot,
+    );
+    expect(assetOnlyOpening).toMatchObject({
+      amount: 500_000n,
+      funding: 0n,
+      size: 1_000_000n,
+      flashAmount: 500_000n,
     });
   });
 });
@@ -456,8 +491,8 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     ...rental(42n, "dump"),
     openedAt: block.timestamp,
     maturity: block.timestamp + 604_800n,
-    assetAmount: 2_000_000n,
-    quotePrincipal: 2_000_000n,
+    assetAmount: 3_000_000n,
+    quotePrincipal: 3_000_000n,
     fullTermYieldAsset: 200n,
   };
   const tick = {
@@ -470,7 +505,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
   };
   const cash = 400_000n;
   const held = 100_000n;
-  const funding = 500_000n;
+  const funding = 1_000_000n;
   const flash = 10_000_000n;
   const remaining = 20_000n;
   const holder = morphoDeployments[8453];
@@ -479,6 +514,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
   );
   const balance = (result: bigint) =>
     encodeFunctionResult({ abi: erc20Abi, functionName: "balanceOf", result });
+  let pump = false;
   const simulate = vi.fn(async ({ calls }: { calls: SafeCall[] }) => {
     const executions = calls.flatMap(({ to, data }, i) => {
       if (to !== executor || !data) return [];
@@ -501,8 +537,8 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
         functionName: "positions",
         result: open ? [order.amount, order.size, rent.id] : [0n, 0n, 0n],
       }),
-      balance(open ? 800_000n : 0n),
-      balance(open ? remaining : 3n),
+      balance(open && !pump ? 1_480_000n : 0n),
+      balance(open ? (pump ? order.flashAmount - 10_000n : remaining) : 3n),
     ];
     if (open)
       reads.push(
@@ -514,7 +550,13 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
         encodeFunctionResult({
           abi: protocolAbi,
           functionName: "getPosition",
-          result: rent,
+          result: pump
+            ? {
+                ...rent,
+                assetAmount: order.flashAmount,
+                quotePrincipal: order.flashAmount,
+              }
+            : rent,
         }),
       );
     const before = open ? 0 : i - 2;
@@ -526,7 +568,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
         data:
           index < i
             ? index === before
-              ? balance(open ? funding : 0n)
+              ? balance(open ? order.funding : 0n)
               : "0x"
             : reads[index - i],
       })),
@@ -587,13 +629,13 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
   Object.assign(deployment, { multiply: executor, codeHash: keccak256(code) });
   try {
     const opening = await client.quoteOpeningRoute(
-      { owner, market, amount: 1_000_000n, multiplier: 2, side: "dump" },
+      { owner, market, amount: funding, multiplier: 2, side: "dump" },
       { block, ticks: [tick], flash } as unknown as Awaited<
         ReturnType<MultiplyClient["discoverRentals"]>
       >,
     );
     expect(opening).toMatchObject({
-      amount: 1_000_000n,
+      amount: 1_500_000n,
       funding,
       tokenBalance: held,
       usdcBalance: cash,
@@ -601,9 +643,19 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     const prepared = await client.quoteMultiply(opening);
     expect(prepared.order).toMatchObject({
       funding,
-      amount: 1_000_000n,
-      size: 1_980_000n,
+      amount: 1_500_000n,
+      size: 2_980_000n,
       rentalCount: 1,
+    });
+    const approval = prepared.preparation.find(
+      ({ to }) => to === market.quoteToken,
+    );
+    expect(
+      approval?.data &&
+        decodeFunctionData({ abi: erc20Abi, data: approval.data }),
+    ).toMatchObject({
+      functionName: "approve",
+      args: [account, funding],
     });
     const preview = await client.previewMultiply(opening);
     expect(preview).toMatchObject({
@@ -611,7 +663,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       closeReturn: 900_000n,
       remainingToken: 3n,
       closingEquity: 900_003n,
-      pnl: -99_997n,
+      pnl: -599_997n,
     });
     expect(simulate.mock.calls.at(-1)?.[0]).toMatchObject({
       stateOverrides: expect.arrayContaining([
@@ -628,18 +680,84 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     );
     expect(transactions).toHaveLength(2);
     expect(
-      quoteSwap.mock.calls.some(
-        ([request]) => request.tradeType === SwapTradeType.ExactOutput,
-      ),
-    ).toBe(true);
-    quoteSwap.mockImplementation(async (request) => {
-      if (request.amount === "3") throw new Error("Cannot value balance");
-      return swapFixture(request);
+      quoteSwap.mock.calls.map(([quote]) => [
+        quote.tokenIn,
+        quote.amount,
+        quote.tradeType,
+      ]),
+    ).toEqual([
+      [market.quoteToken, "1400000", undefined],
+      [market.token, "3100000", undefined],
+      [market.quoteToken, "3000001", SwapTradeType.ExactOutput],
+      [market.quoteToken, "2980001", SwapTradeType.ExactOutput],
+    ]);
+    expect(
+      await client.readClosingEquity(owner, 900_000n, block.number),
+    ).toEqual({
+      tokenBalance: held,
+      usdcBalance: cash,
+      equity: undefined,
     });
-    const incomplete = await client.previewMultiply(opening);
-    expect(incomplete.closeReturn).toBe(900_000n);
-    expect(incomplete.remainingToken).toBe(3n);
-    expect(incomplete.pnl).toBeUndefined();
+    expect(
+      await client.readClosingEquity(owner, 900_000n, block.number, {
+        usd: 1n,
+        token: 1n,
+      }),
+    ).toMatchObject({ equity: 1_400_000n });
+    expect(quoteSwap).toHaveBeenCalledTimes(4);
+
+    pump = true;
+    quoteSwap.mockClear();
+    const pumpSnapshot = {
+      block,
+      ticks: [
+        {
+          ...tick,
+          state: {
+            ...tick.state,
+            asset: market.quoteToken,
+            quote: market.token,
+          },
+        },
+      ],
+      flash,
+    } as unknown as Awaited<ReturnType<MultiplyClient["discoverRentals"]>>;
+    const pumpInput = {
+      owner,
+      market,
+      amount: funding,
+      multiplier: 2,
+      side: "pump",
+    } as const;
+    const pumpOpening = await client.quoteOpeningRoute(pumpInput, pumpSnapshot);
+    const pumpPlan = await client.quoteMultiply(pumpOpening);
+    expect(pumpPlan.order).toMatchObject({
+      amount: 1_500_000n,
+      funding,
+      size: (2_990_000n * 2_900_000n) / 2_890_000n,
+    });
+    expect(
+      quoteSwap.mock.calls.map(([quote]) => [quote.tokenIn, quote.amount]),
+    ).toEqual([
+      [market.quoteToken, "1400000"],
+      [market.quoteToken, "2900000"],
+    ]);
+    const withoutFunding = await client.quoteOpeningRoute(
+      { ...pumpInput, amount: 0n },
+      pumpSnapshot,
+    );
+    const unfundedPlan = await client.quoteMultiply(withoutFunding);
+    expect(unfundedPlan.order).toMatchObject({
+      amount: cash + held,
+      funding: 0n,
+    });
+    expect(unfundedPlan.preparation).not.toContainEqual(
+      expect.objectContaining({ to: market.quoteToken }),
+    );
+    await client.previewMultiply(withoutFunding, false);
+    expect(simulate.mock.calls.at(-1)?.[0]).toMatchObject({
+      stateOverrides: undefined,
+    });
   } finally {
     Object.assign(deployment, original);
   }

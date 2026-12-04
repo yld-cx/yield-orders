@@ -45,6 +45,9 @@ test("opens the first Base market and only offers executable wallet-free preview
   expect(
     await page.evaluate(() => sessionStorage.getItem("multiply-clipboard")),
   ).toBe(`https://yld.cx${path}`);
+  await expect(
+    page.getByRole("group", { name: "Additional funding" }),
+  ).toBeVisible();
   const defaultPreset = page.getByRole("button", { name: "$1", exact: true });
   await expect(defaultPreset).toHaveAttribute("aria-pressed", "true");
   await expect(defaultPreset).toHaveCSS("color", "rgb(231, 185, 77)");
@@ -63,7 +66,7 @@ test("opens the first Base market and only offers executable wallet-free preview
   await expect(
     page.locator('[data-slot="input-group-addon"][data-align="inline-end"]'),
   ).toHaveText("USDC");
-  await page.getByRole("textbox", { name: "Custom USDC amount" }).fill("12.5");
+  await page.getByRole("textbox", { name: "Custom USDC funding" }).fill("12.5");
   await expect(page.getByText("$25", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Pump 📈" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "📉 Dump" })).toBeDisabled();
@@ -108,7 +111,7 @@ test("keeps the picker token-only and switches Multiply networks through the hea
   await expect(page.getByText("USDG", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "$10+", exact: true }).click();
   await expect(
-    page.getByRole("textbox", { name: "Custom USDG amount" }),
+    page.getByRole("textbox", { name: "Custom USDG funding" }),
   ).toBeVisible();
   await expect(
     page.locator('[data-slot="input-group-addon"][data-align="inline-end"]'),
