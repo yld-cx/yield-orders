@@ -14,6 +14,7 @@ import {
   zeroAddress,
   zeroHash,
   type Address,
+  type Block,
   type Hex,
   type StateOverride,
   type WalletClient,
@@ -40,9 +41,10 @@ import {
   multiplyAbi,
   multiplyDeployments,
 } from "./multiply.generated.ts";
+import { Duration } from "../constants.ts";
 
 export { multiplyAbi };
-export const MULTIPLY_DAYS = 7;
+export const MULTIPLY_DAYS = Duration.Weekly;
 export const MULTIPLY_TERM = BigInt(MULTIPLY_DAYS * 86400);
 export const MULTIPLY_MAX_RENTALS = 8;
 export type MultiplySide = "dump" | "pump";
@@ -181,15 +183,19 @@ export async function readMultiply(
   sdk: EthereumClient,
   owner: Address,
   market: MultiplyMarket,
-  blockNumber?: bigint,
+  at?: bigint | Block<bigint, false, "latest">,
+  positionAccount?: Awaited<ReturnType<typeof readPositionAccount>>,
 ) {
-  const block = await sdk.publicClient.getBlock(
-    blockNumber === undefined ? {} : { blockNumber },
-  );
+  const block =
+    typeof at === "object"
+      ? at
+      : await sdk.publicClient.getBlock(
+          at === undefined ? {} : { blockNumber: at },
+        );
   const account = predictPositionAccount(owner, market);
   const { multiply } = multiplyNetwork(market.chainId);
   const [wallet, active, stored] = await Promise.all([
-    readPositionAccount(sdk, owner, market, block.number),
+    positionAccount ?? readPositionAccount(sdk, owner, market, block.number),
     sdk.publicClient.readContract({
       address: sdk.address,
       abi: protocolAbi,
@@ -485,6 +491,15 @@ export function simulateMultiplyFunding(
   ];
 }
 
+export class MultiplySimulationRevertedError extends Error {
+  constructor(cause: unknown) {
+    super(
+      cause instanceof Error ? cause.message : "Multiply simulation reverted",
+      { cause },
+    );
+  }
+}
+
 export async function simulateMultiplyExecution(
   sdk: EthereumClient,
   address: Address,
@@ -536,7 +551,8 @@ export async function simulateMultiplyExecution(
     ],
   });
   for (const result of simulation.results)
-    if (result.status === "failure") throw result.error;
+    if (result.status === "failure")
+      throw new MultiplySimulationRevertedError(result.error);
   const results = simulation.results
     .slice(replay.length)
     .map((result) => (result.status === "success" ? result.data : "0x"));

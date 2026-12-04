@@ -51,6 +51,7 @@ export interface SwapPriceResult {
   amountIn: string;
   estimatedAmountOut: string;
   minimumAmountOut: string;
+  maximumAmountIn?: string;
   quotedAt: number;
   priceImpact?: number;
   blockNumber?: string;

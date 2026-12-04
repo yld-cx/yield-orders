@@ -13,7 +13,6 @@ const target = new URL(
   import.meta.url,
 );
 if (process.argv.includes("--check")) {
-  // Formatting is intentionally irrelevant to ABI equivalence.
   const { protocolAbi } =
     await import("../packages/sdk/src/ethereum/abi.generated.js");
   if (JSON.stringify(protocolAbi) !== JSON.stringify(source))

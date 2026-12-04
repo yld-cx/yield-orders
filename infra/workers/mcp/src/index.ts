@@ -3,6 +3,7 @@ import {
   McpServer,
   type CallToolResult,
 } from "@modelcontextprotocol/server";
+import { RPC_TIMEOUT_MS } from "@yld-cx/sdk";
 import {
   createRpcFallbackTransport,
   createRpcHttpTransport,
@@ -142,7 +143,7 @@ function readClient(env: Env, chain: Chain, signal: AbortSignal) {
     transport: createRpcFallbackTransport(
       { http: scopedHttp(signal), fallback },
       urls,
-      { timeout: 10_000, batchWait: 10 },
+      { timeout: 10_000 },
     ),
     batch: rpcMulticallBatch,
   });
@@ -156,9 +157,8 @@ function executionClient(
   return createPublicClient({
     chain,
     transport: createRpcHttpTransport(scopedHttp(signal), url, {
-      timeout: 15_000,
+      timeout: RPC_TIMEOUT_MS,
       retryCount: 0,
-      batchWait: 10,
     }),
     batch: rpcMulticallBatch,
   }) as PublicClient;
@@ -190,7 +190,7 @@ function executionBundler(env: Env, chain: Chain, client?: PublicClient) {
     client,
     transport: createRpcHttpTransport(http, url.toString(), {
       batch: false,
-      timeout: 15_000,
+      timeout: RPC_TIMEOUT_MS,
       retryCount: 0,
     }),
   });

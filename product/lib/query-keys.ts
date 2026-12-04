@@ -19,8 +19,8 @@ export const QUERY_NAMES = {
   agentWalletDeposit: "agent-wallet-deposit",
   multiplyPosition: "multiply-position",
   multiplyLiquidity: "multiply-liquidity",
-  multiplyMaximum: "multiply-maximum",
-  multiplySelected: "multiply-selected",
+  multiplyOpening: "multiply-opening",
+  multiplyPlay: "multiply-play",
   multiplyClose: "multiply-close",
 } as const;
 
@@ -129,44 +129,36 @@ export const queryKeys = {
     [QUERY_NAMES.multiplyPosition, chainId, key, owner] as const,
   multiplyLiquidity: ({ chainId, key }: MultiplyMarketKey, baseTick?: number) =>
     [QUERY_NAMES.multiplyLiquidity, chainId, key, baseTick] as const,
-  multiplyMaximum: (
+  multiplyOpening: (
     { chainId, key }: MultiplyMarketKey,
     owner: string | undefined,
-    amount: bigint,
-    blockNumber?: bigint,
-    realOwner?: string,
-  ) =>
-    [
-      QUERY_NAMES.multiplyMaximum,
-      chainId,
-      key,
-      owner,
-      amount.toString(),
-      blockNumber?.toString(),
-      realOwner,
-    ] as const,
-  multiplySelected: (
-    { chainId, key }: MultiplyMarketKey,
-    owner: string | undefined,
+    side: "dump" | "pump",
     amount: bigint,
     multiplier: number,
-    blockNumber?: bigint,
-    realOwner?: string,
+    block?: bigint,
+    accountBlock?: bigint,
   ) =>
     [
-      QUERY_NAMES.multiplySelected,
+      QUERY_NAMES.multiplyOpening,
       chainId,
       key,
       owner,
+      side,
       amount.toString(),
       multiplier,
-      blockNumber?.toString(),
-      realOwner,
+      block?.toString(),
+      accountBlock?.toString(),
     ] as const,
+  multiplyPlay: (
+    { chainId, key }: MultiplyMarketKey,
+    owner: string | undefined,
+    startedAt?: number,
+  ) => [QUERY_NAMES.multiplyPlay, chainId, key, owner, startedAt] as const,
   multiplyClose: (
     { chainId, key }: MultiplyMarketKey,
     owner?: string,
     index?: bigint,
+    blockNumber?: bigint,
   ) =>
     [
       QUERY_NAMES.multiplyClose,
@@ -174,6 +166,7 @@ export const queryKeys = {
       key,
       owner,
       index?.toString(),
+      blockNumber?.toString(),
     ] as const,
   portfolio: (network: string, owner?: string) =>
     [

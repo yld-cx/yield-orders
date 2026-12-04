@@ -203,7 +203,7 @@ export class UniswapClient {
   }
 
   async price(value: SwapInput): Promise<SwapPriceResult> {
-    const { now, input, quote, amountIn, amountOut, minimum } =
+    const { now, input, quote, amountIn, amountOut, minimum, maximum } =
       await this.requestQuote(value);
     const impact = quote.priceImpact;
     if (
@@ -220,6 +220,7 @@ export class UniswapClient {
       amountIn,
       estimatedAmountOut: amountOut,
       minimumAmountOut: minimum,
+      ...(maximum === undefined ? {} : { maximumAmountIn: maximum }),
       quotedAt: now,
       ...(impact === undefined ? {} : { priceImpact: impact as number }),
       ...(typeof quote.blockNumber === "number" &&

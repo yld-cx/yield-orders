@@ -24,31 +24,20 @@ describe("shared RPC query keys", () => {
       pair,
       0,
     ]);
-    expect(queryKeys.multiplyMaximum(market, b, 100n, 123n)).toEqual([
-      "multiply-maximum",
+    expect(queryKeys.multiplyPlay(market, b, 123)).toEqual([
+      "multiply-play",
       8453,
       pair,
       b,
-      "100",
-      "123",
-      undefined,
+      123,
     ]);
-    expect(queryKeys.multiplySelected(market, a, 100n, 2, 123n, a)).toEqual([
-      "multiply-selected",
-      8453,
-      pair,
-      a,
-      "100",
-      2,
-      "123",
-      a,
-    ]);
-    expect(queryKeys.multiplyClose(market, a, 42n)).toEqual([
+    expect(queryKeys.multiplyClose(market, a, 42n, 123n)).toEqual([
       "multiply-close",
       8453,
       pair,
       a,
       "42",
+      "123",
     ]);
   });
 

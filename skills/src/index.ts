@@ -24,6 +24,7 @@ import {
   MIN_TICK,
   Q128,
   MAX_AMOUNT,
+  RPC_TIMEOUT_MS,
   TRANSACTION_DEFAULTS,
 } from "@yld-cx/sdk";
 import {
@@ -1670,7 +1671,7 @@ export function createSkills(options: SkillsOptions = {}) {
               options.bundlerRpcUrl ?? publicBundlerUrl(network.id),
               {
                 retryCount: 0,
-                timeout: 15_000,
+                timeout: RPC_TIMEOUT_MS,
               },
             ),
           });

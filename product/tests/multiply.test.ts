@@ -21,6 +21,8 @@ import {
   MultiplyClient,
   multiplyAbi,
   multiplyApproval,
+  multiplyCapacity,
+  MultiplyLiquidityError,
   multiplyKind,
   multiplyMarket,
   predictPositionAccount,
@@ -29,6 +31,7 @@ import {
   validateMultiplyRentals,
   type EthereumClient,
   type MultiplyClose,
+  type MultiplySide,
   type MultiplyState,
 } from "@yld-cx/sdk/ethereum";
 import {
@@ -315,6 +318,46 @@ describe("Multiply identity and reconstruction", () => {
 });
 
 describe("Multiply rental routing", () => {
+  it("loads both sides to radius 128 and reuses the same snapshot for Pump and Dump", async () => {
+    const block = {
+      number: 10n,
+      timestamp: BigInt(Math.floor(Date.now() / 1000)),
+    };
+    const discover = vi.fn<EthereumClient["discover"]>(async () => ({
+      reads: [],
+      blockNumber: block.number,
+      radius: 128,
+      complete: true,
+    }));
+    const sdk = {
+      discover,
+      publicClient: {
+        getBlock: vi.fn(async () => block),
+        readContract: async () => 0n,
+      },
+    } as unknown as EthereumClient;
+    const quoteSwap = vi.fn(async (input: SwapInput) => swapFixture(input));
+    const client = new MultiplyClient(sdk, market, quoteSwap);
+    const grid = { baseTick: 0, stepTicks: 100 };
+    const snapshot = await client.discoverRentals(grid);
+    expect(discover.mock.calls[0][1]).toMatchObject({
+      radius: 128,
+      duration: 7,
+      blockNumber: 10n,
+    });
+    expect(discover.mock.calls[0][1]?.direction).toBeUndefined();
+    for (const side of ["dump", "pump"] as const)
+      await expect(
+        client.openPlay(
+          { owner, amount: 1_000_000n, multiplier: 2, side },
+          snapshot,
+        ),
+      ).rejects.toBeInstanceOf(MultiplyLiquidityError);
+    expect(discover).toHaveBeenCalledTimes(1);
+    expect(sdk.publicClient.getBlock).toHaveBeenCalledTimes(1);
+    expect(quoteSwap).not.toHaveBeenCalled();
+  });
+
   it("uses seven-day liquidity across ticks and samples above a failed multiplier", async () => {
     const raw = 1n << 128n;
     const pumpTick = (id: bigint, days: bigint, supply: bigint) => ({
@@ -628,9 +671,16 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     };
   });
   const runtime = safeRuntime.contracts as Record<string, Hex>;
+  const discover = vi.fn<EthereumClient["discover"]>(async (_pair, config) => ({
+    reads: [{ status: "exists", tick, identity: tick }],
+    blockNumber: block.number,
+    radius: config?.radius ?? 128,
+    complete: true,
+  }));
   const sdk = {
     chainId: 8453,
     address: core,
+    discover,
     verifyDeployment: vi.fn(),
     quoteUse: async (_id: bigint, principal: bigint) => [
       principal,
@@ -746,6 +796,64 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       usdcBalance: cash,
     });
     expect(quoteSwap).toHaveBeenCalledTimes(3);
+
+    const side: MultiplySide = "dump";
+    const price = vi.fn(async (request: SwapInput) => ({
+      tokenIn: request.tokenIn,
+      tokenOut: request.tokenOut,
+      amountIn: request.amount,
+      maximumAmountIn: request.amount,
+      estimatedAmountOut: request.amount,
+      minimumAmountOut: request.amount,
+      quotedAt: Date.now(),
+    }));
+    quoteSwap.mockClear();
+    const player = new MultiplyClient(sdk, market, quoteSwap, price);
+    const grid = { baseTick: 0, stepTicks: 100 };
+    const initial = await player.discoverRentals(grid);
+    expect(multiplyCapacity(market, initial, funding)).toEqual({
+      dump: 10,
+      pump: 0,
+    });
+    const play = await player.openPlay(
+      { owner, amount: funding, multiplier: 2, side },
+      initial,
+    );
+    expect(discover.mock.calls.map(([, config]) => config?.radius)).toEqual([
+      128,
+    ]);
+    expect(quoteSwap).toHaveBeenCalledTimes(1);
+    expect(price).toHaveBeenCalledTimes(1);
+    expect(play.position).toEqual(prepared.simulation.position);
+    const simulatedCalls = simulate.mock.calls.length;
+    const mark = await player.markPlay(play);
+    expect(mark).toMatchObject({
+      returned: 1_499_999n,
+      pnl: 99_999n,
+      settled: false,
+    });
+    expect(price).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        tokenOut: market.token,
+        amount: "2780001",
+        tradeType: SwapTradeType.ExactOutput,
+      }),
+      undefined,
+    );
+    price.mockImplementationOnce(async (request) => ({
+      tokenIn: request.tokenIn,
+      tokenOut: request.tokenOut,
+      amountIn: "3000000",
+      maximumAmountIn: "3000000",
+      estimatedAmountOut: request.amount,
+      minimumAmountOut: request.amount,
+      quotedAt: Date.now(),
+    }));
+    await expect(player.markPlay(play)).resolves.toMatchObject({
+      pnl: -120_000n,
+    });
+    expect(simulate).toHaveBeenCalledTimes(simulatedCalls);
+    expect(quoteSwap).toHaveBeenCalledTimes(1);
 
     const liveClose = await client.simulateClose(owner, {
       ...prepared.state,

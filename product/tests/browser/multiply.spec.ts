@@ -1,78 +1,305 @@
 import { expect, test } from "@playwright/test";
-import { resolverChainConfig } from "@yld-cx/sdk/ethereum";
+import {
+  pairIdFor,
+  priceAtTick,
+  resolverChainConfig,
+  tickIdFor,
+} from "@yld-cx/sdk/ethereum";
+import {
+  decodeFunctionData,
+  encodeErrorResult,
+  encodeFunctionResult,
+  erc20Abi,
+  multicall3Abi,
+  toFunctionSelector,
+  type Address,
+  type Hex,
+} from "viem";
 import { multiplyPath } from "../../lib/multiply-route";
+import { protocolAbi } from "../../packages/sdk/src/ethereum/abi";
+import { morphoDeployments } from "../../packages/sdk/src/ethereum/multiply.generated";
+import { tokenFixture } from "./token-fixtures";
 
 const weth = resolverChainConfig[8453].wrappedNative;
 const path = multiplyPath("base", weth);
 const usdc = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+const pairId = pairIdFor(weth, usdc);
+const pumpTick = tickIdFor(pairId, 1, -12_800, 7);
+const tickSelector = toFunctionSelector("getTick(uint256)");
 
-test("opens the first Base market and only offers executable wallet-free previews", async ({
+for (const pairExists of [true, false]) {
+  test(`discovers liquidity and prepares opening actions before enabling them (${pairExists ? "existing pair" : "missing pair"})`, async ({
+    page,
+    isMobile,
+  }) => {
+    const tickBatches: number[] = [];
+    const missing = encodeErrorResult({
+      abi: protocolAbi,
+      errorName: "NotFound",
+    });
+    let releaseRpc!: () => void;
+    const rpcReady = new Promise<void>((resolve) => {
+      releaseRpc = resolve;
+    });
+    let releaseQuote!: () => void;
+    const quoteReady = new Promise<void>((resolve) => {
+      releaseQuote = resolve;
+    });
+    const swapAmounts: string[] = [];
+    await page.route("**/api/swap/quote", async (route) => {
+      swapAmounts.push(route.request().postDataJSON().amount);
+      await quoteReady;
+      return route.fulfill({
+        status: 422,
+        json: { error: "No compatible route" },
+      });
+    });
+    const contractRead = (to: Address, data: Hex): Hex | undefined => {
+      const selector = data.slice(0, 10);
+      if (selector === "0x82ad56cb") {
+        const { functionName, args } = decodeFunctionData({
+          abi: multicall3Abi,
+          data,
+        });
+        if (functionName !== "aggregate3")
+          throw new Error(`Unexpected multicall ${functionName}`);
+        if (args[0].every((call) => call.callData.startsWith(tickSelector)))
+          tickBatches.push(args[0].length);
+        return encodeFunctionResult({
+          abi: multicall3Abi,
+          functionName: "aggregate3",
+          result: args[0].map((call) => {
+            const result = contractRead(call.target, call.callData);
+            return {
+              success: result !== undefined,
+              returnData: result ?? missing,
+            };
+          }),
+        });
+      }
+      if (
+        selector === "0x313ce567" ||
+        selector === "0x95d89b41" ||
+        selector === "0x06fdde03" ||
+        selector === "0x70a08231"
+      ) {
+        const { functionName, args } = decodeFunctionData({
+          abi: erc20Abi,
+          data,
+        });
+        if (functionName === "balanceOf")
+          return encodeFunctionResult({
+            abi: erc20Abi,
+            functionName,
+            result:
+              args[0].toLowerCase() === morphoDeployments[8453].toLowerCase()
+                ? 100_000_000n
+                : 0n,
+          });
+        if (
+          functionName === "decimals" ||
+          functionName === "symbol" ||
+          functionName === "name"
+        )
+          return encodeFunctionResult({
+            abi: erc20Abi,
+            functionName,
+            result: tokenFixture(to)[functionName],
+          });
+      }
+      const { functionName, args } = decodeFunctionData({
+        abi: protocolAbi,
+        data,
+      });
+      if (functionName === "getTick") {
+        if (args[0] !== pumpTick) return;
+        return encodeFunctionResult({
+          abi: protocolAbi,
+          functionName,
+          result: {
+            asset: usdc,
+            quote: weth,
+            durationDays: 7n,
+            priceX128: priceAtTick(-12_800),
+            availableSupply: 30_000_000n,
+            workingSupply: 0n,
+            exitWorking: 0n,
+            activeWorking: 0n,
+            activePrincipal: 30_000_000n,
+            settleCursor: 0n,
+          },
+        });
+      }
+      if (functionName !== "getPair")
+        throw new Error(`Unexpected ABI read ${functionName}`);
+      return encodeFunctionResult({
+        abi: protocolAbi,
+        functionName,
+        result: [pairId, weth, usdc, pairExists],
+      });
+    };
+    await page.route(/https:\/\/mainnet\.base\.org\/?$/, async (route) => {
+      await rpcReady;
+      const payload = route.request().postDataJSON();
+      const respond = ({
+        id,
+        method,
+        params,
+      }: {
+        id: number;
+        method: string;
+        params: { to: Address; data: Hex }[];
+      }) => ({
+        jsonrpc: "2.0",
+        id,
+        result:
+          method === "eth_call"
+            ? contractRead(params[0].to, params[0].data)
+            : method === "eth_getBlockByNumber"
+              ? {
+                  number: "0x2000000",
+                  timestamp: `0x${Math.floor(Date.now() / 1000).toString(16)}`,
+                }
+              : method === "eth_getCode"
+                ? "0x"
+                : "0x2105",
+      });
+      await route.fulfill({
+        json: Array.isArray(payload) ? payload.map(respond) : respond(payload),
+      });
+    });
+    await page.route(/(?:https:\/\/md\.yld\.cx|\/api\/md)\/tokens\?/, (route) =>
+      route.fulfill({ json: { tokens: [] } }),
+    );
+    await page.route("**/api/market-price?**", (route) =>
+      route.fulfill({
+        json: { baseTick: 0, price: {}, timestamp: Date.now() },
+      }),
+    );
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "share", {
+        configurable: true,
+        value: async (data: ShareData) =>
+          sessionStorage.setItem("multiply-share", JSON.stringify(data)),
+      });
+    });
+    await page.goto("/multiply", { waitUntil: "domcontentloaded" });
+    try {
+      await expect(page.getByText("Loading liquidity…")).toBeVisible();
+    } finally {
+      releaseRpc();
+    }
+    await expect(page).toHaveURL(new RegExp(`${path}$`));
+    await expect(page.getByText("USDC", { exact: true })).toBeVisible();
+    const dump = page.getByRole("button", { name: "📉 Dump" });
+    const pump = page.getByRole("button", { name: "Pump 📈" });
+    const link = page.getByRole("link", {
+      name: "Provide or Request liquidity",
+    });
+    try {
+      if (pairExists) {
+        await expect.poll(() => swapAmounts).toEqual(["2000000"]);
+        await expect(page.getByText("Loading liquidity…")).toBeVisible();
+        await expect(pump).toBeDisabled();
+      }
+    } finally {
+      releaseQuote();
+    }
+    await expect(link).toHaveAttribute(
+      "href",
+      `/market/base/${weth.toLowerCase()}:${usdc}`,
+    );
+    await expect(dump).toBeDisabled();
+    await expect(pump).toBeDisabled();
+    expect(tickBatches).toEqual(
+      pairExists ? [100, 100, 100, 100, 100, 14] : [],
+    );
+    expect(swapAmounts).toEqual(pairExists ? ["2000000"] : []);
+    const share = page
+      .getByRole("region", { name: "Multiply" })
+      .locator("header")
+      .getByRole("button", { name: "Share" });
+    await expect(
+      page.getByRole("switch", { name: "Onchain" }),
+    ).not.toBeChecked();
+    await share.click();
+    expect(
+      await page.evaluate(() => sessionStorage.getItem("multiply-share")),
+    ).toBe(JSON.stringify({ url: `https://yld.cx${path}` }));
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "share", { value: undefined });
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (url: string) =>
+            sessionStorage.setItem("multiply-clipboard", url),
+        },
+      });
+    });
+    await share.click();
+    await expect(
+      page.getByRole("button", { name: "Copied", exact: true }),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(() => sessionStorage.getItem("multiply-clipboard")),
+    ).toBe(`https://yld.cx${path}`);
+    await expect(
+      page.getByRole("group", { name: "Additional funding" }),
+    ).toBeVisible();
+    const defaultPreset = page.getByRole("button", { name: "$1", exact: true });
+    await expect(defaultPreset).toHaveAttribute("aria-pressed", "true");
+    await expect(defaultPreset).toHaveCSS("color", "rgb(231, 185, 77)");
+    await expect(page.getByText("$2", { exact: true })).toBeVisible();
+    if (pairExists)
+      await expect(page.getByRole("slider")).toHaveAttribute("max", "31");
+    const fiveDollarPreset = page.getByRole("button", {
+      name: "$5",
+      exact: true,
+    });
+    if (!isMobile) {
+      await fiveDollarPreset.hover();
+      await expect(fiveDollarPreset).toHaveCSS("color", "rgb(231, 185, 77)");
+    }
+    await fiveDollarPreset.click();
+    await expect(page.getByText("$10", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "$10+", exact: true }).click();
+    await expect(
+      page.locator('[data-slot="input-group-addon"][data-align="inline-end"]'),
+    ).toHaveText("USDC");
+    await page
+      .getByRole("textbox", { name: "Custom USDC funding" })
+      .fill("12.5");
+    await expect(page.getByText("$25", { exact: true })).toBeVisible();
+    if (pairExists) {
+      const slider = page.getByRole("slider", { name: /Multiplier/ });
+      await slider.press("End");
+      await expect(slider).toHaveValue("3");
+      await expect.poll(() => swapAmounts.at(-1)).toBe("37500000");
+    }
+    await expect(link).toHaveAttribute(
+      "href",
+      `/market/base/${weth.toLowerCase()}:${usdc}`,
+    );
+    await expect(dump).toBeDisabled();
+    await expect(pump).toBeDisabled();
+    expect(tickBatches).toEqual(
+      pairExists ? [100, 100, 100, 100, 100, 14] : [],
+    );
+  });
+}
+
+test("defaults a connected wallet to Onchain and supports Simulation", async ({
   page,
-  isMobile,
 }) => {
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, "share", {
-      configurable: true,
-      value: async (data: ShareData) =>
-        sessionStorage.setItem("multiply-share", JSON.stringify(data)),
-    });
-  });
-  await page.goto("/multiply");
-  await expect(page).toHaveURL(new RegExp(`${path}$`));
-  await expect(page.getByText("USDC", { exact: true })).toBeVisible();
-  const share = page
-    .getByRole("region", { name: "Multiply" })
-    .locator("header")
-    .getByRole("button", { name: "Share" });
-  await expect(page.getByRole("switch", { name: "Onchain" })).toHaveCount(0);
-  await share.click();
-  expect(
-    await page.evaluate(() => sessionStorage.getItem("multiply-share")),
-  ).toBe(JSON.stringify({ url: `https://yld.cx${path}` }));
-  await page.evaluate(() => {
-    Object.defineProperty(navigator, "share", { value: undefined });
-    Object.defineProperty(navigator, "clipboard", {
-      value: {
-        writeText: async (url: string) =>
-          sessionStorage.setItem("multiply-clipboard", url),
-      },
-    });
-  });
-  await share.click();
-  await expect(
-    page.getByRole("button", { name: "Copied", exact: true }),
-  ).toBeVisible();
-  expect(
-    await page.evaluate(() => sessionStorage.getItem("multiply-clipboard")),
-  ).toBe(`https://yld.cx${path}`);
-  await expect(
-    page.getByRole("group", { name: "Additional funding" }),
-  ).toBeVisible();
-  const defaultPreset = page.getByRole("button", { name: "$1", exact: true });
-  await expect(defaultPreset).toHaveAttribute("aria-pressed", "true");
-  await expect(defaultPreset).toHaveCSS("color", "rgb(231, 185, 77)");
-  await expect(page.getByText("$2", { exact: true })).toBeVisible();
-  const fiveDollarPreset = page.getByRole("button", {
-    name: "$5",
-    exact: true,
-  });
-  if (!isMobile) {
-    await fiveDollarPreset.hover();
-    await expect(fiveDollarPreset).toHaveCSS("color", "rgb(231, 185, 77)");
-  }
-  await fiveDollarPreset.click();
-  await expect(page.getByText("$10", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "$10+", exact: true }).click();
-  await expect(
-    page.locator('[data-slot="input-group-addon"][data-align="inline-end"]'),
-  ).toHaveText("USDC");
-  await page.getByRole("textbox", { name: "Custom USDC funding" }).fill("12.5");
-  await expect(page.getByText("$25", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Pump 📈" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "📉 Dump" })).toBeDisabled();
-  await expect(
-    page.getByText("Execution preview unavailable on this network"),
-  ).toBeVisible();
+  await page.route(/https:\/\/mainnet\.base\.org\/?$/, (route) =>
+    route.abort(),
+  );
+  await page.goto(`${path}?spy=0x00000000000000000000000000000000000000a1`);
+  const mode = page.getByRole("switch", { name: "Onchain" });
+  await expect(mode).toBeChecked();
+  await mode.click();
+  await expect(mode).not.toBeChecked();
+  await mode.click();
+  await expect(mode).toBeChecked();
 });
 
 test("keeps the picker token-only and switches Multiply networks through the header", async ({
