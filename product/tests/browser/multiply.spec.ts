@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import {
   pairIdFor,
   priceAtTick,
+  Q128,
   resolverChainConfig,
   tickIdFor,
 } from "@yld-cx/sdk/ethereum";
@@ -24,7 +25,9 @@ const weth = resolverChainConfig[8453].wrappedNative;
 const path = multiplyPath("base", weth);
 const usdc = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 const pairId = pairIdFor(weth, usdc);
-const pumpTick = tickIdFor(pairId, 1, -12_800, 7);
+const pumpTick = tickIdFor(pairId, 1, 12_800, 7);
+const dumpTick = tickIdFor(pairId, 0, 12_800, 7);
+const tickPrice = priceAtTick(12_800);
 const tickSelector = toFunctionSelector("getTick(uint256)");
 
 for (const pairExists of [true, false]) {
@@ -33,6 +36,9 @@ for (const pairExists of [true, false]) {
     isMobile,
   }) => {
     const tickBatches: number[] = [];
+    const firstTicks: bigint[] = [];
+    let pumpSupply = 30_000_000n;
+    if (pairExists) await page.clock.install();
     const missing = encodeErrorResult({
       abi: protocolAbi,
       errorName: "NotFound",
@@ -45,10 +51,19 @@ for (const pairExists of [true, false]) {
     const quoteReady = new Promise<void>((resolve) => {
       releaseQuote = resolve;
     });
+    let releaseObsoleteQuote!: () => void;
+    const obsoleteQuote = new Promise<void>((resolve) => {
+      releaseObsoleteQuote = resolve;
+    });
     const swapAmounts: string[] = [];
+    const swapInputs: string[] = [];
     await page.route("**/api/swap/quote", async (route) => {
-      swapAmounts.push(route.request().postDataJSON().amount);
+      const { amount, tokenIn } = route.request().postDataJSON();
+      swapAmounts.push(amount);
+      swapInputs.push(tokenIn.toLowerCase());
       await quoteReady;
+      if (tokenIn.toLowerCase() === usdc && amount === "37500000")
+        await obsoleteQuote;
       return route.fulfill({
         status: 422,
         json: { error: "No compatible route" },
@@ -63,8 +78,14 @@ for (const pairExists of [true, false]) {
         });
         if (functionName !== "aggregate3")
           throw new Error(`Unexpected multicall ${functionName}`);
-        if (args[0].every((call) => call.callData.startsWith(tickSelector)))
+        if (args[0].every((call) => call.callData.startsWith(tickSelector))) {
           tickBatches.push(args[0].length);
+          const first = decodeFunctionData({
+            abi: protocolAbi,
+            data: args[0][0].callData,
+          });
+          if (first.functionName === "getTick") firstTicks.push(first.args[0]);
+        }
         return encodeFunctionResult({
           abi: multicall3Abi,
           functionName: "aggregate3",
@@ -112,22 +133,30 @@ for (const pairExists of [true, false]) {
         data,
       });
       if (functionName === "getTick") {
-        if (args[0] !== pumpTick) return;
+        const pump = args[0] === pumpTick;
+        if (!pump && args[0] !== dumpTick) return;
         return encodeFunctionResult({
           abi: protocolAbi,
           functionName,
           result: {
-            asset: usdc,
-            quote: weth,
+            asset: pump ? usdc : weth,
+            quote: pump ? weth : usdc,
             durationDays: 7n,
-            priceX128: priceAtTick(-12_800),
-            availableSupply: 30_000_000n,
+            priceX128: tickPrice,
+            availableSupply: pump ? pumpSupply : 30_000_000n,
             workingSupply: 0n,
             exitWorking: 0n,
             activeWorking: 0n,
             activePrincipal: 30_000_000n,
             settleCursor: 0n,
           },
+        });
+      }
+      if (functionName === "quoteUse") {
+        return encodeFunctionResult({
+          abi: protocolAbi,
+          functionName,
+          result: [(args[1] * tickPrice + Q128 - 1n) / Q128, 1n],
         });
       }
       if (functionName !== "getPair")
@@ -193,6 +222,8 @@ for (const pairExists of [true, false]) {
     await expect(page.getByText("USDC", { exact: true })).toBeVisible();
     const dump = page.getByRole("button", { name: "📉 Dump" });
     const pump = page.getByRole("button", { name: "Pump 📈" });
+    const dumpTab = page.getByRole("tab", { name: "📉 Dump" });
+    const pumpTab = page.getByRole("tab", { name: "Pump 📈" });
     const link = page.getByRole("link", {
       name: "Provide or Request liquidity",
     });
@@ -209,12 +240,15 @@ for (const pairExists of [true, false]) {
       "href",
       `/market/base/${weth.toLowerCase()}:${usdc}`,
     );
-    await expect(dump).toBeDisabled();
+    await expect(pumpTab).toHaveAttribute("aria-selected", "true");
+    await expect(dump).toHaveCount(0);
     await expect(pump).toBeDisabled();
-    expect(tickBatches).toEqual(
-      pairExists ? [100, 100, 100, 100, 100, 14] : [],
+    expect(tickBatches).toEqual(pairExists ? [100, 100, 57] : []);
+    expect(firstTicks[0]).toBe(
+      pairExists ? tickIdFor(pairId, 1, -1000, 7) : undefined,
     );
     expect(swapAmounts).toEqual(pairExists ? ["2000000"] : []);
+    expect(swapInputs).toEqual(pairExists ? [usdc] : []);
     const share = page
       .getByRole("region", { name: "Multiply" })
       .locator("header")
@@ -273,17 +307,47 @@ for (const pairExists of [true, false]) {
       const slider = page.getByRole("slider", { name: /Multiplier/ });
       await slider.press("End");
       await expect(slider).toHaveValue("3");
-      await expect.poll(() => swapAmounts.at(-1)).toBe("37500000");
+      try {
+        await expect.poll(() => swapAmounts.at(-1)).toBe("37500000");
+        expect(tickBatches).toEqual([100, 100, 57]);
+        const canceled = page.waitForEvent(
+          "requestfailed",
+          (request) =>
+            request.url().endsWith("/api/swap/quote") &&
+            request.postDataJSON().amount === "37500000",
+        );
+        await dumpTab.click();
+        await expect(dumpTab).toHaveAttribute("aria-selected", "true");
+        await expect(slider).toHaveValue("2");
+        await expect(pump).toHaveCount(0);
+        await expect(dump).toBeDisabled();
+        await canceled;
+      } finally {
+        releaseObsoleteQuote();
+      }
+      await expect.poll(() => swapInputs.at(-1)).toBe(weth.toLowerCase());
+      expect(tickBatches).toEqual([100, 100, 57, 100, 100, 57]);
+      expect(firstTicks[3]).toBe(tickIdFor(pairId, 0, -1100, 7));
     }
     await expect(link).toHaveAttribute(
       "href",
       `/market/base/${weth.toLowerCase()}:${usdc}`,
     );
-    await expect(dump).toBeDisabled();
-    await expect(pump).toBeDisabled();
-    expect(tickBatches).toEqual(
-      pairExists ? [100, 100, 100, 100, 100, 14] : [],
-    );
+    await expect(pairExists ? dump : pump).toBeDisabled();
+    expect(tickBatches).toEqual(pairExists ? [100, 100, 57, 100, 100, 57] : []);
+    if (pairExists) {
+      await pumpTab.click();
+      const slider = page.getByRole("slider", { name: /Multiplier/ });
+      await expect(slider).toHaveAttribute("max", "3");
+      await slider.press("End");
+      await expect(slider).toHaveValue("3");
+      pumpSupply = 13_000_000n;
+      await page.clock.fastForward(60_000);
+      await expect(slider).toHaveValue("2");
+      await expect(slider).toHaveAttribute("max", "2");
+      expect(tickBatches).toEqual([100, 100, 57, 100, 100, 57, 100, 100, 57]);
+      expect(firstTicks[6]).toBe(tickIdFor(pairId, 1, -1000, 7));
+    }
   });
 }
 

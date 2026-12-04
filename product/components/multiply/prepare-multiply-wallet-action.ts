@@ -35,7 +35,7 @@ export async function prepareMultiplyWalletAction(
     {
       label: isOpen
         ? text.walletFunding
-        : MULTIPLY_TEXT.position.recordedAmount,
+        : MULTIPLY_TEXT.position.initialAmount,
       value: formatMultiplyMoney(positionAmount, quote.decimals),
     },
     {

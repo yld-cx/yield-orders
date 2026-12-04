@@ -13,6 +13,7 @@ import {
   type PreparedWalletAction,
 } from "@/components/transactions/transaction-flow";
 import { amountText } from "@/lib/utils";
+import { MultiplyAmountPanel } from "./multiply-amount-panel";
 import { MULTIPLY_REFRESH_MS, MULTIPLY_TEXT } from "./multiply-config";
 import {
   formatMultiplyMoney,
@@ -158,7 +159,7 @@ export function MultiplyPositionView({
         </Progress>
       ) : null}
       <div className="space-y-2 border-y border-border py-3 text-left">
-        <Metric label={text.recordedAmount}>
+        <Metric label={text.initialAmount}>
           {formatMultiplyMoney(position.amount, quote.decimals)}
         </Metric>
         <Metric label={text.size}>
@@ -231,11 +232,11 @@ export function MultiplyResultView({
         amount={result.amount}
         decimals={quote.decimals}
       />
-      <Metric
-        label={result.simulated ? text.finalValue : text.returnedToWallet}
+      <MultiplyAmountPanel
+        label={result.simulated ? text.finalAmount : text.returnedToWallet}
       >
         {formatMultiplyMoney(result.returned, quote.decimals)}
-      </Metric>
+      </MultiplyAmountPanel>
       {!!result.remainingUSD && (
         <Metric label={text.remaining(quote.symbol)}>
           {formatMultiplyMoney(result.remainingUSD, quote.decimals)}

@@ -14,11 +14,13 @@ export const MULTIPLY_FUNDING_PRESETS = [
 ] as const;
 export const MULTIPLY_QUOTE_DECIMALS = 6;
 export const MULTIPLY_OPENING_BUFFER_SECONDS = 10;
+export const MULTIPLY_DEFAULT_SIDE = "pump";
 
 export const MULTIPLY_DIRECTIONS = ["dump", "pump"] as const;
 export const MULTIPLY_DIRECTION = {
   dump: {
     label: "Dump",
+    intent: "ask",
     buttonLabel: "📉 Dump",
     buttonClass:
       "border border-rose-400/35 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25",
@@ -26,6 +28,7 @@ export const MULTIPLY_DIRECTION = {
   },
   pump: {
     label: "Pump",
+    intent: "bid",
     buttonLabel: "Pump 📈",
     buttonClass:
       "border border-emerald-400/35 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25",
@@ -49,6 +52,7 @@ export const MULTIPLY_TEXT = {
     priceUnavailable: "Market price unavailable",
   },
   opening: {
+    direction: "Multiply direction",
     fundingGroup: "Additional funding",
     customFunding: (symbol: string) => `Custom ${symbol} funding`,
     multiplier: "Multiplier",
@@ -67,7 +71,7 @@ export const MULTIPLY_TEXT = {
   },
   position: {
     invalid: "No Multiply position",
-    recordedAmount: "Recorded amount",
+    initialAmount: "Initial amount",
     size: "Position size",
     remaining: (symbol: string) => `Remaining ${symbol}`,
     timeRemaining: "Time remaining",
@@ -85,7 +89,7 @@ export const MULTIPLY_TEXT = {
     walletUnavailable: "Wallet unavailable",
     simulatedResult: "Simulated result",
     confirmedResult: "Confirmed result",
-    finalValue: "Final value",
+    finalAmount: "Final amount",
     returnedToWallet: "Returned to wallet",
     playAgain: "Play again",
   },

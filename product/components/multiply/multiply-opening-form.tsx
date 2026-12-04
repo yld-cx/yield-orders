@@ -5,6 +5,7 @@ import {
   type MultiplyMarket,
   type MultiplyOpen,
   type MultiplyPlay,
+  type MultiplySide,
 } from "@yld-cx/sdk/ethereum";
 import { Button } from "@yld-cx/ui/components/ui/button";
 import {
@@ -14,15 +15,18 @@ import {
   InputGroupText,
 } from "@yld-cx/ui/components/ui/input-group";
 import { Switch } from "@yld-cx/ui/components/ui/switch";
-import { Metric, Message } from "@/components/forms/financial-fields";
+import { Tabs, TabsList, TabsTrigger } from "@yld-cx/ui/components/ui/tabs";
+import { Message } from "@/components/forms/financial-fields";
 import {
   TransactionFlow,
   type PreparedWalletAction,
 } from "@/components/transactions/transaction-flow";
 import { marketPath } from "@/lib/registry";
+import { MultiplyAmountPanel } from "./multiply-amount-panel";
 import {
   MULTIPLY_CUSTOM_FUNDING,
   MULTIPLY_DIRECTION,
+  MULTIPLY_DIRECTIONS,
   MULTIPLY_FUNDING_PRESETS,
   MULTIPLY_MIN_MULTIPLIER,
   MULTIPLY_OPENING_BUFFER_SECONDS,
@@ -35,6 +39,7 @@ const text = MULTIPLY_TEXT.opening;
 const sliderId = "multiply-slider";
 
 export type MultiplySelection = {
+  side: MultiplySide;
   preset: (typeof MULTIPLY_FUNDING_PRESETS)[number];
   custom: string;
   multiplier: number;
@@ -69,13 +74,45 @@ export function MultiplyOpeningForm({
   onOpenSimulation: (play: MultiplyPlay) => void;
   prepareOnchain: (plan: MultiplyOpen) => Promise<PreparedWalletAction>;
 }) {
-  const { preset, custom, multiplier } = selection;
-  const { maxMultiplier, liquidityStatus, targetSize, actions, error } =
+  const { preset, custom, multiplier, side } = selection;
+  const { maxMultiplier, liquidityStatus, targetSize, prepared, ready, error } =
     opening;
   const [minimum, maximum] = [MULTIPLY_MIN_MULTIPLIER, maxMultiplier];
+  const direction = MULTIPLY_DIRECTION[side];
+  const buttonClass = `h-12 w-full font-semibold ${direction.buttonClass}`;
+  const plan =
+    onchain && prepared?.mode === "onchain" ? prepared.plan : undefined;
+  const play =
+    !onchain && prepared?.mode === "simulation" ? prepared.play : undefined;
 
   return (
     <div className="space-y-5">
+      <Tabs
+        value={side}
+        onValueChange={(value) =>
+          onSelectionChange({
+            ...selection,
+            side: value as MultiplySide,
+            multiplier: minimum,
+          })
+        }
+      >
+        <TabsList
+          className="grid w-full grid-cols-2"
+          aria-label={text.direction}
+        >
+          {MULTIPLY_DIRECTIONS.map((value) => (
+            <TabsTrigger
+              key={value}
+              value={value}
+              data-intent={MULTIPLY_DIRECTION[value].intent}
+              disabled={locked}
+            >
+              {MULTIPLY_DIRECTION[value].buttonLabel}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
       <div
         className="grid grid-cols-3 gap-2"
         role="group"
@@ -172,13 +209,11 @@ export function MultiplyOpeningForm({
         </div>
       </div>
 
-      <div className="space-y-2 rounded-xl bg-muted/40 px-4 py-3 text-left">
-        <Metric label={text.targetSize} className="text-md">
-          {targetSize
-            ? formatMultiplyMoney(targetSize, quote.decimals)
-            : MULTIPLY_TEXT.emptyValue}
-        </Metric>
-      </div>
+      <MultiplyAmountPanel label={text.targetSize}>
+        {targetSize
+          ? formatMultiplyMoney(targetSize, quote.decimals)
+          : MULTIPLY_TEXT.emptyValue}
+      </MultiplyAmountPanel>
 
       <div className="flex items-center justify-center gap-2 text-sm">
         <span className={onchain ? "text-muted-foreground" : "font-medium"}>
@@ -195,45 +230,31 @@ export function MultiplyOpeningForm({
         </span>
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
-        {actions.map(({ side, prepared, ready }) => {
-          const direction = MULTIPLY_DIRECTION[side];
-          const buttonClass = `h-12 font-semibold ${direction.buttonClass}`;
-          if (onchain && prepared?.mode === "onchain") {
-            const { plan } = prepared;
-            return (
-              <TransactionFlow
-                key={side}
-                network={market.network}
-                label={direction.label}
-                showNetworkGuard={false}
-                triggerClassName={buttonClass}
-                triggerLabel={direction.buttonLabel}
-                disabled={
-                  !ready ||
-                  plan.order.deadline <=
-                    BigInt(now + MULTIPLY_OPENING_BUFFER_SECONDS)
-                }
-                prepare={() => prepareOnchain(plan)}
-              />
-            );
+      {plan ? (
+        <TransactionFlow
+          key={side}
+          network={market.network}
+          label={direction.label}
+          showNetworkGuard={false}
+          triggerClassName={buttonClass}
+          triggerLabel={direction.buttonLabel}
+          disabled={
+            !ready ||
+            plan.order.deadline <= BigInt(now + MULTIPLY_OPENING_BUFFER_SECONDS)
           }
-          const play =
-            prepared?.mode === "simulation" ? prepared.play : undefined;
-          return (
-            <Button
-              key={side}
-              className={buttonClass}
-              disabled={!ready || !play}
-              onClick={() => {
-                if (play) onOpenSimulation(play);
-              }}
-            >
-              {direction.buttonLabel}
-            </Button>
-          );
-        })}
-      </div>
+          prepare={() => prepareOnchain(plan)}
+        />
+      ) : (
+        <Button
+          className={buttonClass}
+          disabled={!ready || !play}
+          onClick={() => {
+            if (play) onOpenSimulation(play);
+          }}
+        >
+          {direction.buttonLabel}
+        </Button>
+      )}
       {!onchainDeployed && (
         <p className="text-xs text-muted-foreground">
           {onchain ? text.onchainUnavailable : text.simulationUnavailable}

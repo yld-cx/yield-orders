@@ -10,7 +10,13 @@ import {
   type TransactionReceipt,
   type WalletClient,
 } from "viem";
-import { MAX_DISCOVERY_RADIUS, Q128, MAX_AMOUNT } from "../constants.ts";
+import {
+  MAX_DISCOVERY_LEVELS,
+  MIN_TICK,
+  MAX_TICK,
+  Q128,
+  MAX_AMOUNT,
+} from "../constants.ts";
 import {
   DEFAULT_SWAP_SLIPPAGE,
   SwapError,
@@ -28,7 +34,7 @@ import {
 import { safeAbi, type SafeCall } from "../safe/core.ts";
 import { protocolAbi } from "./abi.ts";
 import { actionData, type EthereumClient } from "./client.ts";
-import { pairIdFor } from "./math.ts";
+import { candidateLevels, pairIdFor } from "./math.ts";
 import {
   authorizeMultiply,
   confirmMultiplyBalance,
@@ -41,6 +47,7 @@ import {
   multiplyCall,
   multiplyKind,
   MultiplySimulationRevertedError,
+  predictPositionAccount,
   readMultiply,
   readPositionAccount,
   simulateMultiplyExecution,
@@ -65,6 +72,8 @@ const sum = <T>(items: readonly T[], value: (item: T) => bigint) =>
 const deadlineSeconds = 120n;
 const bps = 10_000n;
 const closeSlippage = 100n;
+const discoveryPriceOverlap = 0.1;
+const logPricePerTick = Math.log1p(0.0001);
 
 type QuoteSwap = (
   input: SwapInput,
@@ -149,13 +158,47 @@ export function accruedMultiplyYield(
   );
 }
 
+function rentalTokens(market: MultiplyMarket, side: MultiplySide) {
+  const { quoteToken: usdc, token } = market;
+  return side === "pump" ? [usdc, token] : [token, usdc];
+}
+
+function rentalDiscovery(
+  market: MultiplyMarket,
+  side: MultiplySide,
+  { baseTick, stepTicks }: Discovery,
+) {
+  const [alignedTick] = candidateLevels(baseTick, stepTicks, 0);
+  const [asset, quote] = rentalTokens(market, side);
+  const direction = BigInt(asset) < BigInt(quote) ? 0 : 1;
+  const sign = direction === 0 ? 1 : -1;
+  const priceChange =
+    side === "pump" ? discoveryPriceOverlap : -discoveryPriceOverlap;
+  const overlap = Math.round(
+    Math.abs(Math.log1p(priceChange)) / (stepTicks * logPricePerTick),
+  );
+  // Both strategies search toward increasing rental price ticks (collateral per rented unit).
+  const first = Math.max(
+    Math.ceil(MIN_TICK / stepTicks) * stepTicks,
+    sign * alignedTick - overlap * stepTicks,
+  );
+  const count = Math.min(
+    MAX_DISCOVERY_LEVELS,
+    Math.floor((MAX_TICK - first) / stepTicks) + 1,
+  );
+  const canonicalTicks = Array.from(
+    { length: count },
+    (_, index) => sign * (first + index * stepTicks),
+  );
+  return { direction, canonicalTicks } as const;
+}
+
 function activeTicks(
   ticks: readonly Tick[],
   market: MultiplyMarket,
   side: MultiplySide,
 ) {
-  const { quoteToken: usdc, token } = market;
-  const [asset, quote] = side === "pump" ? [usdc, token] : [token, usdc];
+  const [asset, quote] = rentalTokens(market, side);
   return ticks.filter(
     ({ state }) =>
       isAddressEqual(state.asset, asset) &&
@@ -172,13 +215,16 @@ function bestRentalPrice(ticks: readonly Tick[]) {
   );
 }
 
-function multiplierBound(
+export function multiplyCapacity(
+  market: MultiplyMarket,
   snapshot: RentalSnapshot,
-  ticks: readonly Tick[],
   side: MultiplySide,
-  cash: bigint,
-  tokenBalance: bigint,
+  amount: bigint,
+  balances?: Pick<AccountBalances, "usdcBalance" | "tokenBalance">,
 ) {
+  const ticks = activeTicks(snapshot.ticks, market, side);
+  const cash = amount + (balances?.usdcBalance ?? 0n);
+  const tokenBalance = balances?.tokenBalance ?? 0n;
   if (
     !ticks.length ||
     cash < 0n ||
@@ -202,25 +248,6 @@ function multiplierBound(
     bound = min(min(affordable, liquidity), MAX_AMOUNT) / tokenBalance;
   }
   return Number(min(bound, BigInt(Number.MAX_SAFE_INTEGER)));
-}
-
-export function multiplyCapacity(
-  market: MultiplyMarket,
-  snapshot: RentalSnapshot,
-  amount: bigint,
-  balances?: Pick<AccountBalances, "usdcBalance" | "tokenBalance">,
-) {
-  const cash = amount + (balances?.usdcBalance ?? 0n);
-  const tokenBalance = balances?.tokenBalance ?? 0n;
-  const bound = (side: MultiplySide) =>
-    multiplierBound(
-      snapshot,
-      activeTicks(snapshot.ticks, market, side),
-      side,
-      cash,
-      tokenBalance,
-    );
-  return { pump: bound("pump"), dump: bound("dump") };
 }
 
 function rentalCapacity(ticks: readonly Tick[], units: (tick: Tick) => bigint) {
@@ -458,14 +485,16 @@ export class MultiplyClient {
     return readMultiply(this.sdk, owner, this.market);
   }
 
-  private verifiedDeployment() {
+  private verifiedDeployment(blockNumber?: bigint) {
     if (!this.deployment || this.deployment.expires <= Date.now()) {
-      const address = verifyMultiplyDeployment(this.sdk, this.market).catch(
-        (error) => {
-          if (this.deployment?.address === address) this.deployment = undefined;
-          throw error;
-        },
-      );
+      const address = verifyMultiplyDeployment(
+        this.sdk,
+        this.market,
+        blockNumber,
+      ).catch((error) => {
+        if (this.deployment?.address === address) this.deployment = undefined;
+        throw error;
+      });
       this.deployment = { address, expires: Date.now() + 60_000 };
     }
     return this.deployment.address;
@@ -495,7 +524,8 @@ export class MultiplyClient {
       throw new Error("Position Account funding is insufficient");
     const { plan } = await this.findOpening(
       input,
-      options.snapshot ?? (await this.discoverRentals(discovery)),
+      options.snapshot ??
+        (await this.discoverRentals(discovery, input.side, options.signal)),
       false,
       options.signal,
     );
@@ -610,6 +640,22 @@ export class MultiplyClient {
     });
   }
 
+  private simulationFundingSlot(
+    blockNumber: bigint,
+    referenceBalance?: bigint,
+  ) {
+    this.fundingSlot ??= findMultiplyFundingSlot(
+      this.sdk,
+      this.market,
+      blockNumber,
+      referenceBalance,
+    ).catch((error) => {
+      this.fundingSlot = undefined;
+      throw error;
+    });
+    return this.fundingSlot;
+  }
+
   private async route(
     account: Address,
     tokenIn: Address,
@@ -665,15 +711,23 @@ export class MultiplyClient {
     return (this.quotePrice ?? this.quoteSwap)(input, signal);
   }
 
-  async discoverRentals(discovery: Discovery): Promise<RentalSnapshot> {
+  async discoverRentals(
+    discovery: Discovery,
+    side: MultiplySide,
+    signal?: AbortSignal,
+  ): Promise<RentalSnapshot> {
     const { sdk, market } = this;
+    signal?.throwIfAborted();
+    const window = rentalDiscovery(market, side, discovery);
     const block = await sdk.publicClient.getBlock();
+    signal?.throwIfAborted();
     const [result, flash] = await Promise.all([
       sdk.discover(pairIdFor(market.token, market.quoteToken), {
-        ...discovery,
+        ...window,
+        stepTicks: discovery.stepTicks,
         duration: MULTIPLY_DAYS,
         blockNumber: block.number,
-        radius: MAX_DISCOVERY_RADIUS,
+        signal,
       }),
       this.flashCapacity(block.number),
     ]);
@@ -711,7 +765,7 @@ export class MultiplyClient {
     if (walletFunding < input.amount)
       throw new Error("Insufficient wallet funding");
     if (
-      multiplyCapacity(market, snapshot, input.amount, balances)[input.side] <
+      multiplyCapacity(market, snapshot, input.side, input.amount, balances) <
       input.multiplier
     )
       throw new MultiplyLiquidityError();
@@ -720,7 +774,6 @@ export class MultiplyClient {
     for await (const { opening } of this.openingRoutes(
       { ...input, market },
       snapshot,
-      undefined,
       balances,
       { signal },
     )) {
@@ -733,7 +786,10 @@ export class MultiplyClient {
           snapshot.block,
           balances,
         );
-        return await this.simulateOpening(opening, preview, openingState);
+        return await this.simulateOpening(opening, preview, {
+          state: openingState,
+          flash: snapshot.flash,
+        });
       } catch (error) {
         if (!(error instanceof MultiplySimulationRevertedError)) throw error;
         lastRevert = error;
@@ -745,16 +801,9 @@ export class MultiplyClient {
   async quoteOpeningRoute(
     input: MultiplyInput,
     snapshot: RentalSnapshot,
-    requestSwap?: () => void,
-    balances?: AccountBalances,
   ): Promise<MultiplyOpeningRoute> {
     const ranked = [];
-    for await (const candidate of this.openingRoutes(
-      input,
-      snapshot,
-      requestSwap,
-      balances,
-    ))
+    for await (const candidate of this.openingRoutes(input, snapshot))
       ranked.push(candidate);
     ranked.sort((a, b) =>
       a.score === b.score ? 0 : a.score > b.score ? -1 : 1,
@@ -769,7 +818,6 @@ export class MultiplyClient {
   private async *openingRoutes(
     input: MultiplyInput,
     snapshot: RentalSnapshot,
-    requestSwap?: () => void,
     balances?: AccountBalances,
     execution?: { signal?: AbortSignal },
   ) {
@@ -793,7 +841,6 @@ export class MultiplyClient {
     const swap = (amountIn: bigint) => {
       let route = swaps.get(amountIn);
       if (!route) {
-        requestSwap?.();
         route = this.route(
           account,
           pump ? market.quoteToken : market.token,
@@ -869,7 +916,6 @@ export class MultiplyClient {
             );
           let buy = repaymentCosts.get(debt);
           if (!buy) {
-            requestSwap?.();
             buy = this.quotePrice
               ? this.price(
                   account,
@@ -924,76 +970,6 @@ export class MultiplyClient {
     }
   }
 
-  async quoteMaxMultiplier(
-    input: Omit<MultiplyInput, "multiplier" | "side">,
-    snapshot: Awaited<ReturnType<MultiplyClient["discoverRentals"]>>,
-    validate?: (route: MultiplyOpeningRoute) => Promise<unknown>,
-  ) {
-    const unavailable = { bound: 0, maximum: 0, executable: [] as number[] };
-    const ticksBySide = {
-      pump: activeTicks(snapshot.ticks, this.market, "pump"),
-      dump: activeTicks(snapshot.ticks, this.market, "dump"),
-    };
-    if (
-      input.amount < 0n ||
-      input.amount > MAX_AMOUNT ||
-      (!ticksBySide.pump.length && !ticksBySide.dump.length)
-    )
-      return { pump: unavailable, dump: unavailable };
-    const balances = await readPositionAccount(
-      this.sdk,
-      input.owner,
-      this.market,
-      snapshot.block.number,
-    ).catch(() => undefined);
-    if (!balances) return { pump: unavailable, dump: unavailable };
-    const { usdcBalance, tokenBalance } = balances;
-    const cash = usdcBalance + input.amount;
-    if (cash > MAX_AMOUNT || (cash === 0n && tokenBalance === 0n))
-      return { pump: unavailable, dump: unavailable };
-
-    const compute = async (side: MultiplySide) => {
-      const cap = BigInt(
-        multiplierBound(snapshot, ticksBySide[side], side, cash, tokenBalance),
-      );
-      if (cap < 2n) return unavailable;
-      const attempts = new Set([2n, cap, (cap + 2n) / 2n]);
-      const executable: number[] = [];
-      let maximum = 0;
-      let budget = side === "pump" ? 6 : 7;
-      const requestSwap = () => {
-        if (budget <= 0) throw new Error("Multiply quote budget exhausted");
-        --budget;
-      };
-      const tryQuote = async (sample: bigint) => {
-        if (budget <= 0) return;
-        const multiplier = Number(sample);
-        try {
-          const quote = await this.quoteOpeningRoute(
-            { ...input, side, multiplier },
-            snapshot,
-            requestSwap,
-            balances,
-          );
-          if (validate) await validate(quote);
-          executable.push(multiplier);
-          maximum = Math.max(maximum, multiplier);
-        } catch {
-          // A failed sample does not rule out other tick allocations.
-        }
-      };
-      for (const sample of attempts) await tryQuote(sample);
-      const lower = BigInt(Math.max(maximum, 1));
-      const upper = [...attempts]
-        .filter((value) => value > lower)
-        .sort((a, b) => (a < b ? -1 : 1))[0];
-      if (upper && upper - lower >= 2n) await tryQuote((upper + lower) / 2n);
-      return { bound: Number(cap), maximum, executable };
-    };
-    const [pump, dump] = await Promise.all([compute("pump"), compute("dump")]);
-    return { pump, dump };
-  }
-
   async quoteMultiply(
     opening: MultiplyOpeningRoute,
     options: { prefunded?: boolean } = {},
@@ -1010,7 +986,7 @@ export class MultiplyClient {
     return this.openingPreview(
       await this.findOpening(
         input,
-        await this.discoverRentals(discovery),
+        await this.discoverRentals(discovery, input.side),
         true,
       ),
       true,
@@ -1180,7 +1156,7 @@ export class MultiplyClient {
   private async simulateOpening(
     opening: MultiplyOpeningRoute,
     preview: boolean,
-    openingState?: ReturnType<typeof readMultiply>,
+    snapshot?: { state: ReturnType<typeof readMultiply>; flash: bigint },
   ) {
     const { sdk, market } = this;
     const {
@@ -1190,11 +1166,31 @@ export class MultiplyClient {
       route,
       flashAmount,
       amount: funding,
+      blockNumber,
     } = opening;
-    const [address, state] = await Promise.all([
-      this.verifiedDeployment(),
-      openingState ??
-        readMultiply(sdk, input.owner, market, opening.blockNumber),
+    const account = predictPositionAccount(input.owner, market);
+    const [address, state, allowance, nextId, fundingSlot] = await Promise.all([
+      // Verify Safe bytecode at the block already used for liquidity discovery.
+      this.verifiedDeployment(blockNumber),
+      snapshot?.state ?? readMultiply(sdk, input.owner, market, blockNumber),
+      funding > 0n
+        ? sdk.publicClient.readContract({
+            address: market.quoteToken,
+            abi: erc20Abi,
+            functionName: "allowance",
+            args: [input.owner, account],
+            blockNumber,
+          })
+        : 0n,
+      sdk.publicClient.readContract({
+        address: sdk.address,
+        abi: protocolAbi,
+        functionName: "nextPositionId",
+        blockNumber,
+      }),
+      preview && funding > 0n
+        ? this.simulationFundingSlot(blockNumber, snapshot?.flash)
+        : undefined,
     ]);
     if (
       state.rentals.length ||
@@ -1206,7 +1202,6 @@ export class MultiplyClient {
       funding !== input.amount
     )
       throw new Error("Position Account changed. Review a fresh quote.");
-
     const order = {
       ...openingOrder(state, "open", deadline),
       flashAmount,
@@ -1242,23 +1237,6 @@ export class MultiplyClient {
     const preparation: SafeCall[] = [];
     if (!state.deployed)
       preparation.push(deployPositionAccount(input.owner, market));
-    const [allowance, nextId] = await Promise.all([
-      funding > 0n
-        ? sdk.publicClient.readContract({
-            address: market.quoteToken,
-            abi: erc20Abi,
-            functionName: "allowance",
-            args: [input.owner, state.account],
-            blockNumber: state.block.number,
-          })
-        : 0n,
-      sdk.publicClient.readContract({
-        address: sdk.address,
-        abi: protocolAbi,
-        functionName: "nextPositionId",
-        blockNumber: state.block.number,
-      }),
-    ]);
     if (funding > 0n) {
       if (allowance !== funding) {
         if (allowance > 0n)
@@ -1291,22 +1269,10 @@ export class MultiplyClient {
         ),
       ),
     ];
-    let stateOverrides: SimulationOptions["stateOverrides"];
-    if (preview && funding > 0n) {
-      this.fundingSlot ??= findMultiplyFundingSlot(
-        sdk,
-        market,
-        state.block.number,
-      ).catch((error) => {
-        this.fundingSlot = undefined;
-        throw error;
-      });
-      stateOverrides = simulateMultiplyFunding(
-        state,
-        await this.fundingSlot,
-        funding,
-      );
-    }
+    const stateOverrides =
+      fundingSlot === undefined
+        ? undefined
+        : simulateMultiplyFunding(state, fundingSlot, funding);
     const simulationOptions = { stateOverrides, readAfter };
     let strategy = multiplyStrategy(address, state, order, calls, preparation);
     let simulation = await this.simulateStrategy(

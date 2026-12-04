@@ -29,6 +29,7 @@ import { queryKeys } from "@/lib/query-keys";
 import {
   MULTIPLY_CUSTOM_FUNDING,
   MULTIPLY_DEFAULT_FUNDING,
+  MULTIPLY_DEFAULT_SIDE,
   MULTIPLY_LIQUIDITY_REFRESH_MS,
   MULTIPLY_MIN_MULTIPLIER,
   MULTIPLY_QUOTE_DECIMALS,
@@ -65,11 +66,12 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
   const virtual = !walletOwner;
   const [quoteOwner, setQuoteOwner] = useState<Address>();
   const [selection, setSelection] = useState<MultiplySelection>({
+    side: MULTIPLY_DEFAULT_SIDE,
     preset: MULTIPLY_DEFAULT_FUNDING,
     custom: String(MULTIPLY_CUSTOM_FUNDING),
     multiplier: MULTIPLY_MIN_MULTIPLIER,
   });
-  const { preset, custom, multiplier } = selection;
+  const { preset, custom, multiplier, side: selectedSide } = selection;
   const [lock, setLock] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [play, setPlay] = useState<MultiplyPlay>();
@@ -159,10 +161,13 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     accountError: state.isError,
     funding,
     multiplier,
+    side: selectedSide,
     opening,
     onchainDeployed,
     lock,
   });
+  if (multiplier !== preparedOpening.multiplier)
+    setSelection({ ...selection, multiplier: preparedOpening.multiplier });
   const closeValue = useQuery({
     queryKey: queryKeys.multiplyClose(
       market,

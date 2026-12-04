@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import type { Address } from "viem";
 import {
   multiplyCapacity,
@@ -7,6 +7,7 @@ import {
   type MultiplyClient,
   type MultiplyOpen,
   type MultiplyPlay,
+  type MultiplySide,
   type MultiplyState,
 } from "@yld-cx/sdk/ethereum";
 import type { useMarket } from "@/hooks/use-market";
@@ -14,7 +15,6 @@ import type { MarketReference } from "@/lib/market-reference";
 import { calculatedBaseTick } from "@/lib/market-values";
 import { queryKeys } from "@/lib/query-keys";
 import {
-  MULTIPLY_DIRECTIONS,
   MULTIPLY_LIQUIDITY_REFRESH_MS,
   MULTIPLY_MIN_MULTIPLIER,
   MULTIPLY_SELECTION_DELAY_MS,
@@ -34,7 +34,8 @@ export function useMultiplyOpening({
   accountPending,
   accountError,
   funding,
-  multiplier,
+  multiplier: requestedMultiplier,
+  side,
   opening,
   onchainDeployed,
   lock,
@@ -48,6 +49,7 @@ export function useMultiplyOpening({
   accountError: boolean;
   funding?: bigint;
   multiplier: number;
+  side: MultiplySide;
   opening: boolean;
   onchainDeployed: boolean;
   lock: boolean;
@@ -59,20 +61,6 @@ export function useMultiplyOpening({
   const hasAccountCapital =
     !!positionRead &&
     (positionRead.usdcBalance > 0n || positionRead.tokenBalance > 0n);
-  const [settledSelection, setSettledSelection] = useState({
-    amount,
-    multiplier,
-  });
-  useEffect(() => {
-    const timer = setTimeout(
-      () => setSettledSelection({ amount, multiplier }),
-      MULTIPLY_SELECTION_DELAY_MS,
-    );
-    return () => clearTimeout(timer);
-  }, [amount, multiplier]);
-  const selectionSettled =
-    settledSelection.amount === amount &&
-    settledSelection.multiplier === multiplier;
   const pairExists = !!marketRead.pair.data?.[3];
   const pairMissing = marketRead.pair.isSuccess && !pairExists;
   const localTick =
@@ -108,8 +96,13 @@ export function useMultiplyOpening({
     stepTicks: metadata.stepTicks,
   };
   const liquidity = useQuery({
-    queryKey: queryKeys.multiplyLiquidity(market, discovery?.baseTick),
-    queryFn: () => client.discoverRentals(discovery!),
+    queryKey: queryKeys.multiplyLiquidity(
+      market,
+      side,
+      discovery?.baseTick,
+      discovery?.stepTicks,
+    ),
+    queryFn: ({ signal }) => client.discoverRentals(discovery!, side, signal),
     enabled:
       opening &&
       onchainDeployed &&
@@ -122,14 +115,34 @@ export function useMultiplyOpening({
     refetchIntervalInBackground: false,
     retry: false,
   });
-  const capacity =
-    liquidity.data &&
-    multiplyCapacity(market, liquidity.data, amount, positionRead);
-  const availableMultiplier = Math.max(
-    capacity?.pump ?? 0,
-    capacity?.dump ?? 0,
-  );
+  const availableMultiplier = liquidity.data
+    ? multiplyCapacity(market, liquidity.data, side, amount, positionRead)
+    : 0;
   const maxMultiplier = Math.max(MULTIPLY_MIN_MULTIPLIER, availableMultiplier);
+  const capacityReady =
+    pairMissing ||
+    (!!liquidity.data &&
+      !liquidity.isError &&
+      (!walletOwner || !!positionRead));
+  const multiplier = capacityReady
+    ? Math.min(requestedMultiplier, maxMultiplier)
+    : requestedMultiplier;
+  const [settledSelection, setSettledSelection] = useState({
+    side,
+    funding,
+    multiplier,
+  });
+  useEffect(() => {
+    const timer = setTimeout(
+      () => setSettledSelection({ side, funding, multiplier }),
+      MULTIPLY_SELECTION_DELAY_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [side, funding, multiplier]);
+  const selectionSettled =
+    settledSelection.side === side &&
+    settledSelection.funding === funding &&
+    settledSelection.multiplier === multiplier;
   const owner = walletOwner ?? quoteOwner;
   const selectionReady =
     !!owner &&
@@ -147,65 +160,46 @@ export function useMultiplyOpening({
       (!!discovery &&
         pairExists &&
         (pricePending || (!liquidity.data && liquidity.isPending))));
-  const preparation = useQueries({
-    queries: MULTIPLY_DIRECTIONS.map((side) => ({
-      queryKey: queryKeys.multiplyOpening(
-        market,
-        owner,
-        side,
-        amount,
-        multiplier,
-        liquidity.data?.block.number,
-        positionRead?.block.number,
-      ),
-      queryFn: async ({ signal }): Promise<PreparedOpening> => {
-        const input = { owner: owner!, amount, multiplier, side };
-        if (virtual)
-          return {
-            mode: "simulation",
-            play: await client.openPlay(input, liquidity.data!, signal),
-          };
+  const hasCapacity = !!liquidity.data && availableMultiplier >= multiplier;
+  const preparation = useQuery({
+    queryKey: queryKeys.multiplyOpening(
+      market,
+      owner,
+      side,
+      funding,
+      multiplier,
+      liquidity.data?.block.number,
+      positionRead?.block.number,
+    ),
+    queryFn: async ({ signal }): Promise<PreparedOpening> => {
+      const input = { owner: owner!, amount, multiplier, side };
+      if (virtual)
         return {
-          mode: "onchain",
-          plan: await client.prepareOpen(input, discovery!, {
-            snapshot: liquidity.data!,
-            signal,
-          }),
+          mode: "simulation",
+          play: await client.openPlay(input, liquidity.data!, signal),
         };
-      },
-      enabled:
-        opening &&
-        selectionReady &&
-        selectionSettled &&
-        !lock &&
-        !!liquidity.data &&
-        (capacity?.[side] ?? 0) >= multiplier,
-      staleTime: MULTIPLY_LIQUIDITY_REFRESH_MS,
-      gcTime: MULTIPLY_LIQUIDITY_REFRESH_MS,
-      retry: false,
-      refetchOnWindowFocus: false,
-    })),
+      return {
+        mode: "onchain",
+        plan: await client.prepareOpen(input, discovery!, {
+          snapshot: liquidity.data!,
+          signal,
+        }),
+      };
+    },
+    enabled:
+      opening && selectionReady && selectionSettled && !lock && hasCapacity,
+    staleTime: MULTIPLY_LIQUIDITY_REFRESH_MS,
+    gcTime: MULTIPLY_LIQUIDITY_REFRESH_MS,
+    retry: false,
+    refetchOnWindowFocus: false,
   });
   const preparing =
     selectionReady &&
-    (!selectionSettled ||
-      MULTIPLY_DIRECTIONS.some(
-        (side, index) =>
-          (capacity?.[side] ?? 0) >= multiplier &&
-          (preparation[index].isPending || preparation[index].isFetching),
-      ));
+    hasCapacity &&
+    (!selectionSettled || preparation.isPending || preparation.isFetching);
+  const missingRoute = preparation.error instanceof MultiplyLiquidityError;
   const noLiquidity =
-    selectionReady &&
-    !preparing &&
-    (pairMissing ||
-      MULTIPLY_DIRECTIONS.every(
-        (side, index) =>
-          (capacity?.[side] ?? 0) < multiplier ||
-          preparation[index].error instanceof MultiplyLiquidityError,
-      ));
-  const preparationError = preparation.find(
-    ({ error }) => error && !(error instanceof MultiplyLiquidityError),
-  )?.error;
+    selectionReady && !preparing && (!hasCapacity || missingRoute);
   const liquidityStatus =
     loadingLiquidity || preparing
       ? "loading"
@@ -220,19 +214,20 @@ export function useMultiplyOpening({
     funding === undefined || positionRead?.tokenBalance
       ? undefined
       : (funding + (positionRead?.usdcBalance ?? 0n)) * BigInt(multiplier);
-  const actions = MULTIPLY_DIRECTIONS.map((side, index) => {
-    const { data: prepared, isError } = preparation[index];
-    return {
-      side,
-      prepared,
-      ready: selectionReady && selectionSettled && !lock && !isError,
-    };
-  });
   return {
+    multiplier,
     maxMultiplier,
     liquidityStatus,
     targetSize,
-    actions,
-    error: preparationError,
+    prepared: preparation.data,
+    ready:
+      selectionReady &&
+      selectionSettled &&
+      !lock &&
+      hasCapacity &&
+      !preparation.isFetching &&
+      !preparation.isError &&
+      !!preparation.data,
+    error: missingRoute ? null : preparation.error,
   } as const;
 }

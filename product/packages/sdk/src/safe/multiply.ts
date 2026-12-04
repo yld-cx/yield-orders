@@ -27,11 +27,13 @@ import {
 export function verifyPositionSafeDeployment(
   client: PublicClient,
   expectedChainId: number,
+  blockNumber?: bigint,
 ) {
   return verifySafeDependencies(
     client,
     expectedChainId,
     "The RPC is on the wrong network for this Position Account",
+    { blockNumber },
   );
 }
 

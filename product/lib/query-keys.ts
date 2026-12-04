@@ -1,5 +1,9 @@
 import { PRODUCT_MARKET } from "@yld-cx/sdk";
-import { getNetwork, type MultiplyMarket } from "@yld-cx/sdk/ethereum";
+import {
+  getNetwork,
+  type MultiplyMarket,
+  type MultiplySide,
+} from "@yld-cx/sdk/ethereum";
 import { pairKey } from "@yld-cx/sdk/registry";
 
 export const QUERY_NAMES = {
@@ -127,13 +131,25 @@ export const queryKeys = {
     ] as const,
   multiplyPosition: ({ chainId, key }: MultiplyMarketKey, owner?: string) =>
     [QUERY_NAMES.multiplyPosition, chainId, key, owner] as const,
-  multiplyLiquidity: ({ chainId, key }: MultiplyMarketKey, baseTick?: number) =>
-    [QUERY_NAMES.multiplyLiquidity, chainId, key, baseTick] as const,
+  multiplyLiquidity: (
+    { chainId, key }: MultiplyMarketKey,
+    side: MultiplySide,
+    baseTick?: number,
+    stepTicks?: number,
+  ) =>
+    [
+      QUERY_NAMES.multiplyLiquidity,
+      chainId,
+      key,
+      side,
+      baseTick,
+      stepTicks,
+    ] as const,
   multiplyOpening: (
     { chainId, key }: MultiplyMarketKey,
     owner: string | undefined,
-    side: "dump" | "pump",
-    amount: bigint,
+    side: MultiplySide,
+    amount: bigint | undefined,
     multiplier: number,
     block?: bigint,
     accountBlock?: bigint,
@@ -144,7 +160,7 @@ export const queryKeys = {
       key,
       owner,
       side,
-      amount.toString(),
+      amount?.toString(),
       multiplier,
       block?.toString(),
       accountBlock?.toString(),

@@ -76,7 +76,7 @@ export function verifyAgentSafeDeployment(
     client,
     expectedChainId,
     "The RPC is on the wrong network for this Agent Wallet",
-    agentDependencies,
+    { additionalDependencies: agentDependencies },
   );
 }
 

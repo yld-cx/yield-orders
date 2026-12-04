@@ -138,11 +138,14 @@ export async function verifySafeDependencies(
   client: PublicClient,
   expectedChainId: number,
   wrongNetworkMessage: string,
-  additionalDependencies: readonly SafeDependency[] = [],
+  options: {
+    additionalDependencies?: readonly SafeDependency[];
+    blockNumber?: bigint;
+  } = {},
 ) {
   const [chainId, blockNumber] = await Promise.all([
     client.getChainId(),
-    client.getBlockNumber({ cacheTime: 0 }),
+    options.blockNumber ?? client.getBlockNumber({ cacheTime: 0 }),
   ]);
   if (
     chainId !== expectedChainId ||
@@ -150,7 +153,7 @@ export async function verifySafeDependencies(
   )
     throw new UnsupportedSafeDeploymentError(wrongNetworkMessage);
   await Promise.all(
-    [...dependencies, ...additionalDependencies].map(
+    [...dependencies, ...(options.additionalDependencies ?? [])].map(
       async ([name, address, hash]) => {
         const code = await client.getCode({ address, blockNumber });
         if (!code || keccak256(code) !== hash)

@@ -246,10 +246,13 @@ export function tickCandidates(
   stepTicks: number = DISCOVERY_DEFAULTS.stepTicks,
   radius: number = DISCOVERY_DEFAULTS.radius,
   durationDays: number = DEFAULT_DURATION,
+  onlyDirection?: Direction,
 ): TickIdentity[] {
   const out: TickIdentity[] = [];
+  const directions =
+    onlyDirection === undefined ? ([0, 1] as const) : [onlyDirection];
   for (const canonicalTick of candidateLevels(baseTick, stepTicks, radius))
-    for (const direction of [0, 1] as const) {
+    for (const direction of directions) {
       const priceTick = direction === 0 ? canonicalTick : -canonicalTick;
       out.push({
         id: tickIdFor(pairId, direction, priceTick, durationDays),

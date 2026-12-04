@@ -18,12 +18,22 @@ describe("shared RPC query keys", () => {
       pair,
       a,
     ]);
-    expect(queryKeys.multiplyLiquidity(market, 0)).toEqual([
+    expect(queryKeys.multiplyLiquidity(market, "pump", 0, 100)).toEqual([
       "multiply-liquidity",
       8453,
       pair,
+      "pump",
       0,
+      100,
     ]);
+    expect(queryKeys.multiplyLiquidity(market, "dump", 0, 100)).not.toEqual(
+      queryKeys.multiplyLiquidity(market, "pump", 0, 100),
+    );
+    expect(
+      queryKeys.multiplyOpening(market, a, "pump", 0n, 2, 123n),
+    ).not.toEqual(
+      queryKeys.multiplyOpening(market, a, "pump", undefined, 2, 123n),
+    );
     expect(queryKeys.multiplyPlay(market, b, 123)).toEqual([
       "multiply-play",
       8453,

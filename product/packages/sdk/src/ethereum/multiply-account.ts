@@ -85,6 +85,7 @@ export function deployPositionAccount(owner: Address, market: MultiplyMarket) {
 export async function verifyMultiplyDeployment(
   sdk: EthereumClient,
   market: MultiplyMarket,
+  blockNumber?: bigint,
 ) {
   const { usdToken, multiply, codeHash } = multiplyNetwork(market.chainId);
   if (
@@ -95,14 +96,15 @@ export async function verifyMultiplyDeployment(
   )
     throw new Error("Real Multiply is unavailable on this network");
   const [code, deployedUsdToken] = await Promise.all([
-    sdk.publicClient.getCode({ address: multiply }),
+    sdk.publicClient.getCode({ address: multiply, blockNumber }),
     sdk.publicClient.readContract({
       address: multiply,
       abi: multiplyAbi,
       functionName: "USDC",
+      blockNumber,
     }),
     sdk.verifyDeployment(),
-    verifyPositionSafeDeployment(sdk.publicClient, market.chainId),
+    verifyPositionSafeDeployment(sdk.publicClient, market.chainId, blockNumber),
   ]);
   if (!code || keccak256(code) !== codeHash)
     throw new Error("Unexpected YieldMultiply bytecode");
@@ -446,16 +448,19 @@ export async function findMultiplyFundingSlot(
   sdk: EthereumClient,
   market: MultiplyMarket,
   blockNumber: bigint,
+  referenceBalance?: bigint,
 ) {
   const address = market.quoteToken;
   const holder = morphoDeployments[market.chainId];
-  const actual = await sdk.publicClient.readContract({
-    address,
-    abi: erc20Abi,
-    functionName: "balanceOf",
-    args: [holder],
-    blockNumber,
-  });
+  const actual =
+    referenceBalance ??
+    (await sdk.publicClient.readContract({
+      address,
+      abi: erc20Abi,
+      functionName: "balanceOf",
+      args: [holder],
+      blockNumber,
+    }));
   if (actual === 0n) throw new Error("Simulation funding unavailable");
   const slots = await Promise.all(
     Array.from({ length: 16 }, async (_, index) => {

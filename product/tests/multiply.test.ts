@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { MAX_DISCOVERY_LEVELS } from "@yld-cx/sdk";
 import {
   decodeFunctionData,
   encodeAbiParameters,
@@ -9,6 +10,7 @@ import {
   keccak256,
   parseAbi,
   parseAbiParameters,
+  ResourceNotFoundRpcError,
   toHex,
   zeroAddress,
   type Address,
@@ -18,6 +20,8 @@ import {
 import {
   accruedMultiplyYield,
   authorizeMultiply,
+  MAX_TICK,
+  MIN_TICK,
   MultiplyClient,
   multiplyAbi,
   multiplyApproval,
@@ -26,6 +30,7 @@ import {
   multiplyKind,
   multiplyMarket,
   predictPositionAccount,
+  priceAtTick,
   resolverChainConfig,
   simulateMultiplyExecution,
   validateMultiplyRentals,
@@ -318,7 +323,12 @@ describe("Multiply identity and reconstruction", () => {
 });
 
 describe("Multiply rental routing", () => {
-  it("loads both sides to radius 128 and reuses the same snapshot for Pump and Dump", async () => {
+  const wethMarket = multiplyMarket(
+    "base",
+    resolverChainConfig[8453].wrappedNative,
+  );
+
+  function discoveryFixture(selectedMarket: typeof market) {
     const block = {
       number: 10n,
       timestamp: BigInt(Math.floor(Date.now() / 1000)),
@@ -337,28 +347,77 @@ describe("Multiply rental routing", () => {
       },
     } as unknown as EthereumClient;
     const quoteSwap = vi.fn(async (input: SwapInput) => swapFixture(input));
-    const client = new MultiplyClient(sdk, market, quoteSwap);
-    const grid = { baseTick: 0, stepTicks: 100 };
-    const snapshot = await client.discoverRentals(grid);
-    expect(discover.mock.calls[0][1]).toMatchObject({
-      radius: 128,
-      duration: 7,
-      blockNumber: 10n,
-    });
-    expect(discover.mock.calls[0][1]?.direction).toBeUndefined();
-    for (const side of ["dump", "pump"] as const)
+    return {
+      client: new MultiplyClient(sdk, selectedMarket, quoteSwap),
+      discover,
+      quoteSwap,
+    };
+  }
+
+  it.each([
+    [wethMarket, "pump", 1, 100, 1_000],
+    [wethMarket, "dump", 0, 100, -1_100],
+    [market, "pump", 0, 250, -1_000],
+    [market, "dump", 1, 250, 1_000],
+  ] as const)(
+    "discovers the selected %j %s direction within one asymmetric window",
+    async (selectedMarket, side, direction, stepTicks, firstTick) => {
+      const { client, discover, quoteSwap } = discoveryFixture(selectedMarket);
+      const baseTick = 10 * stepTicks;
+      const snapshot = await client.discoverRentals(
+        { baseTick, stepTicks },
+        side,
+      );
+      const config = discover.mock.calls[0][1]!;
+      expect(config).toMatchObject({
+        direction,
+        stepTicks,
+        duration: 7,
+        blockNumber: 10n,
+      });
+      const ticks = config.canonicalTicks!;
+      expect(ticks).toHaveLength(MAX_DISCOVERY_LEVELS);
+      const increment = direction === 0 ? stepTicks : -stepTicks;
+      expect(ticks[0]).toBe(baseTick + firstTick);
+      expect(
+        ticks.every((tick, index) => tick === ticks[0] + index * increment),
+      ).toBe(true);
+      const usdSign = selectedMarket === wethMarket ? 1 : -1;
+      const priceRatio =
+        Number(priceAtTick(usdSign * ticks[0])) /
+        Number(priceAtTick(usdSign * baseTick));
+      expect(Math.abs(priceRatio - (side === "pump" ? 1.1 : 0.9))).toBeLessThan(
+        0.01,
+      );
       await expect(
         client.openPlay(
           { owner, amount: 1_000_000n, multiplier: 2, side },
           snapshot,
         ),
       ).rejects.toBeInstanceOf(MultiplyLiquidityError);
-    expect(discover).toHaveBeenCalledTimes(1);
-    expect(sdk.publicClient.getBlock).toHaveBeenCalledTimes(1);
-    expect(quoteSwap).not.toHaveBeenCalled();
+      expect(discover).toHaveBeenCalledTimes(1);
+      expect(quoteSwap).not.toHaveBeenCalled();
+    },
+  );
+
+  it("clamps the starting level and stops at protocol price bounds", async () => {
+    const { client, discover } = discoveryFixture(wethMarket);
+    const stepTicks = 100;
+    const lastAligned = Math.floor(MAX_TICK / stepTicks) * stepTicks;
+    const firstAligned = Math.ceil(MIN_TICK / stepTicks) * stepTicks;
+    await client.discoverRentals({ baseTick: lastAligned, stepTicks }, "pump");
+    expect(discover.mock.calls[0][1]?.canonicalTicks?.[0]).toBe(lastAligned);
+    await client.discoverRentals({ baseTick: firstAligned, stepTicks }, "pump");
+    const nearMinimum = discover.mock.calls[1][1]?.canonicalTicks;
+    expect(nearMinimum).toHaveLength(11);
+    expect(nearMinimum?.at(-1)).toBe(firstAligned);
+    await client.discoverRentals({ baseTick: lastAligned, stepTicks }, "dump");
+    const nearMaximum = discover.mock.calls[2][1]?.canonicalTicks;
+    expect(nearMaximum).toHaveLength(12);
+    expect(nearMaximum?.at(-1)).toBe(lastAligned);
   });
 
-  it("uses seven-day liquidity across ticks and samples above a failed multiplier", async () => {
+  it("computes the selected capacity without swap quotes and uses seven-day liquidity across ticks", async () => {
     const raw = 1n << 128n;
     const pumpTick = (id: bigint, days: bigint, supply: bigint) => ({
       id,
@@ -383,12 +442,7 @@ describe("Multiply rental routing", () => {
         (principal + 999n) / 1_000n,
       ],
     } as unknown as EthereumClient;
-    const mockSwap = async (input: SwapInput): Promise<SwapQuoteResult> => {
-      const amount = BigInt(input.amount);
-      if (amount === 5_000_000n || amount > 25_000_000n)
-        throw new Error("No AMM route");
-      return swapFixture(input);
-    };
+    const mockSwap = vi.fn(async (input: SwapInput) => swapFixture(input));
     const client = new MultiplyClient(sdk, market, mockSwap);
     const snapshot = {
       block: { number: 10n, timestamp: BigInt(Math.floor(Date.now() / 1000)) },
@@ -406,10 +460,20 @@ describe("Multiply rental routing", () => {
       ],
     } as unknown as Awaited<ReturnType<MultiplyClient["discoverRentals"]>>;
     const input = { owner, market, amount: 1_000_000n };
-    const limits = await client.quoteMaxMultiplier(input, snapshot);
-    expect(limits.dump.maximum).toBe(0);
-    expect(limits.pump.executable).not.toContain(5);
-    expect(limits.pump.maximum).toBeGreaterThanOrEqual(20);
+    expect(multiplyCapacity(market, snapshot, "pump", input.amount)).toBe(29);
+    expect(multiplyCapacity(market, snapshot, "dump", input.amount)).toBe(0);
+    const tenTicks = Array.from({ length: 10 }, (_, index) =>
+      pumpTick(BigInt(index), 7n, input.amount),
+    );
+    expect(
+      multiplyCapacity(
+        market,
+        { ...snapshot, ticks: tenTicks },
+        "pump",
+        input.amount,
+      ),
+    ).toBe(9);
+    expect(mockSwap).not.toHaveBeenCalled();
     const quote = await client.quoteOpeningRoute(
       { ...input, side: "pump", multiplier: 20 },
       snapshot,
@@ -431,7 +495,7 @@ describe("Multiply rental routing", () => {
             : 600_000n,
       },
     } as unknown as EthereumClient;
-    const fundedQuote = vi.fn(mockSwap);
+    const fundedQuote = vi.fn(async (input: SwapInput) => swapFixture(input));
     const funded = new MultiplyClient(fundedSdk, market, fundedQuote);
     const reusable = await funded.quoteOpeningRoute(
       { ...input, side: "pump", multiplier: 2 },
@@ -603,6 +667,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
   const held = 100_000n;
   const funding = 1_000_000n;
   const flash = 10_000_000n;
+  const flashBalance = vi.fn(() => flash);
   const remaining = 20_000n;
   const holder = morphoDeployments[8453];
   const balanceSlot = keccak256(
@@ -671,6 +736,21 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     };
   });
   const runtime = safeRuntime.contracts as Record<string, Hex>;
+  const unavailableHead = block.number + 1n;
+  const getBlockNumber = vi.fn(async () => unavailableHead);
+  const getCode = vi.fn(
+    async ({
+      address,
+      blockNumber,
+    }: {
+      address: Address;
+      blockNumber?: bigint;
+    }) => {
+      if (blockNumber === unavailableHead)
+        throw new ResourceNotFoundRpcError(new Error("block not found"));
+      return address === executor ? code : runtime[address.toLowerCase()];
+    },
+  );
   const discover = vi.fn<EthereumClient["discover"]>(async (_pair, config) => ({
     reads: [{ status: "exists", tick, identity: tick }],
     blockNumber: block.number,
@@ -688,11 +768,9 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     ],
     publicClient: {
       getChainId: async () => 8453,
-      getBlockNumber: async () => block.number,
-
+      getBlockNumber,
       getBlock: async () => block,
-      getCode: async ({ address }: { address: Address }) =>
-        address === executor ? code : runtime[address.toLowerCase()],
+      getCode,
       getStorageAt: async ({ slot }: { slot: Hex }) =>
         slot === balanceSlot ? toHex(flash, { size: 32 }) : undefined,
       readContract: async ({
@@ -716,7 +794,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
           case "allowance":
             return 0n;
           case "balanceOf":
-            if (args[0] === holder) return flash;
+            if (args[0] === holder) return flashBalance();
             return address === market.token ? held : cash;
           default:
             throw new Error(functionName);
@@ -743,6 +821,16 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       usdcBalance: cash,
     });
     const prepared = await client.quoteMultiply(opening);
+    expect(getBlockNumber).not.toHaveBeenCalled();
+    const safeCodeReads = getCode.mock.calls.filter(
+      ([{ address }]) => address.toLowerCase() in runtime,
+    );
+    expect(safeCodeReads.map(([{ blockNumber }]) => blockNumber)).toEqual([
+      block.number,
+      block.number,
+      block.number,
+      block.number,
+    ]);
     expect(prepared.order).toMatchObject({
       funding,
       amount: cash + funding,
@@ -808,20 +896,18 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       quotedAt: Date.now(),
     }));
     quoteSwap.mockClear();
+    flashBalance.mockClear();
     const player = new MultiplyClient(sdk, market, quoteSwap, price);
     const grid = { baseTick: 0, stepTicks: 100 };
-    const initial = await player.discoverRentals(grid);
-    expect(multiplyCapacity(market, initial, funding)).toEqual({
-      dump: 10,
-      pump: 0,
-    });
+    const initial = await player.discoverRentals(grid, side);
+    expect(multiplyCapacity(market, initial, side, funding)).toBe(10);
     const play = await player.openPlay(
       { owner, amount: funding, multiplier: 2, side },
       initial,
     );
-    expect(discover.mock.calls.map(([, config]) => config?.radius)).toEqual([
-      128,
-    ]);
+    expect(discover).toHaveBeenCalledTimes(1);
+    expect(flashBalance).toHaveBeenCalledTimes(1);
+    expect(discover.mock.calls[0][1]?.direction).toBe(1);
     expect(quoteSwap).toHaveBeenCalledTimes(1);
     expect(price).toHaveBeenCalledTimes(1);
     expect(play.position).toEqual(prepared.simulation.position);
