@@ -98,11 +98,16 @@ export async function quoteResolverCandidate(
     mode !== 0
       ? await quoteLeg(flashToken, tick.quote, flashAmount, deadline)
       : undefined;
-  if (pre && BigInt(pre.minimumAmountOut) < cost) return;
+  if (
+    pre &&
+    (pre.maximumAmountIn !== undefined || BigInt(pre.minimumAmountOut) < cost)
+  )
+    return;
   const post =
     mode !== 1
       ? await quoteLeg(tick.asset, flashToken, amount, deadline)
       : undefined;
+  if (post?.maximumAmountIn !== undefined) return;
   const surplus =
     mode === 1
       ? BigInt(pre!.minimumAmountOut) - cost

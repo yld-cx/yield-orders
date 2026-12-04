@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import { useNetwork } from "./providers";
 import { BrandLogo } from "./brand-logo";
 import { NetworkSelector } from "./network-selector";
-import { LayoutGrid, List, Menu } from "lucide-react";
+import { Calculator, List, Menu, Sparkle } from "lucide-react";
 import { networks, type NetworkSlug } from "@yld-cx/sdk/ethereum";
 import { WalletConnect } from "@/components/wallet/wallet-connect";
 import { Button } from "@yld-cx/ui/components/ui/button";
@@ -29,6 +29,8 @@ function HeaderNavigation({
   const pathname = usePathname();
   const { setNetwork } = useNetwork();
   const routeNetwork = pathname.split("/")[2];
+  const multiply =
+    pathname === "/multiply" || pathname.startsWith("/multiply/");
 
   return (
     <nav aria-label="Main navigation" className={className}>
@@ -36,13 +38,13 @@ function HeaderNavigation({
         render={<Link href="/" />}
         nativeButton={false}
         role="link"
-        variant={pathname !== "/orders" ? "secondary" : "ghost"}
-        data-intent={pathname !== "/orders" ? "term" : undefined}
-        aria-current={pathname !== "/orders" ? "page" : undefined}
+        variant={pathname !== "/orders" && !multiply ? "secondary" : "ghost"}
+        data-intent={pathname !== "/orders" && !multiply ? "term" : undefined}
+        aria-current={pathname !== "/orders" && !multiply ? "page" : undefined}
         className="justify-start"
         onClick={onNavigate}
       >
-        <LayoutGrid size={17} aria-hidden="true" />
+        <Sparkle size={17} aria-hidden="true" />
         Yield
       </Button>
       <Button
@@ -61,6 +63,19 @@ function HeaderNavigation({
       >
         <List size={17} aria-hidden="true" />
         Orders
+      </Button>
+      <Button
+        render={<Link href="/multiply" />}
+        nativeButton={false}
+        role="link"
+        variant={multiply ? "secondary" : "ghost"}
+        data-intent={multiply ? "term" : undefined}
+        aria-current={multiply ? "page" : undefined}
+        className="justify-start"
+        onClick={onNavigate}
+      >
+        <Calculator size={17} aria-hidden="true" />
+        Multiply
       </Button>
     </nav>
   );

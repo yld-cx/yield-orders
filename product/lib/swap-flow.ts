@@ -1,8 +1,11 @@
 import {
   same,
+  SwapError,
   swapCalls,
+  SwapTradeType,
   type SwapQuoteResult,
   type SwapInput,
+  type SwapPriceResult,
 } from "@yld-cx/sdk/uniswap";
 
 export { swapCalls };
@@ -16,27 +19,31 @@ export interface MarketSwapPreview {
   calls: Awaited<ReturnType<typeof swapCalls>>;
 }
 
-export class SwapRateLimitError extends Error {
+export class SwapRateLimitError extends SwapError {
   constructor(
     message: string,
     public readonly retryAfter: number,
   ) {
-    super(message);
+    super(message, 429);
   }
 }
 
-export async function swapRequest(
+async function requestSwap(
   input: SwapInput,
   signal?: AbortSignal,
-): Promise<SwapQuoteResult> {
-  const response = await fetch("/api/swap/quote", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-    signal: signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(30000)])
-      : AbortSignal.timeout(30000),
-  });
+  priceOnly = false,
+) {
+  const response = await fetch(
+    priceOnly ? "/api/swap/quote?mode=price" : "/api/swap/quote",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(30000)])
+        : AbortSignal.timeout(30000),
+    },
+  );
   const result = await response.json();
   if (!response.ok) {
     const message = result.error ?? "Swap unavailable";
@@ -47,15 +54,35 @@ export async function swapRequest(
       retryAfter > 0
     )
       throw new SwapRateLimitError(message, retryAfter * 1000);
-    throw new Error(message);
+    throw new SwapError(message, response.status);
   }
   if (
-    result.chainId !== input.chainId ||
-    result.mode !== input.mode ||
     !same(result.tokenIn, input.tokenIn) ||
     !same(result.tokenOut, input.tokenOut) ||
-    result.amountIn !== input.amount
+    (input.tradeType === SwapTradeType.ExactOutput
+      ? result.estimatedAmountOut !== input.amount || !result.maximumAmountIn
+      : result.amountIn !== input.amount ||
+        result.maximumAmountIn !== undefined)
   )
+    throw new Error(
+      "Swap quote no longer matches this order. Request a fresh quote.",
+    );
+  return result;
+}
+
+export async function swapPriceRequest(
+  input: SwapInput,
+  signal?: AbortSignal,
+): Promise<SwapPriceResult> {
+  return requestSwap(input, signal, true);
+}
+
+export async function swapRequest(
+  input: SwapInput,
+  signal?: AbortSignal,
+): Promise<SwapQuoteResult> {
+  const result = await requestSwap(input, signal);
+  if (result.chainId !== input.chainId || !same(result.swapper, input.swapper))
     throw new Error(
       "Swap quote no longer matches this order. Request a fresh quote.",
     );

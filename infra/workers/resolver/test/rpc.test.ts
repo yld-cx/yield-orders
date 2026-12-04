@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { RPC_BATCH_WAIT_MS } from "@yld-cx/sdk/ethereum/rpc";
 import { decodeFunctionData, erc20Abi, multicall3Abi } from "viem";
 import { abi } from "../src/simulate.ts";
 import { resolveChain } from "../src/execute.ts";
@@ -103,7 +104,7 @@ test("RPC fallback retries a transient outage across the providers once", async 
 
 test(
   "a provider Retry-After is cancelled at the resolver deadline",
-  { timeout: 2000 },
+  { timeout: 5_000 },
   async (t) => {
     const calls: string[] = [];
     t.mock.method(globalThis, "fetch", async (url: string) => {
@@ -113,12 +114,11 @@ test(
         headers: { "Retry-After": "3600" },
       });
     });
-    await assert.rejects(
-      resolveChain(env, "base", [], { deadline: Date.now() + 150 }),
-      {
-        name: "TimeoutError",
-      },
-    );
+    // Both endpoints need a batching window before the Retry-After wait begins.
+    const deadline = Date.now() + urls.length * RPC_BATCH_WAIT_MS + 1_000;
+    await assert.rejects(resolveChain(env, "base", [], { deadline }), {
+      name: "TimeoutError",
+    });
     assert.deepEqual(calls, urls);
   },
 );

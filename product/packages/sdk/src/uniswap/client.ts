@@ -5,12 +5,15 @@ import {
   type Address,
 } from "viem";
 import {
+  CLASSIC_ROUTING,
+  maximumSwapInput,
   minimumSwapOutput,
   parseSwapInput,
   rawAmount,
   record,
   same,
   SwapError,
+  SwapTradeType,
   type SwapInput,
   type SwapQuoteResult,
   type SwapTransaction,
@@ -19,9 +22,11 @@ import {
 import { ROUTE_VERSION, permit2Abi, swapNetwork } from "./config.ts";
 import { boundedJson } from "./json.ts";
 
+const swapProtocols = ["V2", "V3", "V4"] as const;
+
 export interface UniswapOptions {
   apiKey: string;
-  protocols?: readonly ("V2" | "V3" | "V4")[];
+  protocols?: readonly (typeof swapProtocols)[number][];
   router?: Address;
   fetch?: typeof fetch;
   now?: () => number;
@@ -34,11 +39,7 @@ export class UniswapClient {
   constructor(options: UniswapOptions) {
     this.options = options;
   }
-  private async post(
-    endpoint: "quote" | "swap",
-    input: SwapInput,
-    body: unknown,
-  ) {
+  private async post(endpoint: "quote" | "swap", body: unknown) {
     if (!this.options.apiKey)
       throw new SwapError("Swap service unavailable", 503);
     this.options.beforeRequest?.();
@@ -125,9 +126,10 @@ export class UniswapClient {
   private async requestQuote(value: SwapInput) {
     const now = (this.options.now ?? Date.now)();
     const input = parseSwapInput(value, now);
+    const tradeType = input.tradeType ?? SwapTradeType.ExactInput;
     const source = { generatePermitAsTransaction: true, permitAmount: "EXACT" };
-    const response = await this.post("quote", input, {
-      type: "EXACT_INPUT",
+    const response = await this.post("quote", {
+      type: tradeType,
       tokenInChainId: input.chainId,
       tokenOutChainId: input.chainId,
       tokenIn: input.tokenIn,
@@ -138,26 +140,34 @@ export class UniswapClient {
       slippageTolerance: input.slippage,
       // Search all supported AMM versions, excluding signature-based UniswapX.
       routingPreference: "BEST_PRICE",
-      protocols: this.options.protocols ?? ["V2", "V3", "V4"],
+      protocols: this.options.protocols ?? swapProtocols,
       ...source,
     });
-    if (response.routing !== "CLASSIC" || response.permitData !== null)
+    if (response.routing !== CLASSIC_ROUTING || response.permitData !== null)
       throw new SwapError("Unsupported swap route or authorization", 422);
     const quote = record(response.quote),
       from = record(quote.input),
       to = record(quote.output);
     if (
       quote.chainId !== input.chainId ||
-      quote.tradeType !== "EXACT_INPUT" ||
+      quote.tradeType !== tradeType ||
       !same(quote.swapper, input.swapper) ||
       !same(from.token, input.tokenIn) ||
-      from.amount !== input.amount ||
+      (input.tradeType ? to.amount : from.amount) !== input.amount ||
       !same(to.token, input.tokenOut) ||
       !same(to.recipient, input.swapper) ||
       quote.slippage !== input.slippage
     )
       throw new SwapError("Mismatched quote", 502);
     const amountOut = rawAmount(to.amount);
+    const amountIn = rawAmount(from.amount);
+    const maximum = input.tradeType ? rawAmount(from.maximumAmount) : undefined;
+    if (
+      maximum &&
+      (BigInt(maximum) < BigInt(amountIn) ||
+        BigInt(maximum) > maximumSwapInput(BigInt(amountIn), input.slippage))
+    )
+      throw new SwapError("Invalid input maximum", 502);
     // The API's aggregated output floor is authoritative, not an invented schema.
     if (
       !Array.isArray(quote.aggregatedOutputs) ||
@@ -176,14 +186,24 @@ export class UniswapClient {
     const minimum = rawAmount(output.minAmount);
     if (
       BigInt(minimum) > BigInt(amountOut) ||
+      (input.tradeType && minimum !== amountOut) ||
       BigInt(minimum) < minimumSwapOutput(BigInt(amountOut), input.slippage)
     )
       throw new SwapError("Invalid output minimum", 502);
-    return { now, input, response, quote, amountOut, minimum };
+    return {
+      now,
+      input,
+      response,
+      quote,
+      amountIn,
+      amountOut,
+      minimum,
+      maximum,
+    };
   }
 
   async price(value: SwapInput): Promise<SwapPriceResult> {
-    const { now, input, quote, amountOut, minimum } =
+    const { now, input, quote, amountIn, amountOut, minimum, maximum } =
       await this.requestQuote(value);
     const impact = quote.priceImpact;
     if (
@@ -197,9 +217,10 @@ export class UniswapClient {
     return {
       tokenIn: input.tokenIn,
       tokenOut: input.tokenOut,
-      amountIn: input.amount,
+      amountIn,
       estimatedAmountOut: amountOut,
       minimumAmountOut: minimum,
+      ...(maximum === undefined ? {} : { maximumAmountIn: maximum }),
       quotedAt: now,
       ...(impact === undefined ? {} : { priceImpact: impact as number }),
       ...(typeof quote.blockNumber === "number" &&
@@ -214,16 +235,23 @@ export class UniswapClient {
   }
 
   async quote(value: SwapInput): Promise<SwapQuoteResult> {
-    const { now, input, response, quote, amountOut, minimum } =
-      await this.requestQuote(value);
-    const permitTransaction = this.permit(
-      response.permitTransaction,
-      input,
+    const {
       now,
-    );
+      input,
+      response,
+      quote,
+      amountIn,
+      amountOut,
+      minimum,
+      maximum,
+    } = await this.requestQuote(value);
+    // The exact-output caller grants an allowance for the validated calldata limit.
+    const permitTransaction = input.tradeType
+      ? undefined
+      : this.permit(response.permitTransaction, input, now);
     let transaction = response.swapTransaction;
     if (!transaction || input.deadline !== undefined) {
-      const built = await this.post("swap", input, {
+      const built = await this.post("swap", {
         quote,
         ...(input.deadline ? { deadline: input.deadline } : {}),
         safetyMode: "SAFE",
@@ -233,13 +261,14 @@ export class UniswapClient {
     const validated = this.transaction(transaction, input);
     return {
       chainId: input.chainId,
-      mode: input.mode,
+      swapper: input.swapper,
       tokenIn: input.tokenIn,
       tokenOut: input.tokenOut,
-      amountIn: input.amount,
+      amountIn,
+      ...(maximum ? { maximumAmountIn: maximum } : {}),
       estimatedAmountOut: amountOut,
       minimumAmountOut: minimum,
-      routing: "CLASSIC",
+      routing: CLASSIC_ROUTING,
       routeVersion: ROUTE_VERSION,
       quotedAt: now,
       expiresAt: Math.min(
@@ -251,9 +280,7 @@ export class UniswapClient {
           ? quote.quoteId.slice(0, 128)
           : "unknown",
       transaction: validated,
-      ...(input.mode === "wallet-router" && permitTransaction
-        ? { permitTransaction }
-        : {}),
+      ...(permitTransaction ? { permitTransaction } : {}),
     };
   }
 }

@@ -29,7 +29,15 @@ import {
   type TransactionResult,
 } from "@yld-cx/sdk";
 import { waitForCallsStatus, waitForTransactionReceipt } from "viem/actions";
-import { encodeFunctionData, erc20Abi, type Hex } from "viem";
+import {
+  encodeFunctionData,
+  erc20Abi,
+  type Address,
+  type Hex,
+  type TransactionReceipt,
+  type WalletClient,
+} from "viem";
+import type { SafeCall } from "@yld-cx/sdk/safe";
 import { PERMIT2 } from "@yld-cx/sdk/uniswap";
 import {
   atomicRequestUnsupported,
@@ -100,10 +108,28 @@ const ACTION_ICONS: Record<string, LucideIcon> = {
   "Create Market": Crown,
 };
 
+export interface PreparedWalletAction {
+  kind: "prepared-wallet";
+  owner: Address;
+  details: readonly { label: string; value: string }[];
+  explanation: string;
+  revalidate: () => Promise<void>;
+  calls: (
+    wallet: WalletClient,
+    atomic: boolean,
+  ) => Promise<readonly SafeCall[]>;
+  requiresBatch: boolean;
+  onReceipt: (receipt: TransactionReceipt) => void;
+}
+
+type TransactionAction =
+  EconomicAction | MarketSwapAction | PreparedWalletAction;
+
 export function TransactionFlow({
   network,
   label,
   triggerLabel,
+  triggerClassName,
   prepare,
   asset,
   quote,
@@ -115,7 +141,8 @@ export function TransactionFlow({
   network: NetworkSlug;
   label: string;
   triggerLabel?: string;
-  prepare: () => Promise<EconomicAction | MarketSwapAction>;
+  triggerClassName?: string;
+  prepare: () => Promise<TransactionAction>;
   asset?: Token;
   quote?: Token;
   disabled?: boolean;
@@ -130,6 +157,7 @@ export function TransactionFlow({
       network={network}
       label={label}
       triggerLabel={triggerLabel}
+      triggerClassName={triggerClassName}
       prepare={prepare}
       asset={asset}
       quote={quote}
@@ -144,6 +172,7 @@ function TransactionSession({
   network,
   label,
   triggerLabel,
+  triggerClassName,
   prepare,
   asset,
   quote,
@@ -155,7 +184,7 @@ function TransactionSession({
   const [stage, setStage] = useState<Stage>(TransactionFlowStage.Idle);
   const [error, setError] = useState(""),
     [preview, setPreview] = useState<Preview>(),
-    [action, setAction] = useState<EconomicAction | MarketSwapAction>(),
+    [action, setAction] = useState<TransactionAction>(),
     [hash, setHash] = useState<string>(),
     [open, setOpen] = useState(false);
   const [marketSwap, setMarketSwap] = useState<MarketSwapPreview>();
@@ -208,7 +237,7 @@ function TransactionSession({
     if (txHash) setHash(txHash);
   };
   async function refresh(
-    next: EconomicAction | MarketSwapAction,
+    next: TransactionAction,
     minBlock?: bigint,
     sequential = !!atomicUnavailable,
   ) {
@@ -231,6 +260,13 @@ function TransactionSession({
       if (!mounted.current) return;
       setMarketSwap({ quote, calls });
       setStage(TransactionFlowStage.Review);
+      return;
+    }
+    if (next.kind === "prepared-wallet") {
+      if (next.owner.toLowerCase() !== account.address?.toLowerCase())
+        throw new Error("Wallet changed. Review a new quote.");
+      await capabilities.refetch();
+      if (mounted.current) setStage(TransactionFlowStage.Review);
       return;
     }
     const input = await sdk.requiredInput(next);
@@ -310,7 +346,8 @@ function TransactionSession({
         !wallet.data ||
         !account.address ||
         !action ||
-        action.kind === "market-swap"
+        action.kind === "market-swap" ||
+        action.kind === "prepared-wallet"
       )
         throw new Error("Wallet unavailable");
       const minBlock = await sdk.approve(
@@ -338,6 +375,102 @@ function TransactionSession({
     setStage(TransactionStatus.Verifying);
     let confirmed = false;
     try {
+      if (action?.kind === "prepared-wallet") {
+        if (!wallet.data) throw new Error("Wallet unavailable");
+        const signer = wallet.data;
+        const assertWallet = async () => {
+          if (!mounted.current)
+            throw new Error("This transaction is no longer active");
+          await sdk.assertWallet(signer, action.owner);
+        };
+        await assertWallet();
+        setStage(TransactionStatus.Simulating);
+        await action.revalidate();
+        const detected = action.requiresBatch
+          ? await capabilities.refetch()
+          : undefined;
+        const atomic = !!detected && supportsAtomic(detected.data);
+        setStage(TransactionStatus.Signing);
+        let calls = await action.calls(signer, atomic);
+        let hash: Hex | undefined;
+        if (atomic && calls.length > 1) {
+          await assertWallet();
+          let sent;
+          try {
+            sent = await batch.mutateAsync({
+              account: action.owner,
+              chainId: sdk.chainId,
+              calls,
+              forceAtomic: true,
+            });
+          } catch (error) {
+            if (!atomicRequestUnsupported(error)) throw error;
+            calls = await action.calls(signer, false);
+          }
+          if (sent) {
+            setStage(TransactionStatus.Submitted);
+            const receipt = await waitForCallsStatus(signer, {
+              id: sent.id,
+              timeout: RECEIPT_TIMEOUT_MS,
+              throwOnFailure: true,
+            });
+            if (
+              receipt.status !== "success" ||
+              !receipt.receipts?.length ||
+              receipt.receipts.some((item) => item.status !== "success")
+            )
+              throw new TransactionTerminalError(
+                "Wallet batch failed or reverted.",
+              );
+            hash = receipt.receipts.at(-1)!.transactionHash;
+          }
+        }
+        let receipt: TransactionReceipt | undefined;
+        const wait = async (txHash: Hex) => {
+          status(TransactionStatus.Pending, txHash);
+          const mined = await waitForTransactionReceipt(sdk.publicClient, {
+            hash: txHash,
+            timeout: RECEIPT_TIMEOUT_MS,
+            confirmations: TRANSACTION_CONFIRMATIONS,
+            onReplaced: (replacement) => {
+              if (replacement.reason !== "repriced")
+                throw new TransactionTerminalError(
+                  "Transaction cancelled or replaced. Review a fresh quote.",
+                );
+              status(TransactionStatus.Pending, replacement.transaction.hash);
+            },
+          });
+          if (mined.status !== "success")
+            throw new TransactionTerminalError(
+              "Transaction reverted. Review a fresh quote.",
+            );
+          return mined;
+        };
+        if (hash) receipt = await wait(hash);
+        else {
+          for (const [index, call] of calls.entries()) {
+            await assertWallet();
+            if (index === calls.length - 1)
+              await sdk.publicClient.call({ ...call, account: action.owner });
+            setStage(TransactionStatus.Signing);
+            receipt = await wait(
+              await signer.sendTransaction({
+                ...call,
+                account: action.owner,
+                chain: getNetwork(network).chain,
+              }),
+            );
+          }
+        }
+        if (!receipt) throw new Error("No execution transaction was submitted");
+        confirmed = true;
+        action.onReceipt(receipt);
+        await finish({
+          hash: receipt.transactionHash,
+          blockNumber: receipt.blockNumber,
+        });
+        return;
+      }
       if (action?.kind === "market-swap" && marketSwap) {
         if (!wallet.data || !account.address)
           throw new Error("Wallet unavailable");
@@ -495,7 +628,10 @@ function TransactionSession({
         }
         return;
       }
-      if (action?.kind === "market-swap") {
+      if (
+        action?.kind === "market-swap" ||
+        action?.kind === "prepared-wallet"
+      ) {
         setMarketSwap(undefined);
         setError(explainError(e));
         setStage(TransactionFlowStage.Idle);
@@ -590,7 +726,7 @@ function TransactionSession({
     <div className="transaction-flow">
       {showNetworkGuard && <NetworkGuard chainId={sdk.chainId} />}
       <Button
-        className="w-full"
+        className={`w-full ${triggerClassName ?? ""}`}
         aria-label={triggerLabel ?? label}
         disabled={
           disabled ||
@@ -601,7 +737,9 @@ function TransactionSession({
         }
         onClick={() => void review()}
       >
-        <ActionIcon aria-hidden="true" data-icon="inline-start" />
+        {triggerClassName === undefined && (
+          <ActionIcon aria-hidden="true" data-icon="inline-start" />
+        )}
         {triggerLabel ?? actionName}
       </Button>
       <Dialog
@@ -715,6 +853,16 @@ function TransactionSession({
                   </Metric>
                 ))}
               </TransactionDetails>
+            </div>
+          )}
+          {action?.kind === "prepared-wallet" && !previewLoading && (
+            <div className="space-y-3 border-t pt-3">
+              {action.details.map(({ label, value }) => (
+                <Metric key={label} label={label}>
+                  {value}
+                </Metric>
+              ))}
+              <Message info>{action.explanation}</Message>
             </div>
           )}
           {stage === TransactionFlowStage.Review && (

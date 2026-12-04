@@ -1,26 +1,26 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { SwapError } from "@yld-cx/sdk/uniswap";
 import { POST } from "../app/api/swap/quote/route.ts";
-const mocks = vi.hoisted(() => ({ quote: vi.fn() }));
+const mocks = vi.hoisted(() => ({ quote: vi.fn(), price: vi.fn() }));
 vi.mock("@yld-cx/sdk/uniswap", async (original) => ({
   ...(await original<typeof import("@yld-cx/sdk/uniswap")>()),
   UniswapClient: class {
     quote = mocks.quote;
+    price = mocks.price;
   },
 }));
 beforeEach(() => vi.clearAllMocks());
 afterEach(() => vi.useRealTimers());
 const input = {
   chainId: 8453,
-  mode: "wallet-router",
   tokenIn: "0x4200000000000000000000000000000000000006",
   tokenOut: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
   amount: "100",
   swapper: "0x1111111111111111111111111111111111111111",
   slippage: 0.5,
 };
-function request(body: unknown, origin = "https://yld.cx") {
-  return new Request("https://yld.cx/api/swap/quote", {
+function request(body: unknown, origin = "https://yld.cx", mode = "") {
+  return new Request(`https://yld.cx/api/swap/quote${mode}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: origin },
     body: JSON.stringify(body),
@@ -43,15 +43,25 @@ describe("public swap boundary", () => {
       ).status,
     ).toBe(403);
   });
-  it.each([undefined, "Bearer arbitrary"])(
-    "does not expose resolver quote mode with authorization %s",
-    async (authorization) => {
-      const resolverRequest = request({ ...input, mode: "resolver-router" });
-      if (authorization)
-        resolverRequest.headers.set("authorization", authorization);
-      expect((await POST(resolverRequest)).status).toBe(403);
-    },
-  );
+  it("rejects the removed mode field without requesting a provider quote", async () => {
+    const response = await POST(request({ ...input, mode: "resolver-router" }));
+    expect(response.status).toBe(400);
+    expect(mocks.quote).not.toHaveBeenCalled();
+  });
+  it("uses a price quote for valuation without building a transaction", async () => {
+    const price = {
+      tokenIn: input.tokenIn,
+      tokenOut: input.tokenOut,
+      amountIn: "100",
+      estimatedAmountOut: "200",
+    };
+    mocks.price.mockResolvedValueOnce(price);
+    const response = await POST(request(input, undefined, "?mode=price"));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(price);
+    expect(mocks.price).toHaveBeenCalledWith(input);
+    expect(mocks.quote).not.toHaveBeenCalled();
+  });
   it("caps streamed JSON and rejects client-supplied quote payloads", async () => {
     expect((await POST(request({ padding: "x".repeat(5000) }))).status).toBe(
       413,

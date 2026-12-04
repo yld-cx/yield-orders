@@ -3746,7 +3746,7 @@ for (const scenario of [
       expect(route.request().url().endsWith("/quote")).toBe(true);
       quoteRequests++;
       const result = {
-        mode: "wallet-router",
+        swapper: input.swapper,
         chainId: 8453,
         tokenIn: scenario === "wrong-pair" ? b : a,
         tokenOut: scenario === "wrong-pair" ? a : b,
@@ -3955,7 +3955,7 @@ test("Market Swap waits for Retry-After before retrying a rate-limited refresh",
     await route.fulfill({
       json: {
         chainId: 8453,
-        mode: "wallet-router",
+        swapper: input.swapper,
         tokenIn: input.tokenIn,
         tokenOut: input.tokenOut,
         amountIn: input.amount,
@@ -4034,7 +4034,7 @@ test("Market Swap quotes the payment token automatically and ignores superseded 
     if (index === 1) await first;
     await route.fulfill({
       json: {
-        mode: "wallet-router",
+        swapper: input.swapper,
         chainId: 8453,
         tokenIn: input.tokenIn,
         tokenOut: input.tokenOut,
@@ -4755,6 +4755,39 @@ test("market startup RPC requests stay batched", async ({ page }, testInfo) => {
           calls.length === 10 && calls.every((name) => name === "getTick"),
       ),
   ).toBe(true);
+});
+
+test("Multiply shows a ticker skeleton until token metadata is ready", async ({
+  page,
+}) => {
+  let releaseMetadata!: () => void;
+  const metadataReady = new Promise<void>((resolve) => {
+    releaseMetadata = resolve;
+  });
+  await page.route(metadataRoute, async (route) => {
+    await metadataReady;
+    await route.fallback();
+  });
+  try {
+    await page.goto(
+      "/multiply/base/0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf",
+    );
+    const market = page.getByRole("region", { name: "Multiply" });
+    const loading = market.getByRole("status", {
+      name: "Loading token symbol",
+    });
+    await expect(loading.locator('[data-slot="skeleton"]')).toBeVisible();
+    await expect(
+      market.getByRole("button", { name: "Select token, Token", exact: true }),
+    ).toHaveCount(0);
+    releaseMetadata();
+    await expect(
+      market.getByRole("button", { name: "Select token, cbBTC", exact: true }),
+    ).toBeVisible();
+    await expect(loading).toHaveCount(0);
+  } finally {
+    releaseMetadata();
+  }
 });
 
 test("home keeps complete row skeletons until metadata and images are ready", async ({

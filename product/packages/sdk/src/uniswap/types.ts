@@ -5,16 +5,20 @@ import { networkChainIds, type NetworkChainId } from "../ethereum/networks.ts";
 export type SwapChain = NetworkChainId;
 export const DEFAULT_SWAP_SLIPPAGE = 0.5;
 export const MAX_SWAP_SLIPPAGE = 1;
-export type SwapMode = "wallet-router" | "resolver-router";
+export const SwapTradeType = {
+  ExactInput: "EXACT_INPUT",
+  ExactOutput: "EXACT_OUTPUT",
+} as const;
+export const CLASSIC_ROUTING = "CLASSIC";
 export interface SwapInput {
   chainId: SwapChain;
-  mode: SwapMode;
   tokenIn: Address;
   tokenOut: Address;
   amount: string;
   swapper: Address;
   slippage: number;
   deadline?: number;
+  tradeType?: typeof SwapTradeType.ExactOutput;
 }
 export interface SwapTransaction {
   to: Address;
@@ -24,13 +28,15 @@ export interface SwapTransaction {
 }
 export interface SwapQuoteResult {
   chainId: SwapChain;
-  mode: SwapMode;
+  /** Account the quote was requested to charge and pay. */
+  swapper: Address;
   tokenIn: Address;
   tokenOut: Address;
   amountIn: string;
   estimatedAmountOut: string;
   minimumAmountOut: string;
-  routing: "CLASSIC";
+  maximumAmountIn?: string;
+  routing: typeof CLASSIC_ROUTING;
   routeVersion: string;
   quotedAt: number;
   expiresAt: number;
@@ -45,6 +51,7 @@ export interface SwapPriceResult {
   amountIn: string;
   estimatedAmountOut: string;
   minimumAmountOut: string;
+  maximumAmountIn?: string;
   quotedAt: number;
   priceImpact?: number;
   blockNumber?: string;
@@ -93,6 +100,11 @@ export function minimumSwapOutput(estimatedOut: bigint, slippage: number) {
   const slippageBps = BigInt(Math.ceil(slippage * PERCENT_SCALE));
   return (estimatedOut * (BASIS_POINTS - slippageBps)) / BASIS_POINTS;
 }
+export function maximumSwapInput(estimatedIn: bigint, slippage: number) {
+  const slippageBps = BigInt(Math.ceil(slippage * PERCENT_SCALE));
+  const numerator = estimatedIn * (BASIS_POINTS + slippageBps);
+  return (numerator + BASIS_POINTS - 1n) / BASIS_POINTS;
+}
 export function parseSwapInput(value: unknown, now = Date.now()): SwapInput {
   const v = record(value);
   if (
@@ -100,28 +112,27 @@ export function parseSwapInput(value: unknown, now = Date.now()): SwapInput {
       (k) =>
         ![
           "chainId",
-          "mode",
           "tokenIn",
           "tokenOut",
           "amount",
           "swapper",
           "slippage",
           "deadline",
+          "tradeType",
         ].includes(k),
     )
   )
     throw new SwapError("Unknown swap field");
-  if (
-    !networkChainIds.some((chainId) => chainId === v.chainId) ||
-    !["wallet-router", "resolver-router"].includes(v.mode as string)
-  )
-    throw new SwapError("Unsupported swap mode or chain");
+  if (!networkChainIds.some((chainId) => chainId === v.chainId))
+    throw new SwapError("Unsupported swap chain");
   const tokenIn = address(v.tokenIn),
     tokenOut = address(v.tokenOut);
   if (tokenIn === tokenOut || !isSwapSlippage(v.slippage))
     throw new SwapError(
       `Invalid tokens or slippage (maximum ${MAX_SWAP_SLIPPAGE}%)`,
     );
+  if (v.tradeType !== undefined && v.tradeType !== SwapTradeType.ExactOutput)
+    throw new SwapError("Unsupported swap trade type");
   if (
     v.deadline !== undefined &&
     (!Number.isSafeInteger(v.deadline) ||
@@ -131,12 +142,12 @@ export function parseSwapInput(value: unknown, now = Date.now()): SwapInput {
     throw new SwapError("Invalid swap deadline");
   return {
     chainId: v.chainId as SwapChain,
-    mode: v.mode as SwapMode,
     tokenIn,
     tokenOut,
     amount: rawAmount(v.amount),
     swapper: address(v.swapper),
     slippage: v.slippage,
+    ...(v.tradeType === undefined ? {} : { tradeType: v.tradeType }),
     ...(v.deadline === undefined ? {} : { deadline: Number(v.deadline) }),
   };
 }

@@ -27,6 +27,7 @@ import type {
 import {
   DISCOVERY_DEFAULTS,
   DISCOVERY_BATCH_SIZE,
+  MAX_DISCOVERY_LEVELS,
   PORTFOLIO_DEFAULTS,
   MAX_PORTFOLIO_PAGE_SIZE,
   TOKEN_METADATA_LIMITS,
@@ -357,16 +358,19 @@ export class EthereumClient {
       direction?: TickIdentity["direction"];
       /** Share a snapshot across multiple markets without another head read. */
       blockNumber?: bigint;
+      /** Stop discovery between RPC batches when the caller's selection changes. */
+      signal?: AbortSignal;
     } = {},
   ): Promise<DiscoveryResult> {
+    config.signal?.throwIfAborted();
     const radius = config.radius ?? DISCOVERY_DEFAULTS.radius;
     if (
       config.canonicalTicks &&
-      (config.canonicalTicks.length > 257 ||
+      (config.canonicalTicks.length > MAX_DISCOVERY_LEVELS ||
         new Set(config.canonicalTicks).size !== config.canonicalTicks.length)
     )
       throw new Error("Invalid discovery window");
-    const candidates = config.canonicalTicks
+    const identities = config.canonicalTicks
       ? config.canonicalTicks.flatMap((tick) =>
           tickCandidates(
             pairId,
@@ -374,6 +378,7 @@ export class EthereumClient {
             config.stepTicks ?? 1,
             0,
             config.duration,
+            config.direction,
           ),
         )
       : tickCandidates(
@@ -382,15 +387,13 @@ export class EthereumClient {
           config.stepTicks,
           radius,
           config.duration,
+          config.direction,
         );
-    const identities = candidates.filter(
-      (tick) =>
-        config.direction === undefined || tick.direction === config.direction,
-    );
     const blockNumber =
       config.blockNumber ?? (await this.publicClient.getBlockNumber());
     const reads: DiscoveryRead[] = [];
     for (let i = 0; i < identities.length; i += DISCOVERY_BATCH_SIZE) {
+      config.signal?.throwIfAborted();
       const batch = identities.slice(i, i + DISCOVERY_BATCH_SIZE);
       try {
         const results = await this.publicClient.multicall({
@@ -428,6 +431,7 @@ export class EthereumClient {
           reads.push({ identity, status: "failed", error: String(error) });
       }
     }
+    config.signal?.throwIfAborted();
     return {
       reads,
       blockNumber,

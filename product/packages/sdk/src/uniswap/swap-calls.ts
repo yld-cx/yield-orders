@@ -15,8 +15,10 @@ import {
 import { ROUTE_VERSION, permit2Abi, swapNetwork } from "./config.ts";
 import {
   isSwapSlippage,
+  maximumSwapInput,
   minimumSwapOutput,
   same,
+  SwapTradeType,
   type SwapInput,
   type SwapQuoteResult,
 } from "./types.ts";
@@ -33,7 +35,8 @@ export async function swapCalls(
   const network = swapNetwork(chainId);
   if (
     !network ||
-    quote.mode !== "wallet-router" ||
+    !same(quote.swapper, owner) ||
+    quote.maximumAmountIn !== undefined ||
     quote.chainId !== chainId ||
     quote.expiresAt <= now ||
     !same(quote.transaction.to, network.router) ||
@@ -131,6 +134,12 @@ const v4Single = parseAbiParameters(
 const v4Path = parseAbiParameters(
   "(address currencyIn, (address intermediateCurrency, uint24 fee, int24 tickSpacing, address hooks, bytes hookData)[] path, uint256[] minHopPriceX36, uint128 amountIn, uint128 amountOutMinimum) swap",
 );
+const v4SingleOutput = parseAbiParameters(
+  "((address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) poolKey, bool zeroForOne, uint128 amountOut, uint128 amountInMaximum, uint256 minHopPriceX36, bytes hookData) swap",
+);
+const v4PathOutput = parseAbiParameters(
+  "(address currencyOut, (address intermediateCurrency, uint24 fee, int24 tickSpacing, address hooks, bytes hookData)[] path, uint256[] minHopPriceX36, uint128 amountOut, uint128 amountInMaximum) swap",
+);
 const currencyAndAmount = parseAbiParameters(
   "address currency, uint256 amount",
 );
@@ -140,10 +149,19 @@ const settle = parseAbiParameters(
 const take = parseAbiParameters(
   "address currency, address recipient, uint256 amount",
 );
-const routerCommand = { v3: "00", refund: "04", v2: "08", v4: "10" } as const;
+const routerCommand = {
+  v3: "00",
+  v3ExactOutput: "01",
+  refund: "04",
+  v2: "08",
+  v2ExactOutput: "09",
+  v4: "10",
+} as const;
 const v4Action = {
   single: "06",
   path: "07",
+  singleOutput: "08",
+  pathOutput: "09",
   settle: "0b",
   settleAll: "0c",
   take: "0e",
@@ -229,6 +247,7 @@ function validateV4Pool(
 }
 
 function validateV4Swap(data: Hex, input: SwapInput) {
+  const output = input.tradeType === SwapTradeType.ExactOutput;
   const [actions, args] = decodeCanonical(v4Swap, data);
   const steps = actions.slice(2).match(/../g) ?? [];
   const swaps = steps.slice(0, -2);
@@ -239,54 +258,77 @@ function validateV4Swap(data: Hex, input: SwapInput) {
   )
     throw invalid();
   let amount = 0n;
-  let minimum = 0n;
+  let limit = 0n;
   let exactPermit = false;
   for (const [index, action] of swaps.entries()) {
-    if (action === v4Action.single) {
-      const [swap] = decodeCanonical(v4Single, args[index]);
+    if (action === (output ? v4Action.singleOutput : v4Action.single)) {
+      const [swap] = output
+        ? decodeCanonical(v4SingleOutput, args[index])
+        : decodeCanonical(v4Single, args[index]);
       const { currency0, currency1, fee, tickSpacing, hooks } = swap.poolKey;
+      const specified = "amountOut" in swap ? swap.amountOut : swap.amountIn;
+      const bound =
+        "amountInMaximum" in swap
+          ? swap.amountInMaximum
+          : swap.amountOutMinimum;
       if (
         BigInt(currency0) >= BigInt(currency1) ||
         !same(swap.zeroForOne ? currency0 : currency1, input.tokenIn) ||
         !same(swap.zeroForOne ? currency1 : currency0, input.tokenOut) ||
-        swap.amountIn === openDelta
+        specified === openDelta ||
+        (output && bound === 0n)
       )
         throw invalid();
       validateV4Pool(fee, tickSpacing, hooks, swap.hookData);
-      amount += swap.amountIn;
-      minimum += swap.amountOutMinimum;
-    } else if (action === v4Action.path) {
-      const [swap] = decodeCanonical(v4Path, args[index]);
+      amount += specified;
+      limit += bound;
+    } else if (action === (output ? v4Action.pathOutput : v4Action.path)) {
+      const [swap] = output
+        ? decodeCanonical(v4PathOutput, args[index])
+        : decodeCanonical(v4Path, args[index]);
       const { path, minHopPriceX36 } = swap;
+      const start = "currencyOut" in swap ? swap.currencyOut : swap.currencyIn;
+      const specified = "amountOut" in swap ? swap.amountOut : swap.amountIn;
+      const bound =
+        "amountInMaximum" in swap
+          ? swap.amountInMaximum
+          : swap.amountOutMinimum;
       if (
-        !same(swap.currencyIn, input.tokenIn) ||
+        !same(start, output ? input.tokenOut : input.tokenIn) ||
         !path.length ||
         path.length > maxRouteLegs ||
         (minHopPriceX36.length && minHopPriceX36.length !== path.length) ||
-        !same(path.at(-1)?.intermediateCurrency, input.tokenOut) ||
-        swap.amountIn === openDelta
+        !same(
+          output
+            ? path[0].intermediateCurrency
+            : path.at(-1)?.intermediateCurrency,
+          output ? input.tokenIn : input.tokenOut,
+        ) ||
+        specified === openDelta ||
+        (output && bound === 0n)
       )
         throw invalid();
-      const currencies = new Set([input.tokenIn.toLowerCase(), zeroAddress]);
+      const currencies = new Set([start.toLowerCase(), zeroAddress]);
       for (const hop of path) {
         const currency = hop.intermediateCurrency.toLowerCase();
         if (currencies.has(currency)) throw invalid();
         currencies.add(currency);
         validateV4Pool(hop.fee, hop.tickSpacing, hop.hooks, hop.hookData);
       }
-      amount += swap.amountIn;
-      minimum += swap.amountOutMinimum;
+      amount += specified;
+      limit += bound;
     } else throw invalid();
   }
-  // Settle only the authorized input from the wallet. Pay all output directly to it.
   const settlement = args[swaps.length];
+  const inputLimit = output ? limit : amount;
   switch (steps.at(-2)) {
     case v4Action.settleAll: {
       const [currency, maximum] = decodeCanonical(
         currencyAndAmount,
         settlement,
       );
-      if (!same(currency, input.tokenIn) || maximum !== amount) throw invalid();
+      if (!same(currency, input.tokenIn) || maximum !== inputLimit)
+        throw invalid();
       break;
     }
     case v4Action.settle: {
@@ -294,7 +336,7 @@ function validateV4Swap(data: Hex, input: SwapInput) {
       if (
         !same(currency, input.tokenIn) ||
         !payerIsUser ||
-        (paid !== openDelta && paid !== amount)
+        (paid !== openDelta && (output || paid !== inputLimit))
       )
         throw invalid();
       exactPermit = paid === openDelta;
@@ -310,8 +352,9 @@ function validateV4Swap(data: Hex, input: SwapInput) {
         currencyAndAmount,
         payout,
       );
-      if (!same(currency, input.tokenOut)) throw invalid();
-      if (minimumTaken > minimum) minimum = minimumTaken;
+      if (!same(currency, input.tokenOut) || (output && minimumTaken > amount))
+        throw invalid();
+      if (!output && minimumTaken > limit) limit = minimumTaken;
       break;
     }
     case v4Action.take: {
@@ -327,18 +370,29 @@ function validateV4Swap(data: Hex, input: SwapInput) {
     default:
       throw invalid();
   }
-  return { amount, minimum, exactPermit };
+  return { amount, minimum: limit, exactPermit };
 }
 
 function validateLegacySwap(command: string, data: Hex, input: SwapInput) {
-  const [recipient, amount, minimum, path, payerIsUser, hopFloors] =
-    command === routerCommand.v3
-      ? decodeCanonical(v3Swap, data)
-      : decodeCanonical(v2Swap, data);
+  const v3 =
+    command === routerCommand.v3 || command === routerCommand.v3ExactOutput;
+  const [recipient, amount, minimum, path, payerIsUser, hopFloors] = v3
+    ? decodeCanonical(v3Swap, data)
+    : decodeCanonical(v2Swap, data);
   const hops =
     typeof path === "string" ? (path.length - 42) / 46 : path.length - 1;
-  const first = typeof path === "string" ? path.slice(0, 42) : path[0];
-  const last = typeof path === "string" ? "0x" + path.slice(-40) : path.at(-1);
+  const currencies =
+    typeof path === "string"
+      ? [
+          path.slice(0, 42),
+          ...Array.from(
+            { length: Math.floor(hops) },
+            (_, i) => "0x" + path.slice(48 + i * 46, 88 + i * 46),
+          ),
+        ]
+      : path;
+  const first = currencies[0];
+  const last = currencies.at(-1);
   if (
     !walletRecipient(recipient, input.swapper) ||
     !payerIsUser ||
@@ -348,8 +402,11 @@ function validateLegacySwap(command: string, data: Hex, input: SwapInput) {
     hops < 1 ||
     hops > maxRouteLegs ||
     (hopFloors.length !== 0 && hopFloors.length !== hops) ||
-    !same(first, input.tokenIn) ||
-    !same(last, input.tokenOut)
+    new Set(currencies.map((currency) => currency.toLowerCase())).size !==
+      currencies.length ||
+    currencies.some((currency) => same(currency, zeroAddress)) ||
+    !same(first, v3 && input.tradeType ? input.tokenOut : input.tokenIn) ||
+    !same(last, v3 && input.tradeType ? input.tokenIn : input.tokenOut)
   )
     throw invalid();
   return { amount, minimum, exactPermit: false };
@@ -361,14 +418,14 @@ export function validateAgentSwap(
   input: SwapInput & { deadline: number },
   minimumOut: bigint,
 ) {
+  if (input.tradeType || quote.maximumAmountIn !== undefined) throw invalid();
   const { transaction } = quote;
   const estimatedOutput = BigInt(quote.estimatedAmountOut);
   const minimumOutput = BigInt(quote.minimumAmountOut);
   if (
     quote.chainId !== input.chainId ||
     quote.routeVersion !== ROUTE_VERSION ||
-    quote.mode !== "wallet-router" ||
-    input.mode !== "wallet-router" ||
+    !same(quote.swapper, input.swapper) ||
     same(input.tokenIn, zeroAddress) ||
     same(input.tokenOut, zeroAddress) ||
     same(input.tokenIn, input.tokenOut) ||
@@ -447,4 +504,73 @@ export function validateAgentSwap(
     throw invalid();
   // Open debt settlement is safe only with an exact Permit2 approval in this batch.
   return { exactPermit };
+}
+
+/** Validate a wallet-funded exact-output route and return the total spending limit. */
+export function validateExactOutputSwap(
+  quote: SwapQuoteResult,
+  input: SwapInput & { deadline: number },
+) {
+  const { transaction } = quote;
+  const output = BigInt(input.amount);
+  const estimatedIn = BigInt(quote.amountIn);
+  const maxInput = BigInt(quote.maximumAmountIn ?? 0);
+  if (
+    input.tradeType !== SwapTradeType.ExactOutput ||
+    !same(quote.swapper, input.swapper) ||
+    quote.chainId !== input.chainId ||
+    quote.routeVersion !== ROUTE_VERSION ||
+    !isSwapSlippage(input.slippage) ||
+    !same(quote.tokenIn, input.tokenIn) ||
+    !same(quote.tokenOut, input.tokenOut) ||
+    same(input.tokenIn, input.tokenOut) ||
+    same(input.tokenIn, zeroAddress) ||
+    same(input.tokenOut, zeroAddress) ||
+    output <= 0n ||
+    BigInt(quote.estimatedAmountOut) !== output ||
+    BigInt(quote.minimumAmountOut) !== output ||
+    estimatedIn <= 0n ||
+    maxInput < estimatedIn ||
+    maxInput > maximumSwapInput(estimatedIn, input.slippage) ||
+    maxInput >= 2n ** 160n ||
+    transaction.chainId !== input.chainId ||
+    transaction.value !== "0" ||
+    !same(transaction.to, swapNetwork(input.chainId)?.router ?? "") ||
+    transaction.data.length > 8_194
+  )
+    throw invalid();
+  const { args } = decodeFunctionData({
+    abi: routerAbi,
+    data: transaction.data,
+  });
+  const [commands, inputs, deadline] = args;
+  const legs = commands.slice(2).match(/../g) ?? [];
+  if (
+    !legs.length ||
+    legs.length > maxRouteLegs ||
+    legs.length !== inputs.length ||
+    deadline !== BigInt(input.deadline) ||
+    deadline <= BigInt(Math.floor(Date.now() / 1000)) ||
+    encodeFunctionData({ abi: routerAbi, functionName: "execute", args }) !==
+      transaction.data.toLowerCase()
+  )
+    throw invalid();
+  let amountOut = 0n;
+  let maximumIn = 0n;
+  for (const [index, command] of legs.entries()) {
+    if (
+      command !== routerCommand.v2ExactOutput &&
+      command !== routerCommand.v3ExactOutput &&
+      command !== routerCommand.v4
+    )
+      throw invalid();
+    const leg =
+      command === routerCommand.v4
+        ? validateV4Swap(inputs[index], input)
+        : validateLegacySwap(command, inputs[index], input);
+    amountOut += leg.amount;
+    maximumIn += leg.minimum;
+  }
+  if (amountOut !== output || maximumIn !== maxInput) throw invalid();
+  return maximumIn;
 }

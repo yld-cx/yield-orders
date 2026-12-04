@@ -18,7 +18,7 @@ export default defineConfig({
         new URL("./packages/sdk/src/ethereum/index.ts", import.meta.url),
       ),
       "@yld-cx/sdk/safe": fileURLToPath(
-        new URL("./packages/sdk/src/safe.ts", import.meta.url),
+        new URL("./packages/sdk/src/safe/index.ts", import.meta.url),
       ),
       "@yld-cx/sdk/registry": fileURLToPath(
         new URL("./packages/sdk/src/registry/index.ts", import.meta.url),
