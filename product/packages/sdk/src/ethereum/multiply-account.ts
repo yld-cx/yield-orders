@@ -241,26 +241,22 @@ export async function readMultiply(
   };
 }
 
-const executionParam = multiplyAbi.find(
-  (item) => item.type === "function" && item.name === "contextHash",
-)!.inputs[0];
-export const multiplyKind = { pump: 0, dump: 1, close: 2 } as const;
+export const multiplyKind = { open: 0, close: 1 } as const;
 
 export function encodeExecution(
   address: Address,
   order: {
     account: Address;
     owner: Address;
-    token: Address;
     nonce: bigint;
     deadline: bigint;
     flashAmount: bigint;
     funding: bigint;
     minimumReturn: bigint;
-    recoveryUSDC: bigint;
-    recoveryToken: bigint;
+    amount: bigint;
+    size: bigint;
+    rentalCount: number;
     kind: number;
-    prefunded: boolean;
   },
   transactions: Hex,
   signature: Hex,
@@ -295,6 +291,21 @@ export function multiplyApproval(
   );
 }
 
+export function confirmMultiplyBalance(
+  address: Address,
+  token: Address,
+  expected: bigint,
+) {
+  return multiplyCall(
+    address,
+    encodeFunctionData({
+      abi: multiplyAbi,
+      functionName: "confirmBalance",
+      args: [token, expected],
+    }),
+  );
+}
+
 const safeTxTypes = {
   SafeTx: [
     { name: "to", type: "address" },
@@ -317,30 +328,12 @@ export function authorizeMultiply(
   calls: readonly SafeCall[],
 ) {
   const { quoteToken: usdc, chainId } = state.market;
-  const hash = keccak256(
-    encodeAbiParameters(
-      [
-        { type: "uint256" },
-        { type: "address" },
-        { type: "address" },
-        executionParam,
-      ],
-      [BigInt(chainId), address, usdc, order],
-    ),
-  );
   const step = (data: Hex) => multiplyCall(address, data);
-  const usdcBaseline =
-    state.usdcBalance - (order.prefunded ? order.funding : order.recoveryUSDC);
   const transactions = calls.length ? packSafeCalls(calls) : "0x";
+  const needsAllowance =
+    order.flashAmount > 0n || order.kind === multiplyKind.close;
   const batch = [
-    step(
-      encodeFunctionData({
-        abi: multiplyAbi,
-        functionName: "confirmContext",
-        args: [hash],
-      }),
-    ),
-    ...(!order.prefunded && order.funding > 0n
+    ...(order.funding > 0n
       ? [
           multiplyCall(
             usdc,
@@ -352,25 +345,23 @@ export function authorizeMultiply(
           ),
         ]
       : []),
-    step(
-      encodeFunctionData({
-        abi: multiplyAbi,
-        functionName: "confirmFunding",
-        args: [
-          usdcBaseline + order.funding + order.flashAmount + order.recoveryUSDC,
-        ],
-      }),
+    confirmMultiplyBalance(
+      address,
+      usdc,
+      state.usdcBalance + order.funding + order.flashAmount,
     ),
     ...calls,
-    multiplyApproval(usdc, address, (1n << 256n) - 1n),
+    ...(needsAllowance
+      ? [multiplyApproval(usdc, address, (1n << 256n) - 1n)]
+      : []),
     step(
       encodeFunctionData({
         abi: multiplyAbi,
-        functionName: "finish",
-        args: [order, usdcBaseline],
+        functionName: "settle",
+        args: [order],
       }),
     ),
-    multiplyApproval(usdc, address, 0n),
+    ...(needsAllowance ? [multiplyApproval(usdc, address, 0n)] : []),
   ];
   const typedData = {
     domain: { chainId, verifyingContract: order.account },
@@ -507,14 +498,16 @@ export async function simulateMultiplyExecution(
   } = {},
 ) {
   const { owner, market, account } = state;
-  const balance = multiplyCall(
-    market.quoteToken,
-    encodeFunctionData({
-      abi: erc20Abi,
-      functionName: "balanceOf",
-      args: [owner],
-    }),
-  );
+  const balance = (token: Address, holder: Address) =>
+    multiplyCall(
+      token,
+      encodeFunctionData({
+        abi: erc20Abi,
+        functionName: "balanceOf",
+        args: [holder],
+      }),
+    );
+  const ownerUSD = balance(market.quoteToken, owner);
   const position = multiplyCall(
     address,
     encodeFunctionData({
@@ -531,7 +524,16 @@ export async function simulateMultiplyExecution(
     blockNumber: state.block.number,
     validation: false,
     stateOverrides: options.stateOverrides,
-    calls: [...replay, balance, ...calls, balance, position, ...readAfter],
+    calls: [
+      ...replay,
+      ownerUSD,
+      ...calls,
+      ownerUSD,
+      position,
+      balance(market.quoteToken, account),
+      balance(market.token, account),
+      ...readAfter,
+    ],
   });
   for (const result of simulation.results)
     if (result.status === "failure") throw result.error;
@@ -558,7 +560,11 @@ export async function simulateMultiplyExecution(
     functionName: "positions",
     data: results[calls.length + 2],
   });
+  const readBalance = (data: Hex) =>
+    decodeFunctionResult({ abi: erc20Abi, functionName: "balanceOf", data });
   return {
+    remainingUSD: readBalance(results[calls.length + 3]),
+    remainingToken: readBalance(results[calls.length + 4]),
     returnAmount: amount,
     ownerDelta: after - before,
     ownerBalanceBefore: before,
@@ -568,6 +574,6 @@ export async function simulateMultiplyExecution(
       .reduce((sum, result) => sum + result.gasUsed, 0n),
     blockNumber: state.block.number,
     timestamp: simulation.block.timestamp,
-    reads: results.slice(calls.length + 3),
+    reads: results.slice(calls.length + 5),
   };
 }

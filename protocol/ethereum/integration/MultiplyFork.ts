@@ -5,6 +5,7 @@ import {
   actionData,
   accruedMultiplyYield,
   authorizeMultiply,
+  confirmMultiplyBalance,
   deployPositionAccount,
   EthereumClient,
   formatRatio,
@@ -23,7 +24,7 @@ import {
   type MultiplyExecution,
   type MultiplyState,
 } from "@yld-cx/sdk/ethereum";
-import { safeAbi, safeDeployment, verifySafeDeployment, type SafeCall } from "@yld-cx/sdk/safe";
+import { proxyCodeHash, safeAbi, safeDeployment, verifySafeDeployment, type SafeCall } from "@yld-cx/sdk/safe";
 import {
   createPublicClient,
   decodeFunctionResult,
@@ -36,11 +37,21 @@ import {
   parseAbi,
   parseAbiParameters,
   zeroHash,
+  zeroAddress,
   type Address,
   type Hex,
 } from "viem";
 import { base } from "viem/chains";
-import { CLASSIC_ROUTING, minimumSwapOutput, permit2Abi, ROUTE_VERSION, validateAgentSwap } from "@yld-cx/sdk/uniswap";
+import {
+  CLASSIC_ROUTING,
+  maximumSwapInput,
+  minimumSwapOutput,
+  permit2Abi,
+  ROUTE_VERSION,
+  SwapTradeType,
+  validateAgentSwap,
+  validateExactOutputSwap,
+} from "@yld-cx/sdk/uniswap";
 import { BASE_RPC_URL } from "../hardhat.config.js";
 import fixtures from "../../../product/tests/fixtures/safe-runtime.json" with { type: "json" };
 import resolver from "../deployments/resolver.json" with { type: "json" };
@@ -60,6 +71,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
       args: [account],
     });
   const chainId = await client.getChainId();
+  const baseBlock = await client.getBlockNumber();
   const onBase = networkName === "baseFork";
   if (onBase) {
     await verifySafeDeployment(sdkClient, 8453, "position");
@@ -79,6 +91,8 @@ describe("Multiply with canonical Safe bytecode", async () => {
     morpho,
     usdc.address,
     safeDeployment.multiSend,
+    safeDeployment.singleton,
+    proxyCodeHash,
   ]);
   const sdk = new EthereumClient(sdkClient, "eip155:8453", {
     address: yld.address,
@@ -117,16 +131,15 @@ describe("Multiply with canonical Safe bytecode", async () => {
     return {
       account: state.account,
       owner: state.owner,
-      token: token.address,
       nonce: state.nonce,
       deadline: state.block.timestamp + 120n,
       flashAmount: 0n,
       funding: 0n,
       minimumReturn: 0n,
-      recoveryUSDC: 0n,
-      recoveryToken: 0n,
+      amount: 0n,
+      size: 0n,
+      rentalCount: 0,
       kind,
-      prefunded: false,
     };
   }
   const send = async (call: SafeCall, signer = wallet) => {
@@ -149,20 +162,10 @@ describe("Multiply with canonical Safe bytecode", async () => {
       multiplyApproval(input, router.address, 0n),
     ];
   }
-  function pumpCalls(open: MultiplyExecution, received = open.flashAmount) {
-    const marker = (after: boolean) =>
-      multiplyCall(
-        executor.address,
-        encodeFunctionData({
-          abi: multiplyAbi,
-          functionName: "measureSwap",
-          args: [open, after],
-        }),
-      );
+  function pumpCalls(open: MultiplyExecution, state: MultiplyState, received = open.flashAmount) {
     return [
-      marker(false),
-      ...swap(usdc.address, token.address, open.funding + open.flashAmount, received),
-      marker(true),
+      confirmMultiplyBalance(executor.address, state.market.token, state.tokenBalance),
+      ...swap(usdc.address, token.address, state.usdcBalance + open.funding + open.flashAmount, received),
       multiplyApproval(token.address, yld.address, received),
       multiplyCall(
         yld.address,
@@ -190,10 +193,25 @@ describe("Multiply with canonical Safe bytecode", async () => {
     assert.equal(state.account, before.account);
     assert.equal(state.usdcBalance, funding);
     assert.equal(state.nonce, 0n);
-    const open = { ...order(state, multiplyKind.pump), flashAmount: flash, funding, prefunded: true };
-    const auth = authorizeMultiply(executor.address, state, open, pumpCalls(open));
+    const open = { ...order(state, multiplyKind.open), flashAmount: flash, amount: funding, size, rentalCount: 1 };
+    const auth = authorizeMultiply(executor.address, state, open, pumpCalls(open, state));
     const signature = await auth.sign(sdkWallet);
     await assert.rejects(client.call({ ...auth.execute(auth.approvedSignature), account: relayer.account.address }));
+    const configChange = multiplyCall(
+      state.account,
+      encodeFunctionData({
+        abi: parseAbi(["function enableModule(address module)"]),
+        functionName: "enableModule",
+        args: [relayer.account.address],
+      }),
+    );
+    const unsafe = authorizeMultiply(executor.address, state, open, [...pumpCalls(open, state), configChange]);
+    await assert.rejects(
+      client.call({
+        ...unsafe.execute(await unsafe.sign(sdkWallet)),
+        account: relayer.account.address,
+      }),
+    );
     const opened = await send(auth.execute(signature), relayer);
     const [amount, actualSize, id] = await readPosition(executor.address, state.account);
     assert.deepEqual([amount, actualSize], [funding, size]);
@@ -263,8 +281,15 @@ describe("Multiply with canonical Safe bytecode", async () => {
     const smart = await viem.deployContract("MultiplyOwnerMock", [wallet.account.address]);
     const state = await snapshot(smart.address);
     await usdc.write.mint([smart.address, funding]);
-    const open = { ...order(state, multiplyKind.pump), funding, flashAmount: flash };
-    const auth = authorizeMultiply(executor.address, state, open, pumpCalls(open));
+    const open = {
+      ...order(state, multiplyKind.open),
+      funding,
+      flashAmount: flash,
+      amount: funding,
+      size,
+      rentalCount: 1,
+    };
+    const auth = authorizeMultiply(executor.address, state, open, pumpCalls(open, state));
     const calls = [
       deployPositionAccount(smart.address, market),
       multiplyApproval(usdc.address, state.account, funding),
@@ -305,6 +330,73 @@ describe("Multiply with canonical Safe bytecode", async () => {
     const closed = await send(exit.execute(multiplyContractSignature(smart.address, signature)), relayer);
     assert.ok(multiplyPayout(closed, executor.address, active.account, smart.address) > 0n);
   });
+  it("opens and closes through a canonical Coinbase Smart Wallet batch", { skip: !onBase }, async (t) => {
+    const restore = await networkHelpers.takeSnapshot();
+    t.after(() => restore.restore());
+    const factory = "0xBA5ED110eFDBa3D005bfC882d75358ACBbB85842";
+    const factoryAbi = parseAbi(["function createAccount(bytes[] owners,uint256 nonce) payable returns(address)"]);
+    const owners = [encodeAbiParameters(parseAbiParameters("address"), [wallet.account.address])];
+    const args = [owners, 68n] as const;
+    const { result: owner } = await client.simulateContract({
+      address: factory,
+      abi: factoryAbi,
+      functionName: "createAccount",
+      args,
+      account: wallet.account.address,
+    });
+    await send(multiplyCall(factory, encodeFunctionData({ abi: factoryAbi, functionName: "createAccount", args })));
+    const batchAbi = parseAbi(["function executeBatch((address target,uint256 value,bytes data)[] calls) payable"]);
+    const batch = (calls: SafeCall[]) =>
+      send(
+        multiplyCall(
+          owner,
+          encodeFunctionData({
+            abi: batchAbi,
+            functionName: "executeBatch",
+            args: [calls.map(({ to, value, data }) => ({ target: to, value: value ?? 0n, data: data ?? "0x" }))],
+          }),
+        ),
+      );
+    await usdc.write.mint([owner, funding]);
+    const initial = await snapshot(owner);
+    const open = {
+      ...order(initial, multiplyKind.open),
+      funding,
+      flashAmount: flash,
+      amount: funding,
+      size,
+      rentalCount: 1,
+    };
+    const entry = authorizeMultiply(executor.address, initial, open, pumpCalls(open, initial));
+    await batch([
+      deployPositionAccount(owner, market),
+      multiplyApproval(usdc.address, initial.account, funding),
+      entry.approval,
+      entry.approvedExecution,
+    ]);
+    const active = await snapshot(owner);
+    assert.deepEqual([active.position.amount, active.position.size], [funding, size]);
+    const rental = await sdk.getUsePosition(active.position.index);
+    const repayment = flash + rental.fullTermYieldAsset;
+    const close = { ...order(active, multiplyKind.close), flashAmount: repayment };
+    const exit = authorizeMultiply(executor.address, active, close, [
+      multiplyApproval(usdc.address, yld.address, repayment),
+      multiplyCall(
+        yld.address,
+        actionData({
+          kind: "repay",
+          positionId: active.position.index,
+          maxYieldAsset: rental.fullTermYieldAsset,
+        }),
+      ),
+      multiplyApproval(usdc.address, yld.address, 0n),
+      ...swap(token.address, usdc.address, rental.quotePrincipal, size),
+    ]);
+    const receipt = await batch([exit.approval, exit.approvedExecution]);
+    assert.ok(multiplyPayout(receipt, executor.address, active.account, owner) > 0n);
+    assert.equal((await snapshot(owner)).position.amount, 0n);
+  });
+
   it("benchmarks the opening and closing gas matrix with canonical Safe bytecode", { skip: onBase }, async (t) => {
     const restore = await networkHelpers.takeSnapshot();
     t.after(() => restore.restore());
@@ -317,8 +409,15 @@ describe("Multiply with canonical Safe bytecode", async () => {
         const loan = target - amount;
         await send(multiplyApproval(usdc.address, predictPositionAccount(owner, market), amount));
         let state = await snapshot(owner);
-        const open = { ...order(state, multiplyKind.pump), flashAmount: loan, funding: amount };
-        const authorization = authorizeMultiply(executor.address, state, open, pumpCalls(open));
+        const open = {
+          ...order(state, multiplyKind.open),
+          flashAmount: loan,
+          funding: amount,
+          amount,
+          size: target,
+          rentalCount: 1,
+        };
+        const authorization = authorizeMultiply(executor.address, state, open, pumpCalls(open, state));
         const opened = await send(authorization.execute(await authorization.sign(sdkWallet)), relayer);
         state = await snapshot(owner);
         assert.equal(state.position.size, target);
@@ -356,7 +455,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
   it("round-trips real Base USDC and WETH through Permit2, Uniswap and Morpho", { skip: !onBase }, async (t) => {
     const restore = await networkHelpers.takeSnapshot();
     t.after(() => restore.restore());
-    const stable = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+    const stable: Address = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
     const weth: Address = "0x4200000000000000000000000000000000000006";
     const config = resolver.chains["8453"];
     const universalRouter = getAddress(config.router.toLowerCase());
@@ -368,6 +467,8 @@ describe("Multiply with canonical Safe bytecode", async () => {
       morpho,
       stable,
       safeDeployment.multiSend,
+      safeDeployment.singleton,
+      proxyCodeHash,
     ]);
     await networkHelpers.impersonateAccount(morpho);
     try {
@@ -503,20 +604,18 @@ describe("Multiply with canonical Safe bytecode", async () => {
     state = await stateForPool();
     const [locked, fullYield] = await sdk.quoteUse(poolTick, flash);
     assert.ok(locked < buy.minimum);
-    const open = { ...order(state, multiplyKind.pump), token: weth, deadline, flashAmount: flash, funding };
-    const marker = (end: boolean) =>
-      multiplyCall(
-        periphery.address,
-        encodeFunctionData({
-          abi: multiplyAbi,
-          functionName: "measureSwap",
-          args: [open, end],
-        }),
-      );
+    const open = {
+      ...order(state, multiplyKind.open),
+      deadline,
+      flashAmount: flash,
+      funding,
+      amount: funding,
+      size,
+      rentalCount: 1,
+    };
     const opening = authorizeMultiply(periphery.address, state, open, [
-      marker(false),
+      confirmMultiplyBalance(periphery.address, weth, state.tokenBalance),
       ...buy.calls,
-      marker(true),
       multiplyApproval(weth, yld.address, locked),
       multiplyCall(
         yld.address,
@@ -532,12 +631,10 @@ describe("Multiply with canonical Safe bytecode", async () => {
     const repaymentYield = accruedMultiplyYield(rental, deadline);
     const closing = {
       ...order(state, multiplyKind.close),
-      token: weth,
       deadline,
       flashAmount: flash + repaymentYield,
-      recoveryToken: state.tokenBalance,
     };
-    const sell = await route(state.account, weth, stable, rental.quotePrincipal + closing.recoveryToken, deadline);
+    const sell = await route(state.account, weth, stable, rental.quotePrincipal + state.tokenBalance, deadline);
     assert.ok(sell.minimum > closing.flashAmount);
     closing.minimumReturn = sell.minimum - closing.flashAmount;
     const exit = authorizeMultiply(periphery.address, state, closing, [
@@ -583,17 +680,14 @@ describe("Multiply with canonical Safe bytecode", async () => {
     state = await stateForPool();
     const [dumpLocked, dumpYield] = await sdk.quoteUse(dumpTick, borrowed);
     const dumpOpen = {
-      ...order(state, multiplyKind.dump),
-      token: weth,
+      ...order(state, multiplyKind.open),
       deadline: dumpDeadline,
       flashAmount: dumpLocked - funding,
       funding,
+      amount: funding,
+      size: dumpSale.minimum,
+      rentalCount: 1,
     };
-    const measureDump = (after: boolean) =>
-      multiplyCall(
-        periphery.address,
-        encodeFunctionData({ abi: multiplyAbi, functionName: "measureSwap", args: [dumpOpen, after] }),
-      );
     const dumpAuthorization = authorizeMultiply(periphery.address, state, dumpOpen, [
       multiplyApproval(stable, yld.address, dumpLocked),
       multiplyCall(
@@ -607,49 +701,109 @@ describe("Multiply with canonical Safe bytecode", async () => {
         }),
       ),
       multiplyApproval(stable, yld.address, 0n),
-      measureDump(false),
       ...dumpSale.calls,
-      measureDump(true),
     ]);
-    await send(dumpAuthorization.execute(await dumpAuthorization.sign(sdkWallet)), relayer);
+    const dumpOpened = await send(dumpAuthorization.execute(await dumpAuthorization.sign(sdkWallet)), relayer);
 
     state = await stateForPool();
     const dumpRental = await sdk.getUsePosition(state.position.index);
     const maximumDebt = dumpRental.assetAmount + accruedMultiplyYield(dumpRental, dumpDeadline);
-    const maxSpend = dumpLocked + state.usdcBalance;
+    const v4Quoter = "0xE1A6C5803e3c44368b171BD680c7D32dfc92CA47";
+    const quoterAbi = parseAbi([
+      "function quoteExactOutputSingle(((address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks) poolKey,bool zeroForOne,uint128 exactAmount,bytes hookData) params) returns (uint256 amountIn,uint256 gasEstimate)",
+    ]);
+    const poolKey = { currency0: weth, currency1: stable, fee: 500, tickSpacing: 10, hooks: zeroAddress };
+    // Quote the canonical WETH/USDC pool at the block from which the fork reads liquidity.
+    const quoteClient = createPublicClient({
+      chain: base,
+      transport: http(BASE_RPC_URL, { timeout: 15_000, retryCount: 1 }),
+    });
+    const {
+      result: [cost],
+    } = await quoteClient.simulateContract({
+      address: v4Quoter,
+      abi: quoterAbi,
+      functionName: "quoteExactOutputSingle",
+      args: [{ poolKey, zeroForOne: false, exactAmount: maximumDebt, hookData: "0x" }],
+      blockNumber: baseBlock,
+    });
+    const limit = maximumSwapInput(cost, 0.5);
+    assert.ok(cost > 0n && limit < dumpLocked + state.usdcBalance);
+    const swapData = encodeAbiParameters(parseAbiParameters("bytes,bytes[]"), [
+      "0x080c0f",
+      [
+        encodeAbiParameters(
+          parseAbiParameters(
+            "((address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks) poolKey,bool zeroForOne,uint128 amountOut,uint128 amountInMaximum,uint256 minHopPriceX36,bytes hookData) swap",
+          ),
+          [
+            {
+              poolKey,
+              zeroForOne: false,
+              amountOut: maximumDebt,
+              amountInMaximum: limit,
+              minHopPriceX36: 0n,
+              hookData: "0x",
+            },
+          ],
+        ),
+        encodeAbiParameters(parseAbiParameters("address,uint256"), [stable, limit]),
+        encodeAbiParameters(parseAbiParameters("address,uint256"), [weth, maximumDebt]),
+      ],
+    ]);
+    const data = encodeFunctionData({
+      abi: parseAbi(["function execute(bytes,bytes[],uint256) payable"]),
+      functionName: "execute",
+      args: ["0x10", [swapData], dumpDeadline],
+    });
+    const input = {
+      chainId: 8453,
+      tokenIn: stable,
+      tokenOut: weth,
+      swapper: state.account,
+      slippage: 0.5,
+      amount: String(maximumDebt),
+      tradeType: SwapTradeType.ExactOutput,
+      deadline: Number(dumpDeadline),
+    } as const;
+    const maxSpend = validateExactOutputSwap(
+      {
+        ...input,
+        estimatedAmountOut: String(maximumDebt),
+        minimumAmountOut: String(maximumDebt),
+        amountIn: String(cost),
+        maximumAmountIn: String(limit),
+        routeId: "base-fork-v4",
+        routeVersion: ROUTE_VERSION,
+        routing: CLASSIC_ROUTING,
+        quotedAt: Date.now(),
+        expiresAt: Number(dumpDeadline) * 1000,
+        transaction: { to: universalRouter, data, value: "0", chainId: 8453 },
+      },
+      input,
+    );
     const dumpClose = {
       ...order(state, multiplyKind.close),
-      token: weth,
       deadline: dumpDeadline,
-      flashAmount: dumpLocked,
-      recoveryUSDC: state.usdcBalance,
+      flashAmount: maxSpend > state.usdcBalance ? maxSpend - state.usdcBalance : 0n,
       minimumReturn: 1n,
     };
-    const repaymentPath = encodePacked(["address", "uint24", "address"], [weth, 500, stable]);
-    const dumpExit = authorizeMultiply(periphery.address, state, dumpClose, [
-      multiplyApproval(stable, periphery.address, maxSpend),
+    const permit = (limit: bigint, deadline: number) =>
       multiplyCall(
-        periphery.address,
+        permit2,
         encodeFunctionData({
-          abi: multiplyAbi,
-          functionName: "buyRepayment",
-          args: [
-            dumpClose,
-            universalRouter,
-            permit2,
-            [
-              {
-                path: repaymentPath,
-                hopFloors: [],
-                amountOut: maximumDebt,
-                maximumIn: maxSpend,
-                v3: true,
-              },
-            ],
-          ],
+          abi: permit2Abi,
+          functionName: "approve",
+          args: [stable, universalRouter, limit, deadline],
         }),
-      ),
-      multiplyApproval(stable, periphery.address, 0n),
+      );
+    const dumpExit = authorizeMultiply(periphery.address, state, dumpClose, [
+      confirmMultiplyBalance(periphery.address, weth, state.tokenBalance),
+      multiplyApproval(stable, permit2, maxSpend),
+      permit(maxSpend, Number(dumpDeadline)),
+      multiplyCall(universalRouter, data),
+      permit(0n, 0),
+      multiplyApproval(stable, permit2, 0n),
       multiplyApproval(weth, yld.address, maximumDebt),
       multiplyCall(
         yld.address,
@@ -665,13 +819,27 @@ describe("Multiply with canonical Safe bytecode", async () => {
     assert.ok(multiplyPayout(dumpClosed, periphery.address, state.account, owner) > 0n);
     const afterDump = await stateForPool();
     assert.deepEqual(afterDump.position, { amount: 0n, size: 0n, index: 0n });
-    assert.equal(afterDump.tokenBalance, 0n);
+    assert.equal(
+      afterDump.tokenBalance,
+      maximumDebt -
+        dumpRental.assetAmount -
+        accruedMultiplyYield(dumpRental, (await client.getBlock({ blockNumber: dumpClosed.blockNumber })).timestamp),
+    );
+    t.diagnostic(
+      JSON.stringify({
+        side: "Dump",
+        pool: "V4",
+        openGas: String(dumpOpened.gasUsed),
+        closeGas: String(dumpClosed.gasUsed),
+        retainedWETH: String(afterDump.tokenBalance),
+      }),
+    );
     assert.equal(
       await client.readContract({
         address: stable,
         abi: erc20Abi,
         functionName: "allowance",
-        args: [periphery.address, permit2],
+        args: [state.account, permit2],
       }),
       0n,
     );
@@ -679,7 +847,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
       address: permit2,
       abi: permit2Abi,
       functionName: "allowance",
-      args: [periphery.address, stable, universalRouter],
+      args: [state.account, stable, universalRouter],
     });
     assert.equal(remainingPermit, 0n);
   });

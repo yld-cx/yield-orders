@@ -22,12 +22,11 @@ import {
 import { ROUTE_VERSION, permit2Abi, swapNetwork } from "./config.ts";
 import { boundedJson } from "./json.ts";
 
-const exactOutputProtocols = ["V2", "V3"] as const;
-const exactInputProtocols = [...exactOutputProtocols, "V4"] as const;
+const swapProtocols = ["V2", "V3", "V4"] as const;
 
 export interface UniswapOptions {
   apiKey: string;
-  protocols?: readonly (typeof exactInputProtocols)[number][];
+  protocols?: readonly (typeof swapProtocols)[number][];
   router?: Address;
   fetch?: typeof fetch;
   now?: () => number;
@@ -141,9 +140,7 @@ export class UniswapClient {
       slippageTolerance: input.slippage,
       // Search all supported AMM versions, excluding signature-based UniswapX.
       routingPreference: "BEST_PRICE",
-      protocols:
-        this.options.protocols ??
-        (input.tradeType ? exactOutputProtocols : exactInputProtocols),
+      protocols: this.options.protocols ?? swapProtocols,
       ...source,
     });
     if (response.routing !== CLASSIC_ROUTING || response.permitData !== null)

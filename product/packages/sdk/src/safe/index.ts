@@ -7,6 +7,7 @@ export {
   assertSafeExecutionResult,
   multiSendAbi,
   packSafeCalls,
+  proxyCodeHash,
   safeAbi,
   safeDeployment,
   safeFactoryAbi,

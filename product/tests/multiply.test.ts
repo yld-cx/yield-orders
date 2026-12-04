@@ -1,13 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  decodeFunctionData,
   encodeAbiParameters,
   encodeFunctionData,
   encodeFunctionResult,
   erc20Abi,
   getAddress,
+  keccak256,
   parseAbi,
   parseAbiParameters,
+  toHex,
   zeroAddress,
+  type Address,
+  type Hex,
   type WalletClient,
 } from "viem";
 import {
@@ -28,13 +33,24 @@ import {
 } from "@yld-cx/sdk/ethereum";
 import {
   CLASSIC_ROUTING,
+  maximumSwapInput,
   minimumSwapOutput,
+  SwapTradeType,
   ROUTE_VERSION,
   swapNetwork,
+  type SwapInput,
+  type SwapQuoteResult,
 } from "@yld-cx/sdk/uniswap";
 import { predictAgentWallet, type SafeCall } from "@yld-cx/sdk/safe";
 import { defaultMultiplyPath, parseMultiplyRoute } from "@/lib/multiply-route";
 import { registry } from "@/lib/registry";
+
+import { protocolAbi } from "../packages/sdk/src/ethereum/abi.ts";
+import {
+  morphoDeployments,
+  multiplyDeployments,
+} from "../packages/sdk/src/ethereum/multiply.generated.ts";
+import safeRuntime from "./fixtures/safe-runtime.json";
 
 const owner = "0x00000000000000000000000000000000000000a1" as const;
 const cbBTC = "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf";
@@ -61,16 +77,15 @@ it("revalidates and submits the same prepared Multiply strategy", async () => {
   const order = {
     account,
     owner,
-    token: market.token,
     nonce: snapshot.nonce,
     deadline: BigInt(Math.floor(Date.now() / 1000) + 60),
     flashAmount: 0n,
     funding: 0n,
-    recoveryUSDC: 0n,
-    recoveryToken: 0n,
+    amount: 0n,
+    size: 0n,
+    rentalCount: 0,
     minimumReturn: 1n,
     kind: multiplyKind.close,
-    prefunded: false,
   };
   const calls = [multiplyApproval(market.token, executor, 0n)];
   const preparation: SafeCall[] = [];
@@ -82,7 +97,7 @@ it("revalidates and submits the same prepared Multiply strategy", async () => {
       result: amount,
     });
   const simulateCalls = vi.fn(
-    async (_: { blockNumber: bigint; calls: SafeCall[] }) => ({
+    async (...[]: [{ blockNumber: bigint; calls: SafeCall[] }]) => ({
       block: { timestamp: 100n },
       results: [
         balance(4n),
@@ -98,6 +113,8 @@ it("revalidates and submits the same prepared Multiply strategy", async () => {
           functionName: "positions",
           result: [0n, 0n, 0n],
         }),
+        balance(0n),
+        balance(1n),
       ].map((data) => ({ status: "success", gasUsed: 1n, data })),
     }),
   );
@@ -119,6 +136,7 @@ it("revalidates and submits the same prepared Multiply strategy", async () => {
     authorization,
     preparation,
   );
+  expect(result.remainingToken).toBe(1n);
   const plan: MultiplyClose = {
     kind: "close",
     protectedReturn: true,
@@ -142,8 +160,8 @@ it("revalidates and submits the same prepared Multiply strategy", async () => {
   const signTypedData = vi.fn().mockResolvedValue(signature);
   const wallet = { signTypedData } as unknown as WalletClient;
   const batch = await submission.calls(wallet, true);
-  expect(batch).toEqual(simulateCalls.mock.calls[0][0].calls.slice(1, -2));
-  expect(batch).toEqual(simulateCalls.mock.calls[1][0].calls.slice(1, -2));
+  expect(batch).toEqual(simulateCalls.mock.calls[0][0].calls.slice(1, -4));
+  expect(batch).toEqual(simulateCalls.mock.calls[1][0].calls.slice(1, -4));
   expect(simulateCalls.mock.calls[1][0].blockNumber).toBe(11n);
   expect(signTypedData).not.toHaveBeenCalled();
   expect(approvedHashes).toHaveBeenCalledWith(
@@ -313,62 +331,22 @@ describe("Multiply rental routing", () => {
       },
     });
     const sdk = {
+      publicClient: {
+        getCode: async () => undefined,
+        readContract: async () => 0n,
+      },
       quoteUse: async (_id: bigint, principal: bigint) => [
         principal,
         (principal + 999n) / 1_000n,
       ],
     } as unknown as EthereumClient;
-    const client = new MultiplyClient(sdk, market, async (input) => {
+    const mockSwap = async (input: SwapInput): Promise<SwapQuoteResult> => {
       const amount = BigInt(input.amount);
       if (amount === 5_000_000n || amount > 25_000_000n)
         throw new Error("No AMM route");
-      const minimum = minimumSwapOutput(amount, input.slippage);
-      const routerAbi = parseAbi([
-        "function execute(bytes, bytes[], uint256) payable",
-      ]);
-      return {
-        chainId: input.chainId,
-        swapper: input.swapper,
-        tokenIn: input.tokenIn,
-        tokenOut: input.tokenOut,
-        amountIn: input.amount,
-        minimumAmountOut: String(minimum),
-        estimatedAmountOut: String(amount),
-        routeVersion: ROUTE_VERSION,
-        quotedAt: Date.now(),
-        expiresAt: input.deadline! * 1000,
-        routeId: "test",
-        routing: CLASSIC_ROUTING,
-        transaction: {
-          chainId: input.chainId,
-          to: swapNetwork(input.chainId)!.router,
-          value: "0",
-          data: encodeFunctionData({
-            abi: routerAbi,
-            functionName: "execute",
-            args: [
-              "0x08",
-              [
-                encodeAbiParameters(
-                  parseAbiParameters(
-                    "address, uint256, uint256, address[], bool, uint256[]",
-                  ),
-                  [
-                    input.swapper,
-                    amount,
-                    minimum,
-                    [input.tokenIn, input.tokenOut],
-                    true,
-                    [],
-                  ],
-                ),
-              ],
-              BigInt(input.deadline!),
-            ],
-          }),
-        },
-      };
-    });
+      return swapFixture(input);
+    };
+    const client = new MultiplyClient(sdk, market, mockSwap);
     const snapshot = {
       block: { number: 10n, timestamp: BigInt(Math.floor(Date.now() / 1000)) },
       flash: 100_000_000n,
@@ -399,5 +377,270 @@ describe("Multiply rental routing", () => {
     ]);
     expect(quote.flashAmount).toBe(19_000_000n);
     expect(quote.size).toBe(20_000_000n);
+
+    const fundedSdk = {
+      ...sdk,
+      publicClient: {
+        getCode: async () => undefined,
+        readContract: async ({ address }: { address: string }) =>
+          address.toLowerCase() === market.token.toLowerCase()
+            ? 500_000n
+            : 600_000n,
+      },
+    } as unknown as EthereumClient;
+    const funded = new MultiplyClient(fundedSdk, market, mockSwap);
+    const reusable = await funded.quoteOpeningRoute(
+      { ...input, side: "pump", multiplier: 2 },
+      snapshot,
+    );
+    expect(reusable).toMatchObject({
+      amount: 1_100_000n,
+      funding: 0n,
+      tokenBalance: 500_000n,
+      usdcBalance: 600_000n,
+      size: 2_200_000n,
+      flashAmount: 1_100_000n,
+    });
   });
+});
+
+function swapFixture(input: SwapInput): SwapQuoteResult {
+  const amount = BigInt(input.amount);
+  const exact = input.tradeType === SwapTradeType.ExactOutput;
+  const minimum = exact ? amount : minimumSwapOutput(amount, input.slippage);
+  const maximum = maximumSwapInput(amount, input.slippage);
+  const leg = encodeAbiParameters(
+    parseAbiParameters("address,uint256,uint256,address[],bool,uint256[]"),
+    [
+      input.swapper,
+      amount,
+      exact ? maximum : minimum,
+      [input.tokenIn, input.tokenOut],
+      true,
+      [],
+    ],
+  );
+  return {
+    ...input,
+    amountIn: input.amount,
+    estimatedAmountOut: input.amount,
+    minimumAmountOut: String(minimum),
+    ...(exact ? { maximumAmountIn: String(maximum) } : {}),
+    routeVersion: ROUTE_VERSION,
+    quotedAt: Date.now(),
+    expiresAt: input.deadline! * 1000,
+    routeId: "test",
+    routing: CLASSIC_ROUTING,
+    transaction: {
+      chainId: input.chainId,
+      to: swapNetwork(input.chainId)!.router,
+      value: "0",
+      data: encodeFunctionData({
+        abi: parseAbi(["function execute(bytes, bytes[], uint256) payable"]),
+        functionName: "execute",
+        args: [exact ? "0x09" : "0x08", [leg], BigInt(input.deadline!)],
+      }),
+    },
+  };
+}
+
+it("simulates the same funded strategy for a connected or virtual owner and replays Close", async () => {
+  const executor = "0x1111111111111111111111111111111111111111";
+  const core = "0x2222222222222222222222222222222222222222";
+  const code = "0x60006000";
+  const block = {
+    number: 10n,
+    timestamp: BigInt(Math.floor(Date.now() / 1000)),
+  };
+  const rent = {
+    ...rental(42n, "dump"),
+    openedAt: block.timestamp,
+    maturity: block.timestamp + 604_800n,
+    assetAmount: 2_000_000n,
+    quotePrincipal: 2_000_000n,
+    fullTermYieldAsset: 200n,
+  };
+  const tick = {
+    id: rent.tickId,
+    pairId: 1n,
+    direction: 0 as const,
+    priceTick: 0,
+    durationDays: 7,
+    state: { ...rent.tick, availableSupply: 10_000_000n },
+  };
+  const cash = 400_000n;
+  const held = 100_000n;
+  const funding = 500_000n;
+  const flash = 10_000_000n;
+  const remaining = 20_000n;
+  const holder = morphoDeployments[8453];
+  const balanceSlot = keccak256(
+    encodeAbiParameters(parseAbiParameters("address,uint256"), [holder, 0n]),
+  );
+  const balance = (result: bigint) =>
+    encodeFunctionResult({ abi: erc20Abi, functionName: "balanceOf", result });
+  const simulate = vi.fn(async ({ calls }: { calls: SafeCall[] }) => {
+    const executions = calls.flatMap(({ to, data }, i) => {
+      if (to !== executor || !data) return [];
+      const decoded = decodeFunctionData({ abi: multiplyAbi, data });
+      return decoded.functionName === "execute"
+        ? [{ i, order: decoded.args[0] }]
+        : [];
+    });
+    const { i, order } = executions.at(-1)!;
+    const open = order.kind === multiplyKind.open;
+    const reads: Hex[] = [
+      encodeFunctionResult({
+        abi: multiplyAbi,
+        functionName: "execute",
+        result: open ? 0n : 900_000n,
+      }),
+      balance(open ? 0n : 900_000n),
+      encodeFunctionResult({
+        abi: multiplyAbi,
+        functionName: "positions",
+        result: open ? [order.amount, order.size, rent.id] : [0n, 0n, 0n],
+      }),
+      balance(open ? 800_000n : 0n),
+      balance(open ? remaining : 3n),
+    ];
+    if (open)
+      reads.push(
+        encodeFunctionResult({
+          abi: protocolAbi,
+          functionName: "getUsePositions",
+          result: [rent.id],
+        }),
+        encodeFunctionResult({
+          abi: protocolAbi,
+          functionName: "getPosition",
+          result: rent,
+        }),
+      );
+    const before = open ? 0 : i - 2;
+    return {
+      block,
+      results: calls.map((_, index) => ({
+        status: "success",
+        gasUsed: 1n,
+        data:
+          index < i
+            ? index === before
+              ? balance(open ? funding : 0n)
+              : "0x"
+            : reads[index - i],
+      })),
+    };
+  });
+  const runtime = safeRuntime.contracts as Record<string, Hex>;
+  const sdk = {
+    chainId: 8453,
+    address: core,
+    verifyDeployment: vi.fn(),
+    quoteUse: async (_id: bigint, principal: bigint) => [
+      principal,
+      rent.fullTermYieldAsset,
+    ],
+    publicClient: {
+      getChainId: async () => 8453,
+      getBlockNumber: async () => block.number,
+
+      getBlock: async () => block,
+      getCode: async ({ address }: { address: Address }) =>
+        address === executor ? code : runtime[address.toLowerCase()],
+      getStorageAt: async ({ slot }: { slot: Hex }) =>
+        slot === balanceSlot ? toHex(flash, { size: 32 }) : undefined,
+      readContract: async ({
+        address,
+        functionName,
+        args,
+      }: {
+        address: Address;
+        functionName: string;
+        args: unknown[];
+      }) => {
+        switch (functionName) {
+          case "USDC":
+            return market.quoteToken;
+          case "positions":
+            return [0n, 0n, 0n];
+          case "getUsePositions":
+            return [];
+          case "nextPositionId":
+            return rent.id;
+          case "allowance":
+            return 0n;
+          case "balanceOf":
+            if (args[0] === holder) return flash;
+            return address === market.token ? held : cash;
+          default:
+            throw new Error(functionName);
+        }
+      },
+      simulateCalls: simulate,
+    },
+  } as unknown as EthereumClient;
+  const quoteSwap = vi.fn(async (request: SwapInput) => swapFixture(request));
+  const client = new MultiplyClient(sdk, market, quoteSwap);
+  const deployment = multiplyDeployments.chains[8453];
+  const original = { ...deployment };
+  Object.assign(deployment, { multiply: executor, codeHash: keccak256(code) });
+  try {
+    const opening = await client.quoteOpeningRoute(
+      { owner, market, amount: 1_000_000n, multiplier: 2, side: "dump" },
+      { block, ticks: [tick], flash } as unknown as Awaited<
+        ReturnType<MultiplyClient["discoverRentals"]>
+      >,
+    );
+    expect(opening).toMatchObject({
+      amount: 1_000_000n,
+      funding,
+      tokenBalance: held,
+      usdcBalance: cash,
+    });
+    const prepared = await client.quoteMultiply(opening);
+    expect(prepared.order).toMatchObject({
+      funding,
+      amount: 1_000_000n,
+      size: 1_980_000n,
+      rentalCount: 1,
+    });
+    const preview = await client.previewMultiply(opening);
+    expect(preview).toMatchObject({
+      position: prepared.simulation.position,
+      closeReturn: 900_000n,
+      remainingToken: 3n,
+      closingEquity: 900_003n,
+      pnl: -99_997n,
+    });
+    expect(simulate.mock.calls.at(-1)?.[0]).toMatchObject({
+      stateOverrides: expect.arrayContaining([
+        expect.objectContaining({ address: market.quoteToken }),
+      ]),
+    });
+    const replay = simulate.mock.calls.at(-1)![0].calls;
+    const transactions = replay.filter(
+      ({ to, data }) =>
+        to === executor &&
+        data &&
+        decodeFunctionData({ abi: multiplyAbi, data }).functionName ===
+          "execute",
+    );
+    expect(transactions).toHaveLength(2);
+    expect(
+      quoteSwap.mock.calls.some(
+        ([request]) => request.tradeType === SwapTradeType.ExactOutput,
+      ),
+    ).toBe(true);
+    quoteSwap.mockImplementation(async (request) => {
+      if (request.amount === "3") throw new Error("Cannot value balance");
+      return swapFixture(request);
+    });
+    const incomplete = await client.previewMultiply(opening);
+    expect(incomplete.closeReturn).toBe(900_000n);
+    expect(incomplete.remainingToken).toBe(3n);
+    expect(incomplete.pnl).toBeUndefined();
+  } finally {
+    Object.assign(deployment, original);
+  }
 });

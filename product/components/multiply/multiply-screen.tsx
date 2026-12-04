@@ -21,7 +21,6 @@ import {
 } from "@yld-cx/sdk/ethereum";
 import { Button } from "@yld-cx/ui/components/ui/button";
 import { Skeleton } from "@yld-cx/ui/components/ui/skeleton";
-import { Switch } from "@yld-cx/ui/components/ui/switch";
 import {
   InputGroup,
   InputGroupAddon,
@@ -71,6 +70,9 @@ type Result = {
   side: MultiplySide | null;
   amount: bigint;
   returned: bigint;
+  equity?: bigint;
+  remainingToken?: bigint;
+  remainingUSD?: bigint;
 };
 
 function ratioText(n: bigint, d: bigint, precision = 2) {
@@ -199,9 +201,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
   const connection = useConnection();
   const deployment = multiplyNetwork(market.chainId);
   const onchainDeployed = !!(deployment.multiply && deployment.codeHash);
-  const canGoOnchain = onchainDeployed && !!connection.address;
-  const [practice, setPractice] = useState(false);
-  const realOwner = !practice && canGoOnchain ? connection.address : undefined;
+  const realOwner = connection.address;
   const virtual = !realOwner;
   const [quoteOwner, setQuoteOwner] = useState<Address>();
   const [preset, setPreset] = useState(defaultAmount);
@@ -259,7 +259,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
   const state = useQuery({
     queryKey: queryKeys.multiplyPosition(market, realOwner),
     queryFn: () => client.readMultiply(realOwner!),
-    enabled: !!realOwner,
+    enabled: !!realOwner && onchainDeployed,
     retry: false,
     refetchInterval: refreshMs,
     refetchIntervalInBackground: false,
@@ -267,14 +267,9 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
   const positionRead = realOwner ? state.data : undefined;
   const invalid = !!positionRead?.rentals.length && !positionRead.valid;
   const active = positionRead?.valid ? positionRead : undefined;
-  const settled =
-    positionRead?.deployed &&
-    !positionRead.rentals.length &&
-    positionRead.position.amount > 0n &&
-    (positionRead.usdcBalance > 0n || positionRead.tokenBalance > 0n);
   const result =
     realOwner && completed?.owner === realOwner ? completed.result : undefined;
-  const opening = !invalid && !active && !settled && !result;
+  const opening = !invalid && !active && !result;
   const [quotedSelection, setQuotedSelection] = useState({
     amount: 0n,
     multiplier: minimum,
@@ -357,7 +352,9 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     maximum.data?.pump.maximum ?? 0,
     maximum.data?.dump.maximum ?? 0,
   );
-  const selectedSize = amount * BigInt(multiplier);
+  const selectedSize =
+    (selectionReady ? (maximum.data?.equity ?? amount) : amount) *
+    BigInt(multiplier);
   const selected = useQuery({
     queryKey: queryKeys.multiplySelected(
       market,
@@ -405,7 +402,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
       positionRead?.position.index,
     ),
     queryFn: () => client.simulateClose(realOwner!, positionRead),
-    enabled: !!realOwner && (!!active || !!settled) && !lock && !state.isError,
+    enabled: !!realOwner && !!active && !lock && !state.isError,
     staleTime: refreshMs,
     refetchInterval: refreshMs,
     refetchIntervalInBackground: false,
@@ -449,10 +446,9 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
       client.prepareSubmission(plan),
     ]);
 
-    const settlingBalances = !isOpen && snapshot.rentals.length === 0;
     const details = [
       {
-        label: `Committed ${quoteSymbol}`,
+        label: "Initial equity",
         value: money(values.amount, decimals),
       },
       ...(values.amount > 0n
@@ -473,7 +469,14 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                   ? `${amountText(plan.opening.fullYield, decimals)} ${quoteSymbol}`
                   : `${amountText(plan.opening.fullYield, token?.decimals ?? 0)} ${tokenLabel}`,
             },
-            { label: "Capital at risk", value: money(order.funding, decimals) },
+            ...(order.funding > 0n
+              ? [
+                  {
+                    label: "From your wallet",
+                    value: money(order.funding, decimals),
+                  },
+                ]
+              : []),
           ]
         : [
             {
@@ -481,18 +484,6 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
               value: money(order.minimumReturn, decimals),
             },
           ]),
-      ...(settlingBalances
-        ? [
-            {
-              label: `Remaining ${quoteSymbol}`,
-              value: money(order.recoveryUSDC, decimals),
-            },
-            {
-              label: `Remaining ${tokenLabel}`,
-              value: amountText(order.recoveryToken, token?.decimals ?? 0),
-            },
-          ]
-        : []),
       ...(isOpen || snapshot.maturity
         ? [
             {
@@ -520,20 +511,38 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
         ? "Close by repaying Asset and accrued Yield before maturity. At expiry, the rental settles and the Locked Quote goes to liquidity providers."
         : `Closing settles the rentals and returns the available ${quoteSymbol} to your wallet.`,
       onReceipt: (receipt) => {
-        if (!isOpen)
-          setCompleted({
-            owner: snapshot.owner,
-            result: {
-              side: snapshot.side,
-              amount: values.amount,
-              returned: multiplyPayout(
-                receipt,
-                address,
-                snapshot.account,
-                snapshot.owner,
-              ),
-            },
-          });
+        if (!isOpen) {
+          const returned = multiplyPayout(
+            receipt,
+            address,
+            snapshot.account,
+            snapshot.owner,
+          );
+          const confirmed = {
+            side: snapshot.side,
+            amount: values.amount,
+            returned,
+          };
+          setCompleted({ owner: snapshot.owner, result: confirmed });
+          void client
+            .readClosingEquity(snapshot.owner, returned, receipt.blockNumber)
+            .then(({ equity, tokenBalance, usdcBalance }) => {
+              setCompleted((current) =>
+                current?.result === confirmed
+                  ? {
+                      owner: snapshot.owner,
+                      result: {
+                        ...confirmed,
+                        equity,
+                        remainingToken: tokenBalance,
+                        remainingUSD: usdcBalance,
+                      },
+                    }
+                  : current,
+              );
+            })
+            .catch(() => undefined);
+        }
         retryRefresh();
       },
     };
@@ -586,10 +595,8 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     }
   }
 
-  const position =
-    active?.position ?? (settled ? positionRead.position : undefined);
+  const position = active?.position;
   const side = active?.side ?? result?.side;
-  const activeReturn = live?.simulation.returnAmount;
   const maturity = active?.maturity;
 
   return (
@@ -645,9 +652,9 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
         ) : result ? (
           <div className="space-y-5">
             <p className="text-sm text-muted-foreground">Confirmed result</p>
-            {result.amount > 0n && (
+            {result.equity !== undefined && (
               <Pnl
-                value={result.returned - result.amount}
+                value={result.equity - result.amount}
                 amount={result.amount}
                 decimals={decimals}
               />
@@ -655,6 +662,16 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
             <Metric label="Returned to wallet">
               {money(result.returned, decimals)}
             </Metric>
+            {!!result.remainingUSD && (
+              <Metric label={`Remaining ${quoteSymbol}`}>
+                {money(result.remainingUSD, decimals)}
+              </Metric>
+            )}
+            {!!result.remainingToken && (
+              <Metric label={`Remaining ${tokenLabel}`}>
+                {amountText(result.remainingToken, token?.decimals ?? 0)}
+              </Metric>
+            )}
             <Button
               className="w-full"
               onClick={() => {
@@ -668,30 +685,44 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
           </div>
         ) : position ? (
           <div className="space-y-5">
-            {activeReturn === undefined ? (
-              <p className="py-2 text-sm text-muted-foreground">
-                Close unavailable
-              </p>
-            ) : (
+            {live?.pnl !== undefined && (
               <>
                 <Pnl
-                  value={activeReturn - position.amount}
+                  value={live.pnl}
                   amount={position.amount}
                   decimals={decimals}
                 />
-                <p className="text-xs text-muted-foreground">
-                  Simulated onchain PnL
-                </p>
+                <p className="text-xs text-muted-foreground">Simulated PnL</p>
               </>
             )}
             <div className="space-y-2 border-y border-border py-3 text-left">
-              <Metric label="Amount">{money(position.amount, decimals)}</Metric>
+              <Metric label="Initial equity">
+                {money(position.amount, decimals)}
+              </Metric>
               <Metric label="Multiplier">
                 {ratioText(position.size, position.amount)}×
               </Metric>
               <Metric label="Position size">
                 {money(position.size, decimals)}
               </Metric>
+              {live?.closingEquity !== undefined && (
+                <Metric label="Estimated closing equity">
+                  {money(live.closingEquity, decimals)}
+                </Metric>
+              )}
+              {live && !!live.simulation.remainingToken && (
+                <Metric label={`Remaining ${tokenLabel}`}>
+                  {amountText(
+                    live.simulation.remainingToken,
+                    token?.decimals ?? 0,
+                  )}
+                </Metric>
+              )}
+              {live && !!live.simulation.remainingUSD && (
+                <Metric label={`Remaining ${quoteSymbol}`}>
+                  {money(live.simulation.remainingUSD, decimals)}
+                </Metric>
+              )}
               <Metric label="Time remaining">
                 {maturity ? (now ? timeLeft(maturity, now) : "—") : "Settled"}
               </Metric>
@@ -829,9 +860,11 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                 ),
               )}
             </div>
-            {virtual && !onchainDeployed && (
+            {!onchainDeployed && (
               <p className="text-xs text-muted-foreground">
-                Execution preview unavailable on this network
+                {virtual
+                  ? "Execution preview unavailable on this network"
+                  : "Multiply unavailable on this network"}
               </p>
             )}
             {virtual && preview && (
@@ -842,7 +875,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                 <p className="text-sm font-medium">
                   {directionLabel[preview.side]} execution preview
                 </p>
-                <Metric label="Committed amount">
+                <Metric label="Initial equity">
                   {money(preview.position.amount, decimals)}
                 </Metric>
                 <Metric label="Position size">
@@ -860,13 +893,29 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                     <Metric label="Immediate close proceeds">
                       {money(preview.closeReturn, decimals)}
                     </Metric>
-                    <Metric label="Simulated PnL">
-                      {money(
-                        preview.closeReturn - preview.position.amount,
-                        decimals,
-                        true,
-                      )}
-                    </Metric>
+                    {preview.pnl !== undefined && (
+                      <Metric label="Simulated PnL">
+                        {money(preview.pnl, decimals, true)}
+                      </Metric>
+                    )}
+                    {preview.closingEquity !== undefined && (
+                      <Metric label="Closing equity">
+                        {money(preview.closingEquity, decimals)}
+                      </Metric>
+                    )}
+                    {!!preview.remainingToken && (
+                      <Metric label={`Remaining ${tokenLabel}`}>
+                        {amountText(
+                          preview.remainingToken,
+                          token?.decimals ?? 0,
+                        )}
+                      </Metric>
+                    )}
+                    {!!preview.remainingUSD && (
+                      <Metric label={`Remaining ${quoteSymbol}`}>
+                        {money(preview.remainingUSD, decimals)}
+                      </Metric>
+                    )}
                   </>
                 )}
               </div>
@@ -880,33 +929,6 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
         {!invalid && feedback && <Message>{feedback}</Message>}
         {!invalid && realOwner && <NetworkGuard chainId={market.chainId} />}
       </div>
-      {!invalid && (
-        <div className="mt-4 flex items-center justify-center gap-3 text-sm font-medium text-muted-foreground">
-          <span className={virtual ? "text-foreground" : undefined}>
-            Simulation
-          </span>
-          <Switch
-            aria-label="Onchain"
-            checked={!virtual}
-            disabled={!canGoOnchain}
-            onCheckedChange={(onchain) => {
-              setPractice(!onchain);
-              setPreview(undefined);
-              setFeedback("");
-            }}
-            title={
-              !onchainDeployed
-                ? "Onchain mode requires a deployment on this network"
-                : !connection.address
-                  ? "Connect a wallet to use Onchain mode"
-                  : undefined
-            }
-          />
-          <span className={!virtual ? "text-foreground" : undefined}>
-            Onchain
-          </span>
-        </div>
-      )}
     </section>
   );
 }

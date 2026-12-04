@@ -24,10 +24,7 @@ test("opens the first Base market and only offers executable wallet-free preview
     .getByRole("region", { name: "Multiply" })
     .locator("header")
     .getByRole("button", { name: "Share" });
-  const onchain = page.getByRole("switch", { name: "Onchain" });
-  await expect(onchain).toBeDisabled();
-  await expect(onchain).not.toBeChecked();
-  await expect(page.getByText("Simulation", { exact: true })).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Onchain" })).toHaveCount(0);
   await share.click();
   expect(
     await page.evaluate(() => sessionStorage.getItem("multiply-share")),
