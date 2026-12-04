@@ -70,7 +70,6 @@ type Result = {
   side: MultiplySide | null;
   amount: bigint;
   returned: bigint;
-  equity?: bigint;
   remainingToken?: bigint;
   remainingUSD?: bigint;
 };
@@ -361,16 +360,10 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     maximum.data?.pump.maximum ?? 0,
     maximum.data?.dump.maximum ?? 0,
   );
-  const quotedEquity = selectionReady ? maximum.data?.equity : undefined;
-  const initialEquity =
-    quotedEquity ??
-    (funding !== undefined && !positionRead?.tokenBalance
-      ? funding + (positionRead?.usdcBalance ?? 0n)
-      : undefined);
   const selectedSize =
-    initialEquity === undefined
+    funding === undefined || positionRead?.tokenBalance
       ? undefined
-      : initialEquity * BigInt(multiplier);
+      : (funding + (positionRead?.usdcBalance ?? 0n)) * BigInt(multiplier);
   const selected = useQuery({
     queryKey: queryKeys.multiplySelected(
       market,
@@ -462,20 +455,15 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
       client.prepareSubmission(plan),
     ]);
 
+    const positionAmount = isOpen
+      ? plan.opening.amount
+      : snapshot.position.amount;
     const details = [
       {
-        label: "Initial equity",
-        value: money(values.amount, decimals),
+        label: isOpen ? "Wallet funding" : "Recorded amount",
+        value: money(positionAmount, decimals),
       },
-      ...(values.amount > 0n
-        ? [
-            { label: "Position size", value: money(values.size, decimals) },
-            {
-              label: "Effective multiplier",
-              value: `${ratioText(values.size, values.amount)}×`,
-            },
-          ]
-        : []),
+      { label: "Position size", value: money(values.size, decimals) },
       ...(isOpen
         ? [
             {
@@ -485,14 +473,6 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                   ? `${amountText(plan.opening.fullYield, decimals)} ${quoteSymbol}`
                   : `${amountText(plan.opening.fullYield, token?.decimals ?? 0)} ${tokenLabel}`,
             },
-            ...(order.funding > 0n
-              ? [
-                  {
-                    label: "From your wallet",
-                    value: money(order.funding, decimals),
-                  },
-                ]
-              : []),
           ]
         : [
             {
@@ -536,25 +516,19 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
           );
           const confirmed = {
             side: snapshot.side,
-            amount: values.amount,
+            amount: positionAmount,
             returned,
           };
           setCompleted({ owner: snapshot.owner, result: confirmed });
           void client
-            .readClosingEquity(
-              snapshot.owner,
-              returned,
-              receipt.blockNumber,
-              plan.price,
-            )
-            .then(({ equity, tokenBalance, usdcBalance }) => {
+            .readClosingBalances(snapshot.owner, receipt.blockNumber)
+            .then(({ tokenBalance, usdcBalance }) => {
               setCompleted((current) =>
                 current?.result === confirmed
                   ? {
                       owner: snapshot.owner,
                       result: {
                         ...confirmed,
-                        equity,
                         remainingToken: tokenBalance,
                         remainingUSD: usdcBalance,
                       },
@@ -674,13 +648,11 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
         ) : result ? (
           <div className="space-y-5">
             <p className="text-sm text-muted-foreground">Confirmed result</p>
-            {result.equity !== undefined && (
-              <Pnl
-                value={result.equity - result.amount}
-                amount={result.amount}
-                decimals={decimals}
-              />
-            )}
+            <Pnl
+              value={result.returned - result.amount}
+              amount={result.amount}
+              decimals={decimals}
+            />
             <Metric label="Returned to wallet">
               {money(result.returned, decimals)}
             </Metric>
@@ -707,7 +679,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
           </div>
         ) : position ? (
           <div className="space-y-5">
-            {live?.pnl !== undefined && (
+            {live && (
               <>
                 <Pnl
                   value={live.pnl}
@@ -718,20 +690,12 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
               </>
             )}
             <div className="space-y-2 border-y border-border py-3 text-left">
-              <Metric label="Initial equity">
+              <Metric label="Recorded amount">
                 {money(position.amount, decimals)}
-              </Metric>
-              <Metric label="Multiplier">
-                {ratioText(position.size, position.amount)}×
               </Metric>
               <Metric label="Position size">
                 {money(position.size, decimals)}
               </Metric>
-              {live?.closingEquity !== undefined && (
-                <Metric label="Estimated closing equity">
-                  {money(live.closingEquity, decimals)}
-                </Metric>
-              )}
               {live && !!live.simulation.remainingToken && (
                 <Metric label={`Remaining ${tokenLabel}`}>
                   {amountText(
@@ -849,14 +813,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
               </div>
             </div>
             <div className="space-y-2 rounded-xl bg-muted/40 px-4 py-3 text-left">
-              {hasAccountCapital && (
-                <Metric label="Initial equity">
-                  {initialEquity === undefined
-                    ? "—"
-                    : money(initialEquity, decimals)}
-                </Metric>
-              )}
-              <Metric label="Position size" className="text-md">
+              <Metric label="Target size" className="text-md">
                 {selectedSize ? money(selectedSize, decimals) : "—"}
               </Metric>
             </div>
@@ -907,7 +864,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                 <p className="text-sm font-medium">
                   {directionLabel[preview.side]} execution preview
                 </p>
-                <Metric label="Initial equity">
+                <Metric label="Recorded amount">
                   {money(preview.position.amount, decimals)}
                 </Metric>
                 <Metric label="Position size">
@@ -928,11 +885,6 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                     {preview.pnl !== undefined && (
                       <Metric label="Simulated PnL">
                         {money(preview.pnl, decimals, true)}
-                      </Metric>
-                    )}
-                    {preview.closingEquity !== undefined && (
-                      <Metric label="Closing equity">
-                        {money(preview.closingEquity, decimals)}
                       </Metric>
                     )}
                     {!!preview.remainingToken && (
