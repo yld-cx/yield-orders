@@ -173,7 +173,7 @@ export const queryKeys = {
   multiplyClose: (
     { chainId, key }: MultiplyMarketKey,
     owner?: string,
-    index?: bigint,
+    nonce?: bigint,
     blockNumber?: bigint,
   ) =>
     [
@@ -181,7 +181,7 @@ export const queryKeys = {
       chainId,
       key,
       owner,
-      index?.toString(),
+      nonce?.toString(),
       blockNumber?.toString(),
     ] as const,
   portfolio: (network: string, owner?: string) =>

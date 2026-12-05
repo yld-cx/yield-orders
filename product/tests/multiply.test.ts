@@ -80,7 +80,7 @@ it("revalidates and submits the same prepared Multiply strategy", async () => {
     nonce: 1n,
     usdcBalance: 0n,
     tokenBalance: 0n,
-    position: { amount: 5n, size: 10n, index: 1n },
+    position: { amount: 5n, size: 10n, nonce: 1n },
     rentals: [],
     side: null,
     maturity: null,
@@ -267,22 +267,24 @@ describe("Multiply identity and reconstruction", () => {
     expect(() => parseMultiplyRoute("base", "0x0000")).toThrow();
   });
 
-  it("validates the maximum active ID independent of array ordering", () => {
-    const stored = { amount: 10n, size: 100n, index: 42n };
+  it("uses the Safe nonce independently of rental IDs", () => {
+    const stored = { amount: 10n, size: 100n, nonce: 2n };
     expect(
       validateMultiplyRentals(
         [rental(42n, "pump"), rental(4n, "pump")],
         stored,
         account,
         market,
+        2n,
       ),
     ).toBe("pump");
     expect(
       validateMultiplyRentals(
-        [rental(42n, "dump"), rental(4n, "dump")],
+        [rental(4n, "dump"), rental(42n, "dump")],
         stored,
         account,
         market,
+        2n,
       ),
     ).toBe("dump");
     expect(
@@ -291,6 +293,16 @@ describe("Multiply identity and reconstruction", () => {
         stored,
         account,
         market,
+        3n,
+      ),
+    ).toBeNull();
+    expect(
+      validateMultiplyRentals(
+        [rental(42n, "pump")],
+        stored,
+        account,
+        market,
+        3n,
       ),
     ).toBeNull();
     expect(
@@ -299,6 +311,7 @@ describe("Multiply identity and reconstruction", () => {
         stored,
         account,
         market,
+        2n,
       ),
     ).toBeNull();
     expect(
@@ -307,19 +320,23 @@ describe("Multiply identity and reconstruction", () => {
         stored,
         account,
         market,
+        2n,
       ),
     ).toBeNull();
-    expect(validateMultiplyRentals([], stored, account, market)).toBeNull();
+    expect(validateMultiplyRentals([], stored, account, market, 2n)).toBeNull();
   });
 
-  it("keeps a position when the highest rental settles externally", () => {
-    const stored = { amount: 10n, size: 100n, index: 42n };
+  it("keeps a position when one rental settles externally at the same Safe nonce", () => {
+    const stored = { amount: 10n, size: 100n, nonce: 2n };
     expect(
-      validateMultiplyRentals([rental(4n, "pump")], stored, account, market),
+      validateMultiplyRentals(
+        [rental(4n, "pump")],
+        stored,
+        account,
+        market,
+        2n,
+      ),
     ).toBe("pump");
-    expect(
-      validateMultiplyRentals([rental(43n, "pump")], stored, account, market),
-    ).toBeNull();
     const unrelated = {
       ...rental(4n, "pump"),
       openedAt: 11n,
@@ -331,6 +348,7 @@ describe("Multiply identity and reconstruction", () => {
         stored,
         account,
         market,
+        2n,
       ),
     ).toBeNull();
     expect(
@@ -339,6 +357,7 @@ describe("Multiply identity and reconstruction", () => {
         emptyMultiplyPosition,
         account,
         market,
+        2n,
       ),
     ).toBeNull();
   });
@@ -871,7 +890,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     expect(prepared.simulation.position).toEqual({
       amount: cash + funding + held,
       size: 2_780_000n,
-      index: rent.id,
+      nonce: prepared.order.nonce + 1n,
     });
     const shifted = rent.id + 4n;
     const receipt = {
@@ -911,10 +930,9 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
         },
       ],
     } as TransactionReceipt;
-    expect(client.confirmOpen(prepared, receipt)).toEqual({
-      needsCorrection: true,
-      position: { ...prepared.simulation.position, index: shifted },
-    });
+    expect(client.confirmOpen(prepared, receipt)).toEqual(
+      prepared.simulation.position,
+    );
 
     const approval = prepared.preparation.find(
       ({ to }) => to === market.quoteToken,
@@ -1020,7 +1038,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     expect(simulate).toHaveBeenCalledTimes(simulatedCalls);
     expect(quoteSwap).toHaveBeenCalledTimes(1);
 
-    const liveClose = await client.simulateClose(owner, {
+    const liveState: MultiplyState = {
       ...prepared.state,
       deployed: true,
       valid: true,
@@ -1031,7 +1049,14 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       maturity: rent.maturity,
       usdcBalance: prepared.simulation.remainingUSD,
       tokenBalance: prepared.simulation.remainingToken,
-    });
+    };
+    const liveClose = await client.simulateClose(owner, liveState);
+    await expect(
+      client.simulateClose(owner, {
+        ...liveState,
+        nonce: liveState.nonce + 1n,
+      }),
+    ).rejects.toThrow("No Multiply position");
     expect(liveClose).toMatchObject({
       pnl: 900_000n - (cash + funding + held),
     });
@@ -1142,7 +1167,7 @@ describe("Multiply direct recovery", () => {
         tokenBalance: token,
         rentals: [],
         position: metadata
-          ? { amount: 0n, size: 5n, index: 900n }
+          ? { amount: 0n, size: 5n, nonce: 900n }
           : emptyMultiplyPosition,
         side: null,
         maturity: null,

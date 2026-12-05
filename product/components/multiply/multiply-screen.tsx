@@ -15,11 +15,9 @@ import {
   type MultiplyMarket,
   type MultiplyPlan,
   type MultiplyPlay,
-  type MultiplyPosition,
 } from "@yld-cx/sdk/ethereum";
 import { NetworkGuard } from "@/components/wallet/wallet-connect";
 import { Message } from "@/components/forms/financial-fields";
-import { TransactionFlow } from "@/components/transactions/transaction-flow";
 import { useMarket } from "@/hooks/use-market";
 import { getSdk } from "@/lib/rpc";
 import { multiplyTokenFallback } from "@/lib/multiply-route";
@@ -83,11 +81,6 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
   const [completed, setCompleted] = useState<{
     owner: Address;
     result: MultiplyResult;
-  }>();
-  const [correction, setCorrection] = useState<{
-    owner: Address;
-    nonce: bigint;
-    position: MultiplyPosition;
   }>();
   useEffect(() => {
     const bytes = crypto.getRandomValues(new Uint8Array(20));
@@ -155,25 +148,13 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
   const active = positionRead?.valid ? positionRead : undefined;
   const recovery =
     positionRead && canRecoverMultiply(positionRead) ? positionRead : undefined;
-  const pendingCorrection =
-    correction &&
-    correction.owner === walletOwner &&
-    (!positionRead || (positionRead.nonce <= correction.nonce && !recovery))
-      ? correction
-      : undefined;
   const practice = virtual ? play : undefined;
   const result = virtual
     ? playResult
     : completed?.owner === walletOwner
       ? completed?.result
       : undefined;
-  const opening =
-    !invalid &&
-    !active &&
-    !recovery &&
-    !pendingCorrection &&
-    !practice &&
-    !result;
+  const opening = !invalid && !active && !recovery && !practice && !result;
   const preparedOpening = useMultiplyOpening({
     client,
     marketRead,
@@ -195,7 +176,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     queryKey: queryKeys.multiplyClose(
       market,
       walletOwner,
-      active?.position.index,
+      active?.position.nonce,
       active?.block.number,
     ),
     queryFn: () => client.simulateClose(walletOwner!, active),
@@ -204,7 +185,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
       previous &&
       active &&
       previous.state.owner === walletOwner &&
-      previous.state.position.index === active.position.index
+      previous.state.position.nonce === active.position.nonce
         ? previous
         : undefined,
     staleTime: Infinity,
@@ -251,13 +232,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     return prepareMultiplyWalletAction(client, plan, tokens, (receipt) => {
       void state.refetch();
       if (plan.kind === "open") {
-        const confirmed = client.confirmOpen(plan, receipt);
-        if (confirmed.needsCorrection)
-          setCorrection({
-            owner: snapshot.owner,
-            nonce: snapshot.nonce + 1n,
-            position: confirmed.position,
-          });
+        client.confirmOpen(plan, receipt);
       } else if (plan.kind === "recover") {
         const proceeds = multiplyRecoveryProceeds(receipt, plan);
         setCompleted({
@@ -296,27 +271,6 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
           .catch(() => undefined);
       }
     });
-  }
-
-  async function prepareCorrection() {
-    if (!pendingCorrection) throw new Error(MULTIPLY_TEXT.position.invalid);
-    const { owner, position, nonce } = pendingCorrection;
-    const submission = await client.preparePositionCorrection(
-      owner,
-      position,
-      nonce,
-    );
-    return {
-      ...submission,
-      kind: "prepared-wallet" as const,
-      owner,
-      details: [],
-      explanation: "Save the rental ID confirmed by the opening transaction.",
-      onReceipt: () => {
-        setCorrection(undefined);
-        void state.refetch();
-      },
-    };
   }
 
   async function prepareClose() {
@@ -387,14 +341,6 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
           shareable={!invalid && (opening || !!result || !!position)}
           onFeedback={setFeedback}
         />
-        {pendingCorrection && (
-          <TransactionFlow
-            network={market.network}
-            label={MULTIPLY_TEXT.position.correctMetadata}
-            showNetworkGuard={false}
-            prepare={prepareCorrection}
-          />
-        )}
         {invalid ? (
           <p className="py-9 text-sm text-muted-foreground">
             {MULTIPLY_TEXT.position.invalid}
@@ -431,7 +377,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
                   }
             }
           />
-        ) : pendingCorrection ? null : (
+        ) : (
           <MultiplyOpeningForm
             market={market}
             quote={tokens.quote}
@@ -457,9 +403,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
           />
         )}
         {!invalid && feedback && <Message>{feedback}</Message>}
-        {(!invalid || pendingCorrection) && walletOwner && (
-          <NetworkGuard chainId={market.chainId} />
-        )}
+        {!invalid && walletOwner && <NetworkGuard chainId={market.chainId} />}
       </div>
     </section>
   );

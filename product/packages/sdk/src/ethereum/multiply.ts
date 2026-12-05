@@ -513,7 +513,7 @@ function assertSamePositionAccount(
     latest.deployed !== snapshot.deployed ||
     latest.position.amount !== snapshot.position.amount ||
     latest.position.size !== snapshot.position.size ||
-    latest.position.index !== snapshot.position.index
+    latest.position.nonce !== snapshot.position.nonce
   )
     throw new Error("Position Account changed. Review a fresh quote.");
 }
@@ -599,7 +599,7 @@ export class MultiplyClient {
       : this.prepareRecovery(state, options.directToken ?? false);
   }
 
-  /** Confirm the actual opening IDs even if other users rented after the quote. */
+  /** Verify that the signed Safe transaction opened the planned rentals. */
   confirmOpen(plan: MultiplyOpen, receipt: TransactionReceipt) {
     const { state, opening, authorization, simulation } = plan;
     assertSafeExecution(receipt, state.account, authorization.safeTxHash);
@@ -623,58 +623,7 @@ export class MultiplyClient {
       )
     )
       throw new Error("Opening rentals were not confirmed");
-    const index = rentals.reduce(
-      (latest, rental) => max(latest, rental.positionId),
-      0n,
-    );
-    return {
-      position: { ...simulation.position, index },
-      needsCorrection: index !== simulation.position.index,
-    };
-  }
-
-  /** Explicitly authorize metadata for eligible rentals in this Position Safe. */
-  async preparePositionCorrection(
-    owner: Address,
-    position: MultiplyPosition,
-    expectedNonce?: bigint,
-  ) {
-    const state = await this.readMultiply(owner);
-    if (
-      !state.deployed ||
-      (expectedNonce !== undefined && expectedNonce !== state.nonce) ||
-      !validateMultiplyRentals(
-        state.rentals,
-        position,
-        state.account,
-        this.market,
-      )
-    )
-      throw new Error("Position metadata does not match the current rentals");
-    const address = await verifyMultiplyDeployment(this.sdk, this.market);
-    const plan = await this.positionSafePlan(state, [
-      setMultiplyPosition(address, position),
-    ]);
-    const simulate = async (latest: MultiplyState) => {
-      assertSamePositionAccount(state, latest);
-      if (
-        !validateMultiplyRentals(
-          latest.rentals,
-          position,
-          latest.account,
-          this.market,
-        )
-      )
-        throw new Error("Position metadata does not match the current rentals");
-      return this.simulatePositionSafe({ ...plan, state: latest });
-    };
-    const simulation = await simulate(state);
-    return {
-      ...this.positionSafeSubmission(plan, async () =>
-        simulate(await this.readMultiply(owner)),
-      ),
-      simulation,
-    };
+    return simulation.position;
   }
 
   private async positionSafePlan(
@@ -1436,6 +1385,7 @@ export class MultiplyClient {
           simulation.position,
           state.account,
           this.market,
+          state.nonce + 1n,
         );
         if (!side) throw new Error("Invalid preview position");
         close = await this.planClose(
@@ -1614,7 +1564,7 @@ export class MultiplyClient {
     const expectedPosition = {
       amount: max(1n, state.usdcBalance + funding),
       size: opening.size,
-      index: expectedIds[expectedIds.length - 1],
+      nonce: state.nonce + 1n,
     };
     const strategyWithPosition = (position: MultiplyPosition) =>
       multiplyStrategy(
@@ -1657,6 +1607,7 @@ export class MultiplyClient {
         simulation.position,
         state.account,
         market,
+        state.nonce + 1n,
       ) !== input.side
     )
       throw new Error("Invalid simulated Multiply position");
@@ -1705,7 +1656,7 @@ export class MultiplyClient {
     if (
       simulation.position.amount !== amount ||
       simulation.position.size !== size ||
-      simulation.position.index !== expectedPosition.index
+      simulation.position.nonce !== expectedPosition.nonce
     )
       throw new Error("Unexpected Multiply metadata");
     if (preview && funding > 0n && simulation.ownerBalanceBefore !== funding)
@@ -1754,7 +1705,8 @@ export class MultiplyClient {
       state.market.chainId !== market.chainId
     )
       throw new Error("Close unavailable");
-    if (!state.valid) throw new Error("No Multiply position");
+    if (!state.valid || state.position.nonce !== state.nonce)
+      throw new Error("No Multiply position");
 
     const now = max(
       state.block.timestamp,

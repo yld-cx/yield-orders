@@ -49,8 +49,8 @@ contract YieldMultiply {
         uint128 amount;
         /// Initial exposure in raw USD token units.
         uint128 size;
-        /// Highest rental ID associated with the opening.
-        uint256 index;
+        /// Position Account nonce after the opening transaction.
+        uint256 nonce;
     }
 
     struct Execution {
@@ -120,8 +120,8 @@ contract YieldMultiply {
     }
 
     /// @notice Set the caller's position metadata. Pass all zeros to clear it.
-    function setPosition(uint128 amount, uint128 size, uint256 index) external {
-        positions[msg.sender] = MultiplyPosition(amount, size, index);
+    function setPosition(uint128 amount, uint128 size, uint256 nonce) external {
+        positions[msg.sender] = MultiplyPosition(amount, size, nonce);
     }
 
     function contextHash(Execution calldata order) public view returns (bytes32) {

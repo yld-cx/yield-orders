@@ -253,16 +253,16 @@ contract YieldMultiplyTest {
         calls = bytes.concat(
             entry(address(multiply), abi.encodeCall(multiply.confirmBalance, (address(token), asset))),
             long ? bytes.concat(trade, rentals) : bytes.concat(rentals, trade),
-            metadata(
-                uint128(stable + e.funding + asset),
-                uint128(long ? 1000 + asset : received),
-                yld.nextPositionId() + e.rentalCount - 1
-            )
+            metadata(uint128(stable + e.funding + asset), uint128(long ? 1000 + asset : received), e.nonce + 1)
         );
     }
 
-    function metadata(uint128 amount, uint128 size, uint256 index) private view returns (bytes memory) {
-        return entry(address(multiply), abi.encodeCall(multiply.setPosition, (amount, size, index)));
+    function metadata(uint128 amount, uint128 size, uint256 nonce) private view returns (bytes memory) {
+        return entry(address(multiply), abi.encodeCall(multiply.setPosition, (amount, size, nonce)));
+    }
+
+    function rentalId() private view returns (uint256) {
+        return yld.getUsePositions(address(safe), 0, 1)[0];
     }
 
     function closePump(YieldMultiply.Execution memory e, uint256 receive_) private view returns (bytes memory) {
@@ -291,8 +291,8 @@ contract YieldMultiplyTest {
         usdc.arm(address(multiply), abi.encodeCall(multiply.execute, (open, calls, hex"01")));
         require(multiply.execute(open, calls, hex"01") == 0, "opening payout");
         require(usdc.attempted() && !usdc.succeeded(), "reentrancy");
-        (uint128 amount, uint128 size, uint256 index) = multiply.positions(address(safe));
-        require(amount == 100 && size == 1000 && index == 2, "accounting");
+        (uint128 amount, uint128 size, uint256 nonce) = multiply.positions(address(safe));
+        require(amount == 100 && size == 1000 && nonce == safe.nonce(), "accounting");
         require(yld.getUsePositions(address(safe), 0, 8).length == 2, "multi-tick");
 
         YieldMultiply.Execution memory close = order(YieldMultiply.Kind.Close);
@@ -312,16 +312,16 @@ contract YieldMultiplyTest {
         require(usdc.balanceOf(address(morpho)) == 100_000, "flash exact");
         require(usdc.allowance(address(multiply), address(morpho)) == 0, "flash approval");
         require(usdc.allowance(address(safe), address(multiply)) == 0, "safe approval");
-        (amount, size, index) = multiply.positions(address(safe));
-        require(amount == 0 && size == 0 && index == 0, "clear accounting");
+        (amount, size, nonce) = multiply.positions(address(safe));
+        require(amount == 0 && size == 0 && nonce == 0, "clear accounting");
     }
 
     function testDumpReturnsAvailableUSDAndRetainsTokenForNextOpen() external {
         (YieldMultiply.Execution memory open, bytes memory calls) = opening(false, false, 980);
         authorize(open, calls);
         multiply.execute(open, calls, hex"01");
-        (uint128 amount, uint128 size, uint256 index) = multiply.positions(address(safe));
-        require(amount == 100 && size == 980 && index == 1 && usdc.balanceOf(address(safe)) == 80, "dump accounting");
+        (uint128 amount, uint128 size, uint256 nonce) = multiply.positions(address(safe));
+        require(amount == 100 && size == 980 && nonce == 1 && usdc.balanceOf(address(safe)) == 80, "dump accounting");
         usdc.mint(address(safe), 51);
         token.mint(address(safe), 7);
         YieldMultiply.Execution memory close = order(YieldMultiply.Kind.Close);
@@ -330,7 +330,7 @@ contract YieldMultiplyTest {
         calls = bytes.concat(
             swap(usdc, token, 1020, 1001),
             approval(address(token), address(yld), 1001),
-            entry(address(yld), abi.encodeCall(yld.repay, (index, 1))),
+            entry(address(yld), abi.encodeCall(yld.repay, (rentalId(), 1))),
             approval(address(token), address(yld), 0),
             metadata(0, 0, 0)
         );
@@ -342,8 +342,8 @@ contract YieldMultiplyTest {
         require(open.funding == 0, "zero funding");
         authorize(open, calls);
         multiply.execute(open, calls, hex"01");
-        (amount, size, index) = multiply.positions(address(safe));
-        require(amount == 107 && size == 1007 && index == 2, "reused capital");
+        (amount, size, nonce) = multiply.positions(address(safe));
+        require(amount == 107 && size == 1007 && nonce == 3 && nonce == safe.nonce(), "reused capital");
     }
 
     function testCanonicalSafeTrustAndSignedBalances() external {
@@ -371,29 +371,26 @@ contract YieldMultiplyTest {
     function testMetadataIsolation() external {
         multiply.setPosition(7, 11, type(uint256).max);
         safe.direct(address(multiply), abi.encodeCall(multiply.setPosition, (0, 5, 0)));
-        (uint128 amount, uint128 size, uint256 index) = multiply.positions(address(safe));
-        require(amount == 0 && size == 5 && index == 0, "arbitrary metadata");
+        (uint128 amount, uint128 size, uint256 nonce) = multiply.positions(address(safe));
+        require(amount == 0 && size == 5 && nonce == 0, "arbitrary metadata");
         multiply.setPosition(2, 0, 3);
-        (amount, size, index) = multiply.positions(address(this));
-        require(amount == 2 && size == 0 && index == 3, "update own metadata");
+        (amount, size, nonce) = multiply.positions(address(this));
+        require(amount == 2 && size == 0 && nonce == 3, "update own metadata");
         multiply.setPosition(0, 0, 0);
-        (amount, size, index) = multiply.positions(address(this));
-        require(amount == 0 && size == 0 && index == 0, "clear own metadata");
+        (amount, size, nonce) = multiply.positions(address(this));
+        require(amount == 0 && size == 0 && nonce == 0, "clear own metadata");
         (, size, ) = multiply.positions(address(safe));
         require(size == 5, "isolated metadata");
     }
 
-    function testConcurrentRentalDoesNotChangeSignedMetadata() external {
+    function testConcurrentRentalDoesNotChangePositionNonce() external {
         (YieldMultiply.Execution memory e, bytes memory calls) = opening(true, false, 900);
         router.rent(yld, token, pump, e.deadline);
         authorize(e, calls);
         multiply.execute(e, calls, hex"01");
-        (, , uint256 index) = multiply.positions(address(safe));
-        require(index == 1 && yld.nextPositionId() == 3, "account index");
-        require(yld.getPosition(2).user == address(safe), "different actual rental ID");
-        safe.direct(address(multiply), abi.encodeCall(multiply.setPosition, (100, 1000, 2)));
-        (, , index) = multiply.positions(address(safe));
-        require(index == 2, "owner correction");
+        (, , uint256 nonce) = multiply.positions(address(safe));
+        require(nonce == safe.nonce() && nonce == 1, "opening nonce");
+        require(rentalId() == 2, "rental ID advanced separately");
     }
 
     function testFinancialExecutionWithMissingAndIncorrectMetadata() external {
@@ -419,9 +416,9 @@ contract YieldMultiplyTest {
         calls = bytes.concat(metadata(3, 0, 888), entry(address(yld), abi.encodeCall(yld.close, (1))));
         authorize(e, calls);
         require(multiply.execute(e, calls, hex"01") == 0, "close without metadata");
-        uint256 index;
-        (amount, , index) = multiply.positions(address(safe));
-        require(amount == 3 && index == 888, "executor ignores incorrect metadata");
+        uint256 nonce;
+        (amount, , nonce) = multiply.positions(address(safe));
+        require(amount == 3 && nonce == 888, "executor ignores incorrect metadata");
     }
 
     function testCloseAfterHighestRentalSettlesExternally() external {
@@ -483,27 +480,28 @@ contract YieldMultiplyTest {
         calls = closePump(close, 950);
         authorize(close, calls);
         expectFailure(close, calls, hex"01");
-        (uint128 amount, , uint256 index) = multiply.positions(address(safe));
-        require(amount == 100 && index == 1 && yld.getPosition(index).user == address(safe), "close rollback");
+        (uint128 amount, , uint256 nonce) = multiply.positions(address(safe));
+        require(amount == 100 && nonce == 1 && yld.getPosition(rentalId()).user == address(safe), "close rollback");
     }
 
     function testExternalSettlementAndOverwriteWithoutHistory() external {
         (YieldMultiply.Execution memory e, bytes memory calls) = opening(true, false, 900);
         authorize(e, calls);
         multiply.execute(e, calls, hex"01");
-        (, , uint256 first) = multiply.positions(address(safe));
+        uint256 first = rentalId();
+        (, , uint256 openingNonce) = multiply.positions(address(safe));
         vm.warp(yld.getPosition(first).maturity);
         yld.close(first);
         YieldMultiply.Execution memory close = order(YieldMultiply.Kind.Close);
         authorize(close, "");
         expectFailure(close, "", hex"01");
-        (uint128 amount, , ) = multiply.positions(address(safe));
-        require(amount == 100, "stale accounting survives");
+        (uint128 amount, , uint256 settledNonce) = multiply.positions(address(safe));
+        require(amount == 100 && settledNonce == openingNonce && safe.nonce() == openingNonce, "settled metadata");
         (e, calls) = opening(true, false, 900);
         authorize(e, calls);
         multiply.execute(e, calls, hex"01");
         (, , uint256 next) = multiply.positions(address(safe));
-        require(next > first && yld.getPosition(next).user == address(safe), "overwrite");
+        require(next == safe.nonce() && next == openingNonce + 1 && rentalId() > first, "overwrite");
     }
 
     function testDirectOpenAndZeroPayoutClose() external {
@@ -517,14 +515,14 @@ contract YieldMultiplyTest {
             entry(address(yld), abi.encodeCall(yld.use, (pump, 900, 100, e.deadline, address(0)))),
             approval(address(token), address(yld), 0),
             entry(address(usdc), abi.encodeCall(IERC20.transfer, (address(this), 909))),
-            metadata(914, 905, yld.nextPositionId())
+            metadata(914, 905, e.nonce + 1)
         );
         authorize(e, calls);
         multiply.execute(e, calls, hex"01");
-        (, , uint256 index) = multiply.positions(address(safe));
-        vm.warp(yld.getPosition(index).maturity);
+        uint256 id = rentalId();
+        vm.warp(yld.getPosition(id).maturity);
         e = order(YieldMultiply.Kind.Close);
-        calls = bytes.concat(entry(address(yld), abi.encodeCall(yld.close, (index))), metadata(0, 0, 0));
+        calls = bytes.concat(entry(address(yld), abi.encodeCall(yld.close, (id))), metadata(0, 0, 0));
         authorize(e, calls);
         require(multiply.execute(e, calls, hex"01") == 0, "zero payout");
         (uint128 amount, , ) = multiply.positions(address(safe));
@@ -535,12 +533,12 @@ contract YieldMultiplyTest {
         (YieldMultiply.Execution memory e, bytes memory calls) = opening(true, false, 902);
         authorize(e, calls);
         multiply.execute(e, calls, hex"01");
-        (, , uint256 index) = multiply.positions(address(safe));
-        vm.warp(yld.getPosition(index).maturity);
+        uint256 id = rentalId();
+        vm.warp(yld.getPosition(id).maturity);
         e = order(YieldMultiply.Kind.Close);
         e.minimumReturn = 5;
         calls = bytes.concat(
-            entry(address(yld), abi.encodeCall(yld.close, (index))),
+            entry(address(yld), abi.encodeCall(yld.close, (id))),
             swap(token, usdc, 2, 4),
             metadata(0, 0, 0)
         );

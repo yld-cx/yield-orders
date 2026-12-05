@@ -71,8 +71,7 @@ export const MULTIPLY_TEXT = {
   },
   position: {
     invalid:
-      "The Position Account has rentals that need to be settled or matched to position metadata.",
-    correctMetadata: "Confirm position metadata",
+      "Settle the outstanding Position Account rentals to recover any remaining assets.",
     recovery: "Recover the assets in your Position Account.",
     initialAmount: "Initial amount",
     size: "Position size",

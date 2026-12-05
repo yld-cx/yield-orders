@@ -55,15 +55,20 @@ export type MultiplySide = "dump" | "pump";
 export type MultiplyMarket = ReturnType<typeof multiplyMarket>;
 export type MultiplyExecution = Parameters<typeof encodeExecution>[1];
 
-export type MultiplyPosition = { amount: bigint; size: bigint; index: bigint };
+export type MultiplyPosition = {
+  amount: bigint;
+  size: bigint;
+  /** Position Safe nonce immediately after the opening transaction. */
+  nonce: bigint;
+};
 export const emptyMultiplyPosition: Readonly<MultiplyPosition> = Object.freeze({
   amount: 0n,
   size: 0n,
-  index: 0n,
+  nonce: 0n,
 });
 
-export function hasMultiplyMetadata({ amount, size, index }: MultiplyPosition) {
-  return amount !== 0n || size !== 0n || index !== 0n;
+export function hasMultiplyMetadata({ amount, size, nonce }: MultiplyPosition) {
+  return amount !== 0n || size !== 0n || nonce !== 0n;
 }
 
 export function canRecoverMultiply(state: MultiplyState) {
@@ -170,24 +175,19 @@ export function validateMultiplyRentals(
   position: MultiplyPosition,
   account: Address,
   market: MultiplyMarket,
+  nonce: bigint,
 ) {
-  const latest = rentals.reduce<Rental | undefined>(
-    (current, rental) =>
-      !current || rental.id > current.id ? rental : current,
-    undefined,
-  );
+  const [first] = rentals;
   if (
-    !latest ||
+    !first ||
     rentals.length > MULTIPLY_MAX_RENTALS ||
     position.amount <= 0n ||
     position.size <= 0n ||
-    latest.id > position.index
+    nonce === 0n ||
+    nonce !== position.nonce
   )
     return null;
-  const side: MultiplySide = isAddressEqual(
-    latest.tick.asset,
-    market.quoteToken,
-  )
+  const side: MultiplySide = isAddressEqual(first.tick.asset, market.quoteToken)
     ? "pump"
     : "dump";
   const asset = side === "pump" ? market.quoteToken : market.token;
@@ -196,7 +196,7 @@ export function validateMultiplyRentals(
     (rental) =>
       rental.status === 1 &&
       isAddressEqual(rental.user, account) &&
-      rental.openedAt === latest.openedAt &&
+      rental.openedAt === first.openedAt &&
       isAddressEqual(rental.tick.asset, asset) &&
       isAddressEqual(rental.tick.quote, quote) &&
       rental.maturity - rental.openedAt === MULTIPLY_TERM,
@@ -251,9 +251,15 @@ export async function readMultiply(
       return { ...rental, id, tick: await tick };
     }),
   );
-  const [amount, size, index] = stored;
-  const position = { amount, size, index };
-  const side = validateMultiplyRentals(rentals, position, account, market);
+  const [amount, size, nonce] = stored;
+  const position = { amount, size, nonce };
+  const side = validateMultiplyRentals(
+    rentals,
+    position,
+    account,
+    market,
+    wallet.nonce,
+  );
   const maturity = side
     ? rentals.reduce(
         (first, rental) => (rental.maturity < first ? rental.maturity : first),
@@ -308,14 +314,14 @@ export function multiplyCall(address: Address, data: Hex): SafeCall {
 
 export function setMultiplyPosition(
   address: Address,
-  { amount, size, index }: MultiplyPosition,
+  { amount, size, nonce }: MultiplyPosition,
 ) {
   return multiplyCall(
     address,
     encodeFunctionData({
       abi: multiplyAbi,
       functionName: "setPosition",
-      args: [amount, size, index],
+      args: [amount, size, nonce],
     }),
   );
 }
@@ -665,7 +671,7 @@ export async function simulateMultiplyExecution(
     functionName: "balanceOf",
     data: results[calls.length + 1],
   });
-  const [committed, size, index] = decodeFunctionResult({
+  const [committed, size, nonce] = decodeFunctionResult({
     abi: multiplyAbi,
     functionName: "positions",
     data: results[calls.length + 2],
@@ -678,7 +684,7 @@ export async function simulateMultiplyExecution(
     returnAmount: amount,
     ownerDelta: after - before,
     ownerBalanceBefore: before,
-    position: { amount: committed, size, index },
+    position: { amount: committed, size, nonce },
     gas: simulation.results
       .slice(replay.length + 1, replay.length + 1 + calls.length)
       .reduce((sum, result) => sum + result.gasUsed, 0n),

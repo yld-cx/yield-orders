@@ -161,7 +161,7 @@ export const multiplyAbi = [
     outputs: [
       { internalType: "uint128", name: "amount", type: "uint128" },
       { internalType: "uint128", name: "size", type: "uint128" },
-      { internalType: "uint256", name: "index", type: "uint256" },
+      { internalType: "uint256", name: "nonce", type: "uint256" },
     ],
     stateMutability: "view",
     type: "function",
@@ -170,7 +170,7 @@ export const multiplyAbi = [
     inputs: [
       { internalType: "uint128", name: "amount", type: "uint128" },
       { internalType: "uint128", name: "size", type: "uint128" },
-      { internalType: "uint256", name: "index", type: "uint256" },
+      { internalType: "uint256", name: "nonce", type: "uint256" },
     ],
     name: "setPosition",
     outputs: [],
@@ -223,9 +223,9 @@ export const multiplyDeployments = {
     "8453": {
       usdToken: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
       usdSymbol: "USDC",
-      multiply: "0x78baca79880da0e43c48ffd73cd5a4f260c19061",
+      multiply: "0xb4e6f19e5b0949283bad55e1d703bf713d2dbd56",
       codeHash:
-        "0x4e7b29867ade8790b09e454b0acdd5c84bac7ca3ea7753a8947affcd2170d461",
+        "0x3e87439408413877706aa0a37f2bb3890e23d08efbbaf27a7ce6a76560c59f83",
     },
   },
 } as const;
