@@ -2,6 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { indexingNetwork, supportedNetworks } from "../src/networks.ts";
 import { rpcFor, synchronize } from "../src/sync.ts";
+import { RPC_BATCH_WAIT_MS } from "../../../../product/packages/sdk/src/ethereum/rpc.ts";
 import {
   decodeFunctionData,
   encodeFunctionResult,
@@ -216,7 +217,7 @@ test("rate limits, RPC errors, network errors and timeouts reach the fallback", 
     "network",
     "timeout",
   ] as const) {
-    await t.test(failure, async (t) => {
+    await t.test(failure, { timeout: 5_000 }, async (t) => {
       const calls: string[] = [];
       t.mock.method(
         globalThis,
@@ -250,11 +251,11 @@ test("rate limits, RPC errors, network errors and timeouts reach the fallback", 
       if (failure === "timeout") {
         t.mock.timers.enable({ apis: ["setTimeout"] });
         const head = rpcFor(network()).head();
-        t.mock.timers.tick(0);
+        t.mock.timers.tick(RPC_BATCH_WAIT_MS);
         await new Promise<void>((resolve) => setImmediate(resolve));
         t.mock.timers.tick(10_000);
         await new Promise<void>((resolve) => setImmediate(resolve));
-        t.mock.timers.tick(0);
+        t.mock.timers.tick(RPC_BATCH_WAIT_MS);
         assert.equal(await head, 31n);
       } else {
         assert.equal(await rpcFor(network()).head(), 31n);

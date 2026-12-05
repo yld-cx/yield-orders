@@ -655,20 +655,21 @@ function TransactionSession({
         setStage(TransactionFlowStage.Idle);
         return;
       }
-      setStage(
-        preview ? TransactionFlowStage.Review : TransactionFlowStage.Idle,
-      );
+      let nextStage = preview
+        ? TransactionFlowStage.Review
+        : TransactionFlowStage.Idle;
       if (!preview?.walletCalls && required && account.address) {
         try {
           if (
             (await sdk.allowance(required.token, account.address)) <
             required.allowanceAmount
           )
-            setStage(TransactionFlowStage.Approval);
+            nextStage = TransactionFlowStage.Approval;
         } catch {
           /* Keep the preview available for another validated attempt. */
         }
       }
+      setStage(nextStage);
     } finally {
       locked.current = false;
     }

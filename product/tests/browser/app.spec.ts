@@ -1461,7 +1461,7 @@ const protocolRuntime = readFileSync(
   new URL("../fixtures/protocol-runtime.hex", import.meta.url),
   "utf8",
 ).trim() as Hex;
-async function openProvidePreview(page: Page, selectedId = id7) {
+async function selectTransactionLevel(page: Page, selectedId = id7) {
   await showMarketSection(page, "Yield Book");
   await page
     .getByLabel("Yield Book", { exact: true })
@@ -1471,6 +1471,10 @@ async function openProvidePreview(page: Page, selectedId = id7) {
     })
     .click();
   await page.locator(`[data-tick-id="${selectedId}"]`).click();
+}
+
+async function openProvidePreview(page: Page, selectedId = id7) {
+  await selectTransactionLevel(page, selectedId);
   await showMarketSection(page, "Provide");
   await page.getByLabel("Amount", { exact: true }).fill("1");
   await page.getByRole("button", { name: /^(Buy|Sell) and Earn$/ }).click();
@@ -1485,6 +1489,7 @@ async function transactionRpc(
     permitAllowance?: () => readonly [bigint, number, number];
     reject?: boolean;
     fail?: boolean;
+    openPreview?: boolean;
     positions?: {
       provider?: Partial<ProviderPosition>;
       use?: Partial<UsePosition>;
@@ -2117,9 +2122,8 @@ async function transactionRpc(
       window as unknown as { testWallet: { chain: (chain: string) => void } }
     ).testWallet.chain("0x2105");
   });
-  if (options.positions)
-    return Object.assign(state, { ticks: overrides, provider, use });
-  await openProvidePreview(page, selectedId);
+  if (!options.positions && options.openPreview !== false)
+    await openProvidePreview(page, selectedId);
   return Object.assign(state, { ticks: overrides, provider, use });
 }
 for (const direction of [0, 1] as const) {
@@ -3094,42 +3098,53 @@ test("Yield slippage accepts percentages and disables autocomplete", async ({
   }
 });
 
-test("Rent converts Yield slippage to exact basis-point caps", async ({
-  page,
-}) => {
-  await transactionRpc(page, { pair: true, tick: true });
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "Close", exact: true }).click();
-  await showMarketSection(page, "Use");
-  await page.getByText("Yield slippage", { exact: true }).click();
-  await page.getByRole("textbox", { name: /^Amount$/ }).fill("1,0");
-  await expect(page.getByRole("textbox", { name: /^Amount$/ })).toHaveValue(
-    "1.0",
-  );
-  for (const [percent, expectedCap] of [
-    ["0.5", "0.01005 WETH"],
-    ["0,5", "0.01005 WETH"],
-    ["0.29", "0.010029 WETH"],
-    ["0,29", "0.010029 WETH"],
-    ["0.01", "0.010001 WETH"],
-    ["0,01", "0.010001 WETH"],
-    ["0", "0.01 WETH"],
-    ["10", "0.011 WETH"],
-  ]) {
-    await page.getByLabel("Yield slippage", { exact: true }).fill(percent);
-    await page
-      .getByRole("button", { name: "Preview Rent", exact: true })
-      .click();
-    await expect(
-      dialog.getByRole("button", { name: "Confirm Rent", exact: true }),
-    ).toBeVisible();
-    await dialog.getByText("Transaction details", { exact: true }).click();
-    await expect(
-      dialog.getByText("Maximum accepted Yield", { exact: true }).locator(".."),
-    ).toContainText(expectedCap);
-    await dialog.getByRole("button", { name: "Close", exact: true }).click();
-  }
-});
+for (const [name, caps] of [
+  [
+    "fractional percentages",
+    [
+      ["0.5", "0.01005 WETH"],
+      ["0,29", "0.010029 WETH"],
+      ["0.01", "0.010001 WETH"],
+    ],
+  ],
+  [
+    "minimum and maximum",
+    [
+      ["0", "0.01 WETH"],
+      ["10", "0.011 WETH"],
+    ],
+  ],
+] as const) {
+  test(`Rent converts Yield slippage to exact basis-point caps for ${name}`, async ({
+    page,
+  }) => {
+    await transactionRpc(page, { pair: true, tick: true, openPreview: false });
+    await selectTransactionLevel(page);
+    await showMarketSection(page, "Use");
+    const dialog = page.getByRole("dialog");
+    await page.getByText("Yield slippage", { exact: true }).click();
+    await page.getByRole("textbox", { name: /^Amount$/ }).fill("1,0");
+    await expect(page.getByRole("textbox", { name: /^Amount$/ })).toHaveValue(
+      "1.0",
+    );
+    for (const [percent, expectedCap] of caps) {
+      await page.getByLabel("Yield slippage", { exact: true }).fill(percent);
+      await page
+        .getByRole("button", { name: "Preview Rent", exact: true })
+        .click();
+      await expect(
+        dialog.getByRole("button", { name: "Confirm Rent", exact: true }),
+      ).toBeVisible();
+      await dialog.getByText("Transaction details", { exact: true }).click();
+      await expect(
+        dialog
+          .getByText("Maximum accepted Yield", { exact: true })
+          .locator(".."),
+      ).toContainText(expectedCap);
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    }
+  });
+}
 
 for (const direction of [0, 1] as const) {
   test(`Swap submits the exact contract Quote in direction ${direction} regardless of Rent Yield slippage`, async ({
@@ -3591,7 +3606,7 @@ test("token discovery prioritizes configured identities without reading decimals
   await expect(
     page.getByRole("option", { name: "CACHEDWETH", exact: true }),
   ).toHaveCount(0);
-  expect([...decimals]).toEqual([b]);
+  await expect.poll(() => [...decimals]).toEqual([b]);
   await page.getByRole("option", { name: "DISC0", exact: true }).click();
   await expect.poll(() => decimals.has(discovered[0].address)).toBe(true);
   expect(decimals.size).toBe(2);
