@@ -70,10 +70,14 @@ export const MULTIPLY_TEXT = {
     duration: `${MULTIPLY_DAYS} days to play 🕹️`,
   },
   position: {
-    invalid: "No Multiply position",
+    invalid:
+      "The Position Account has rentals that need to be settled or matched to position metadata.",
+    correctMetadata: "Confirm position metadata",
+    recovery: "Recover the assets in your Position Account.",
     initialAmount: "Initial amount",
     size: "Position size",
     remaining: (symbol: string) => `Remaining ${symbol}`,
+    received: (symbol: string) => `${symbol} returned to wallet`,
     timeRemaining: "Time remaining",
     matured: "Matured",
     settled: "Settled",

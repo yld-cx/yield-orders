@@ -4,9 +4,11 @@ import {
   encodeFunctionData,
   erc20Abi,
   isAddressEqual,
+  multicall3Abi,
   parseEventLogs,
   type Address,
   type Block,
+  type Hex,
   type TransactionReceipt,
   type WalletClient,
 } from "viem";
@@ -31,25 +33,37 @@ import {
   validateExactOutputSwap,
   validateAgentSwap,
 } from "../uniswap/swap-calls.ts";
-import { safeAbi, type SafeCall } from "../safe/core.ts";
+import {
+  assertSafeExecution,
+  assertSafeExecutionResult,
+  safeAbi,
+  type SafeCall,
+} from "../safe/core.ts";
+import { verifyPositionSafeDeployment } from "../safe/multiply.ts";
 import { protocolAbi } from "./abi.ts";
 import { actionData, type EthereumClient } from "./client.ts";
 import { candidateLevels, pairIdFor } from "./math.ts";
 import {
   authorizeMultiply,
+  authorizePositionSafe,
+  canRecoverMultiply,
   confirmMultiplyBalance,
   deployPositionAccount,
+  emptyMultiplyPosition,
   findMultiplyFundingSlot,
+  hasMultiplyMetadata,
   MULTIPLY_DAYS,
   MULTIPLY_MAX_RENTALS,
   multiplyAbi,
   multiplyApproval,
   multiplyCall,
   multiplyKind,
+  multiplyNetwork,
   MultiplySimulationRevertedError,
   predictPositionAccount,
   readMultiply,
   readPositionAccount,
+  setMultiplyPosition,
   simulateMultiplyExecution,
   simulateMultiplyFunding,
   validateMultiplyRentals,
@@ -398,8 +412,6 @@ function openingOrder(
     flashAmount: 0n,
     funding: 0n,
     minimumReturn: 0n,
-    amount: 0n,
-    size: 0n,
     rentalCount: 0,
   };
 }
@@ -452,7 +464,19 @@ export type MultiplyClose = MultiplyStrategy & {
   readonly simulation: MultiplySimulation;
   readonly pnl: bigint;
 };
-export type MultiplyPlan = MultiplyOpen | MultiplyClose;
+type PositionSafePlan = {
+  state: MultiplyState;
+  preparation: readonly SafeCall[];
+  deadline: bigint;
+  contractOwner: boolean;
+} & ReturnType<typeof authorizePositionSafe>;
+export type MultiplyRecovery = PositionSafePlan & {
+  kind: "recover";
+  minimumReturn: bigint;
+  directToken: bigint;
+  simulation: Awaited<ReturnType<MultiplyClient["simulatePositionSafe"]>>;
+};
+export type MultiplyPlan = MultiplyOpen | MultiplyClose | MultiplyRecovery;
 export type MultiplyPlay = {
   market: MultiplyMarket;
   startedAt: number;
@@ -465,9 +489,44 @@ export type MultiplyPlay = {
   remainingToken: bigint;
 };
 
-function assertMultiplyDeadline(order: MultiplyExecution) {
-  if (BigInt(Math.floor(Date.now() / 1000)) >= order.deadline)
+function assertMultiplyDeadline(deadline: bigint) {
+  if (BigInt(Math.floor(Date.now() / 1000)) >= deadline)
     throw new Error("Quote expired. Review a fresh quote.");
+}
+
+function needsMultiplyManagement(state: MultiplyState) {
+  return (
+    state.rentals.length > 0 ||
+    hasMultiplyMetadata(state.position) ||
+    (state.nonce > 0n && canRecoverMultiply(state))
+  );
+}
+
+function assertSamePositionAccount(
+  snapshot: MultiplyState,
+  latest: MultiplyState,
+) {
+  if (
+    latest.nonce !== snapshot.nonce ||
+    latest.usdcBalance !== snapshot.usdcBalance ||
+    latest.tokenBalance !== snapshot.tokenBalance ||
+    latest.deployed !== snapshot.deployed ||
+    latest.position.amount !== snapshot.position.amount ||
+    latest.position.size !== snapshot.position.size ||
+    latest.position.index !== snapshot.position.index
+  )
+    throw new Error("Position Account changed. Review a fresh quote.");
+}
+
+function recoveryTransfer(token: Address, owner: Address, amount: bigint) {
+  return multiplyCall(
+    token,
+    encodeFunctionData({
+      abi: erc20Abi,
+      functionName: "transfer",
+      args: [owner, amount],
+    }),
+  );
 }
 
 export class MultiplyClient {
@@ -532,14 +591,294 @@ export class MultiplyClient {
     return plan;
   }
 
-  /** Quote and simulate a fresh Close with a signed minimum payout. */
-  async prepareClose(owner: Address) {
-    return this.quoteClose(owner);
+  /** Quote either financial settlement or owner-authorized recovery. */
+  async prepareClose(owner: Address, options: { directToken?: boolean } = {}) {
+    const state = await this.readMultiply(owner);
+    return state.rentals.length
+      ? this.quoteClose(owner, { state })
+      : this.prepareRecovery(state, options.directToken ?? false);
+  }
+
+  /** Confirm the actual opening IDs even if other users rented after the quote. */
+  confirmOpen(plan: MultiplyOpen, receipt: TransactionReceipt) {
+    const { state, opening, authorization, simulation } = plan;
+    assertSafeExecution(receipt, state.account, authorization.safeTxHash);
+    const rentals = parseEventLogs({
+      abi: protocolAbi,
+      eventName: "UseOpened",
+      logs: receipt.logs.filter(({ address }) =>
+        isAddressEqual(address, this.sdk.address),
+      ),
+    })
+      .map(({ args }) => args)
+      .filter(({ user }) => isAddressEqual(user, state.account));
+    if (
+      rentals.length !== opening.allocations.length ||
+      opening.allocations.some(
+        ({ tick, principal }) =>
+          !rentals.some(
+            ({ tickId, assetAmount }) =>
+              tickId === tick.id && assetAmount === principal,
+          ),
+      )
+    )
+      throw new Error("Opening rentals were not confirmed");
+    const index = rentals.reduce(
+      (latest, rental) => max(latest, rental.positionId),
+      0n,
+    );
+    return {
+      position: { ...simulation.position, index },
+      needsCorrection: index !== simulation.position.index,
+    };
+  }
+
+  /** Explicitly authorize metadata for eligible rentals in this Position Safe. */
+  async preparePositionCorrection(
+    owner: Address,
+    position: MultiplyPosition,
+    expectedNonce?: bigint,
+  ) {
+    const state = await this.readMultiply(owner);
+    if (
+      !state.deployed ||
+      (expectedNonce !== undefined && expectedNonce !== state.nonce) ||
+      !validateMultiplyRentals(
+        state.rentals,
+        position,
+        state.account,
+        this.market,
+      )
+    )
+      throw new Error("Position metadata does not match the current rentals");
+    const address = await verifyMultiplyDeployment(this.sdk, this.market);
+    const plan = await this.positionSafePlan(state, [
+      setMultiplyPosition(address, position),
+    ]);
+    const simulate = async (latest: MultiplyState) => {
+      assertSamePositionAccount(state, latest);
+      if (
+        !validateMultiplyRentals(
+          latest.rentals,
+          position,
+          latest.account,
+          this.market,
+        )
+      )
+        throw new Error("Position metadata does not match the current rentals");
+      return this.simulatePositionSafe({ ...plan, state: latest });
+    };
+    const simulation = await simulate(state);
+    return {
+      ...this.positionSafeSubmission(plan, async () =>
+        simulate(await this.readMultiply(owner)),
+      ),
+      simulation,
+    };
+  }
+
+  private async positionSafePlan(
+    state: MultiplyState,
+    calls: readonly SafeCall[],
+  ): Promise<PositionSafePlan> {
+    const code = await this.sdk.publicClient.getCode({
+      address: state.owner,
+      blockNumber: state.block.number,
+    });
+    return {
+      state,
+      contractOwner: !!code && code !== "0x",
+      preparation: state.deployed
+        ? []
+        : [deployPositionAccount(state.owner, this.market)],
+      ...authorizePositionSafe(state, calls),
+      deadline:
+        max(state.block.timestamp, BigInt(Math.floor(Date.now() / 1000))) +
+        deadlineSeconds,
+    };
+  }
+
+  private positionSafeSubmission(
+    plan: PositionSafePlan,
+    revalidate: () => Promise<unknown>,
+  ) {
+    const { preparation, approvedCalls, deadline, contractOwner } = plan;
+    assertMultiplyDeadline(deadline);
+    return {
+      requiresBatch: preparation.length > 0 || contractOwner,
+      revalidate: async () => {
+        assertMultiplyDeadline(deadline);
+        await revalidate();
+      },
+      calls: async (wallet: WalletClient) => {
+        assertMultiplyDeadline(deadline);
+        return [
+          ...preparation,
+          ...(contractOwner ? approvedCalls : [await plan.sign(wallet)]),
+        ];
+      },
+    };
+  }
+
+  private async prepareRecovery(
+    state: MultiplyState,
+    directToken: boolean,
+  ): Promise<MultiplyRecovery> {
+    if (!canRecoverMultiply(state))
+      throw new Error("No Multiply assets or metadata to recover");
+    const { sdk, market } = this;
+    const { account, owner, block, tokenBalance, usdcBalance } = state;
+    const address = multiplyNetwork(market.chainId).multiply
+      ? await this.verifiedDeployment(block.number)
+      : undefined;
+    if (!address)
+      await verifyPositionSafeDeployment(
+        sdk.publicClient,
+        market.chainId,
+        block.number,
+      );
+    const deadline =
+      max(block.timestamp, BigInt(Math.floor(Date.now() / 1000))) +
+      deadlineSeconds;
+    let route: Route | undefined;
+    if (tokenBalance > 0n && !directToken) {
+      // Some markets or router routes do not support paying the owner directly.
+      route = await this.route(
+        account,
+        market.token,
+        market.quoteToken,
+        tokenBalance,
+        deadline,
+        undefined,
+        undefined,
+        owner,
+      ).catch(() => undefined);
+    }
+    const build = async (swap?: Route) => {
+      const calls: SafeCall[] = [];
+      if (address)
+        calls.push(
+          confirmMultiplyBalance(address, market.quoteToken, usdcBalance),
+          confirmMultiplyBalance(address, market.token, tokenBalance),
+        );
+      if (usdcBalance > 0n)
+        calls.push(recoveryTransfer(market.quoteToken, owner, usdcBalance));
+      if (swap) calls.push(...swapBatch(swap));
+      else if (tokenBalance > 0n)
+        calls.push(recoveryTransfer(market.token, owner, tokenBalance));
+      if (address)
+        calls.push(
+          confirmMultiplyBalance(address, market.quoteToken, 0n),
+          confirmMultiplyBalance(address, market.token, 0n),
+          setMultiplyPosition(address, emptyMultiplyPosition),
+        );
+      return {
+        ...(await this.positionSafePlan(state, calls)),
+        kind: "recover",
+        deadline,
+        minimumReturn: usdcBalance + (swap?.minimum ?? 0n),
+        directToken: swap ? 0n : tokenBalance,
+      } as const;
+    };
+    let plan = await build(route);
+    try {
+      return { ...plan, simulation: await this.simulateRecovery(plan) };
+    } catch (error) {
+      if (!route || !(error instanceof MultiplySimulationRevertedError))
+        throw error;
+      plan = await build();
+      return { ...plan, simulation: await this.simulateRecovery(plan) };
+    }
+  }
+
+  private async simulatePositionSafe({
+    state,
+    preparation,
+    execution,
+    contractOwner,
+    approvedCalls,
+  }: PositionSafePlan) {
+    const { owner, account, market, block } = state;
+    const balance = (token: Address, holder: Address) =>
+      multiplyCall(
+        token,
+        encodeFunctionData({
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [holder],
+        }),
+      );
+    const ownerUSD = balance(market.quoteToken, owner);
+    const ownerToken = balance(market.token, owner);
+    const calls = [
+      ...preparation,
+      ...(contractOwner ? approvedCalls : [execution]),
+    ];
+    const { results } = await this.sdk.publicClient.simulateCalls({
+      account: owner,
+      blockNumber: block.number,
+      validation: false,
+      calls: [
+        ownerUSD,
+        ownerToken,
+        ...calls,
+        ownerUSD,
+        ownerToken,
+        balance(market.quoteToken, account),
+        balance(market.token, account),
+      ],
+    });
+    const data = results.map((result) => {
+      if (result.status === "failure")
+        throw new MultiplySimulationRevertedError(result.error);
+      return result.data;
+    });
+    const result = data[calls.length + 1];
+    assertSafeExecutionResult(
+      contractOwner
+        ? decodeFunctionResult({
+            abi: multicall3Abi,
+            functionName: "aggregate3",
+            data: result,
+          })[0]?.returnData
+        : result,
+    );
+    const readBalance = (data: Hex) =>
+      decodeFunctionResult({ abi: erc20Abi, functionName: "balanceOf", data });
+    const [beforeUSD, beforeToken] = data.slice(0, 2).map(readBalance);
+    const [afterUSD, afterToken, remainingUSD, remainingToken] = data
+      .slice(calls.length + 2)
+      .map(readBalance);
+    return {
+      returnAmount: afterUSD - beforeUSD,
+      returnedToken: afterToken - beforeToken,
+      remainingUSD,
+      remainingToken,
+      gas: results
+        .slice(2, 2 + calls.length)
+        .reduce((total, result) => total + result.gasUsed, 0n),
+    };
+  }
+
+  private async simulateRecovery(plan: Omit<MultiplyRecovery, "simulation">) {
+    const result = await this.simulatePositionSafe(plan);
+    if (
+      result.returnAmount < plan.minimumReturn ||
+      result.returnedToken < plan.directToken ||
+      result.remainingUSD !== 0n ||
+      result.remainingToken !== 0n
+    )
+      throw new MultiplySimulationRevertedError(
+        new Error("Unexpected Multiply recovery proceeds"),
+      );
+    return result;
   }
 
   /** Simulate the prepared batch again at the latest block before submission. */
   async simulate(plan: MultiplyPlan) {
-    assertMultiplyDeadline(plan.order);
+    assertMultiplyDeadline(
+      plan.kind === "recover" ? plan.deadline : plan.order.deadline,
+    );
     const { state: snapshot } = plan;
     if (
       snapshot.market.key !== this.market.key ||
@@ -547,30 +886,33 @@ export class MultiplyClient {
     )
       throw new Error("Multiply plan belongs to a different market");
     const latest = await this.readMultiply(snapshot.owner);
-    if (
-      latest.nonce !== snapshot.nonce ||
-      latest.usdcBalance !== snapshot.usdcBalance ||
-      latest.tokenBalance !== snapshot.tokenBalance ||
-      latest.deployed !== snapshot.deployed ||
-      latest.position.index !== snapshot.position.index
-    )
-      throw new Error("Position Account changed. Review a fresh quote.");
+    assertSamePositionAccount(snapshot, latest);
+    if (plan.kind === "recover") {
+      if (latest.rentals.length)
+        throw new Error("Position Account has outstanding rentals");
+      return this.simulateRecovery({ ...plan, state: latest });
+    }
+    if (plan.kind === "open" && needsMultiplyManagement(latest))
+      throw new Error("Close the existing position before opening another");
     return this.simulateStrategy(plan, latest);
   }
 
   /** Prepare wallet calls for the same strategy that was simulated. */
   async prepareSubmission(plan: MultiplyPlan) {
-    if (plan.kind === "close" && !plan.protectedReturn)
-      throw new Error(
-        "Prepare a Close with a minimum return before submitting",
-      );
-    assertMultiplyDeadline(plan.order);
-    const { state, preparation, authorization } = plan;
+    const { state, preparation } = plan;
     if (
       state.market.key !== this.market.key ||
       state.market.chainId !== this.market.chainId
     )
       throw new Error("Multiply plan belongs to a different market");
+    if (plan.kind === "recover")
+      return this.positionSafeSubmission(plan, () => this.simulate(plan));
+    if (plan.kind === "close" && !plan.protectedReturn)
+      throw new Error(
+        "Prepare a Close with a minimum return before submitting",
+      );
+    assertMultiplyDeadline(plan.order.deadline);
+    const { authorization } = plan;
     const { publicClient } = this.sdk;
     const code = await publicClient.getCode({ address: state.owner });
     const contractOwner = !!code && code !== "0x";
@@ -578,7 +920,7 @@ export class MultiplyClient {
       requiresBatch: preparation.length > 0 || contractOwner,
       revalidate: () => this.simulate(plan).then(() => undefined),
       calls: async (wallet: WalletClient, atomic: boolean) => {
-        assertMultiplyDeadline(plan.order);
+        assertMultiplyDeadline(plan.order.deadline);
         if (atomic || contractOwner) {
           const approved =
             state.deployed &&
@@ -618,11 +960,7 @@ export class MultiplyClient {
     if (strategy.order.kind === multiplyKind.close) {
       if (simulation.ownerDelta !== simulation.returnAmount)
         throw new Error("Unexpected Multiply payout");
-    } else if (
-      simulation.position.amount !== strategy.order.amount ||
-      simulation.position.size !== strategy.order.size ||
-      simulation.ownerDelta !== -strategy.order.funding
-    ) {
+    } else if (simulation.ownerDelta !== -strategy.order.funding) {
       throw new Error("Opening funding did not match Multiply accounting");
     }
     return simulation;
@@ -664,6 +1002,7 @@ export class MultiplyClient {
     deadline: bigint,
     tradeType?: SwapInput["tradeType"],
     signal?: AbortSignal,
+    recipient?: Address,
   ) {
     const input = {
       chainId: this.market.chainId,
@@ -674,6 +1013,7 @@ export class MultiplyClient {
       slippage: DEFAULT_SWAP_SLIPPAGE,
       deadline: Number(deadline),
       ...(tradeType ? { tradeType } : {}),
+      ...(recipient ? { recipient } : {}),
     } as const;
     const quote = capAgentSwapDeadline(
       await this.quoteSwap(input, signal),
@@ -1193,7 +1533,7 @@ export class MultiplyClient {
         : undefined,
     ]);
     if (
-      state.rentals.length ||
+      needsMultiplyManagement(state) ||
       deadline <= state.block.timestamp ||
       state.market.key !== input.market.key ||
       state.market.chainId !== input.market.chainId ||
@@ -1206,9 +1546,6 @@ export class MultiplyClient {
       ...openingOrder(state, "open", deadline),
       flashAmount,
       funding,
-      // The deployed executor requires a positive amount covering all USD available before the swap.
-      amount: max(1n, state.usdcBalance + funding),
-      size: opening.size,
       rentalCount: uses.length,
     };
     const pump = input.side === "pump";
@@ -1274,7 +1611,20 @@ export class MultiplyClient {
         ? undefined
         : simulateMultiplyFunding(state, fundingSlot, funding);
     const simulationOptions = { stateOverrides, readAfter };
-    let strategy = multiplyStrategy(address, state, order, calls, preparation);
+    const expectedPosition = {
+      amount: max(1n, state.usdcBalance + funding),
+      size: opening.size,
+      index: expectedIds[expectedIds.length - 1],
+    };
+    const strategyWithPosition = (position: MultiplyPosition) =>
+      multiplyStrategy(
+        address,
+        state,
+        order,
+        [...calls, setMultiplyPosition(address, position)],
+        preparation,
+      );
+    let strategy = strategyWithPosition(expectedPosition);
     let simulation = await this.simulateStrategy(
       strategy,
       state,
@@ -1327,17 +1677,17 @@ export class MultiplyClient {
     if (traded <= 0n || swapUSD <= 0n)
       throw new Error("Cannot value Multiply exposure");
     const size = (exposure * swapUSD) / traded;
-    if (size === 0n || size > MAX_AMOUNT)
+    const amount = cash + (state.tokenBalance * swapUSD) / traded;
+    if (
+      size === 0n ||
+      size > MAX_AMOUNT ||
+      amount === 0n ||
+      amount > MAX_AMOUNT
+    )
       throw new Error("Cannot value Multiply exposure");
-    if (size !== order.size) {
+    if (size !== expectedPosition.size || amount !== expectedPosition.amount) {
       const original = simulation;
-      strategy = multiplyStrategy(
-        address,
-        state,
-        { ...order, size },
-        calls,
-        preparation,
-      );
+      strategy = strategyWithPosition({ ...expectedPosition, amount, size });
       simulation = await this.simulateStrategy(
         strategy,
         state,
@@ -1352,6 +1702,12 @@ export class MultiplyClient {
       )
         throw new Error("Multiply execution changed during simulation");
     }
+    if (
+      simulation.position.amount !== amount ||
+      simulation.position.size !== size ||
+      simulation.position.index !== expectedPosition.index
+    )
+      throw new Error("Unexpected Multiply metadata");
     if (preview && funding > 0n && simulation.ownerBalanceBefore !== funding)
       throw new Error("Simulation funding did not match the opening amount");
     return {
@@ -1484,6 +1840,7 @@ export class MultiplyClient {
     )
       throw new Error("Close unavailable");
 
+    calls.push(setMultiplyPosition(address, emptyMultiplyPosition));
     let strategy = multiplyStrategy(address, state, order, calls);
     let simulation = await this.simulateStrategy(
       strategy,
@@ -1517,7 +1874,10 @@ export class MultiplyClient {
   }
 
   async simulateClose(owner: Address, state?: MultiplyState) {
-    return this.quoteClose(owner, { protectReturn: false, state });
+    state ??= await this.readMultiply(owner);
+    return state.rentals.length
+      ? this.quoteClose(owner, { protectReturn: false, state })
+      : this.prepareRecovery(state, false);
   }
 }
 
@@ -1538,4 +1898,28 @@ export function multiplyPayout(
   );
   if (!paid) throw new Error("Multiply payout was not confirmed");
   return paid.args.amount;
+}
+
+export function multiplyRecoveryProceeds(
+  receipt: TransactionReceipt,
+  plan: Pick<MultiplyRecovery, "state" | "minimumReturn" | "directToken">,
+) {
+  const { account, owner, market } = plan.state;
+  assertSafeExecution(receipt, account);
+  const received = (token: Address) =>
+    sum(
+      parseEventLogs({
+        abi: erc20Abi,
+        eventName: "Transfer",
+        logs: receipt.logs.filter(({ address }) =>
+          isAddressEqual(address, token),
+        ),
+      }),
+      ({ args }) => (isAddressEqual(args.to, owner) ? args.value : 0n),
+    );
+  const returned = received(market.quoteToken);
+  const returnedToken = received(market.token);
+  if (returned < plan.minimumReturn || returnedToken < plan.directToken)
+    throw new Error("Multiply recovery proceeds were not confirmed");
+  return { returned, returnedToken };
 }

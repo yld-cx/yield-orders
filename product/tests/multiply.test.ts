@@ -3,6 +3,7 @@ import { MAX_DISCOVERY_LEVELS } from "@yld-cx/sdk";
 import {
   decodeFunctionData,
   encodeAbiParameters,
+  encodeEventTopics,
   encodeFunctionData,
   encodeFunctionResult,
   erc20Abi,
@@ -11,14 +12,17 @@ import {
   parseAbi,
   parseAbiParameters,
   ResourceNotFoundRpcError,
+  sliceHex,
   toHex,
   zeroAddress,
   type Address,
   type Hex,
+  type TransactionReceipt,
   type WalletClient,
 } from "viem";
 import {
   accruedMultiplyYield,
+  emptyMultiplyPosition,
   authorizeMultiply,
   MAX_TICK,
   MIN_TICK,
@@ -49,7 +53,7 @@ import {
   type SwapInput,
   type SwapQuoteResult,
 } from "@yld-cx/sdk/uniswap";
-import { predictAgentWallet, type SafeCall } from "@yld-cx/sdk/safe";
+import { predictAgentWallet, safeAbi, type SafeCall } from "@yld-cx/sdk/safe";
 import { defaultMultiplyPath, parseMultiplyRoute } from "@/lib/multiply-route";
 import { registry } from "@/lib/registry";
 
@@ -89,8 +93,6 @@ it("revalidates and submits the same prepared Multiply strategy", async () => {
     deadline: BigInt(Math.floor(Date.now() / 1000) + 60),
     flashAmount: 0n,
     funding: 0n,
-    amount: 0n,
-    size: 0n,
     rentalCount: 0,
     minimumReturn: 1n,
     kind: multiplyKind.close,
@@ -308,6 +310,37 @@ describe("Multiply identity and reconstruction", () => {
       ),
     ).toBeNull();
     expect(validateMultiplyRentals([], stored, account, market)).toBeNull();
+  });
+
+  it("keeps a position when the highest rental settles externally", () => {
+    const stored = { amount: 10n, size: 100n, index: 42n };
+    expect(
+      validateMultiplyRentals([rental(4n, "pump")], stored, account, market),
+    ).toBe("pump");
+    expect(
+      validateMultiplyRentals([rental(43n, "pump")], stored, account, market),
+    ).toBeNull();
+    const unrelated = {
+      ...rental(4n, "pump"),
+      openedAt: 11n,
+      maturity: 604811n,
+    };
+    expect(
+      validateMultiplyRentals(
+        [rental(42n, "pump"), unrelated],
+        stored,
+        account,
+        market,
+      ),
+    ).toBeNull();
+    expect(
+      validateMultiplyRentals(
+        [rental(4n, "pump")],
+        emptyMultiplyPosition,
+        account,
+        market,
+      ),
+    ).toBeNull();
   });
 
   it("uses the protocol's one-second minimum and rounds accrued Yield up", () => {
@@ -607,7 +640,7 @@ function swapFixture(input: SwapInput): SwapQuoteResult {
   const leg = encodeAbiParameters(
     parseAbiParameters("address,uint256,uint256,address[],bool,uint256[]"),
     [
-      input.swapper,
+      input.recipient ?? input.swapper,
       amount,
       exact ? maximum : minimum,
       [input.tokenIn, input.tokenOut],
@@ -681,10 +714,10 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       if (to !== executor || !data) return [];
       const decoded = decodeFunctionData({ abi: multiplyAbi, data });
       return decoded.functionName === "execute"
-        ? [{ i, order: decoded.args[0] }]
+        ? [{ i, order: decoded.args[0], transactions: decoded.args[1] }]
         : [];
     });
-    const { i, order } = executions.at(-1)!;
+    const { i, order, transactions } = executions.at(-1)!;
     const open = order.kind === multiplyKind.open;
     const reads: Hex[] = [
       encodeFunctionResult({
@@ -696,7 +729,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       encodeFunctionResult({
         abi: multiplyAbi,
         functionName: "positions",
-        result: open ? [order.amount, order.size, rent.id] : [0n, 0n, 0n],
+        result: positionWritten(transactions),
       }),
       balance(open && !pump ? 1_480_000n : 0n),
       balance(open ? (pump ? order.flashAmount - 10_000n : remaining) : 3n),
@@ -833,10 +866,56 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     ]);
     expect(prepared.order).toMatchObject({
       funding,
-      amount: cash + funding,
-      size: 2_780_000n,
       rentalCount: 1,
     });
+    expect(prepared.simulation.position).toEqual({
+      amount: cash + funding + held,
+      size: 2_780_000n,
+      index: rent.id,
+    });
+    const shifted = rent.id + 4n;
+    const receipt = {
+      status: "success",
+      logs: [
+        {
+          address: prepared.state.account,
+          topics: encodeEventTopics({
+            abi: safeAbi,
+            eventName: "ExecutionSuccess",
+            args: { txHash: prepared.authorization.safeTxHash },
+          }),
+          data: encodeAbiParameters(parseAbiParameters("uint256"), [0n]),
+        },
+        {
+          address: core,
+          topics: encodeEventTopics({
+            abi: protocolAbi,
+            eventName: "UseOpened",
+            args: { positionId: shifted, tickId: rent.tickId, user: account },
+          }),
+          data: encodeAbiParameters(
+            parseAbiParameters(
+              "uint64,uint256,uint256,uint256,uint256,uint256,uint256,address",
+            ),
+            [
+              0n,
+              rent.assetAmount,
+              rent.quotePrincipal,
+              rent.fullTermYieldAsset,
+              rent.closeFee,
+              rent.openedAt,
+              rent.maturity,
+              zeroAddress,
+            ],
+          ),
+        },
+      ],
+    } as TransactionReceipt;
+    expect(client.confirmOpen(prepared, receipt)).toEqual({
+      needsCorrection: true,
+      position: { ...prepared.simulation.position, index: shifted },
+    });
+
     const approval = prepared.preparation.find(
       ({ to }) => to === market.quoteToken,
     );
@@ -852,7 +931,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       position: prepared.simulation.position,
       closeReturn: 900_000n,
       remainingToken: 3n,
-      pnl: 900_000n - (cash + funding),
+      pnl: 900_000n - (cash + funding + held),
     });
     expect(simulate.mock.calls.at(-1)?.[0]).toMatchObject({
       stateOverrides: expect.arrayContaining([
@@ -915,7 +994,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     const mark = await player.markPlay(play);
     expect(mark).toMatchObject({
       returned: 1_499_999n,
-      pnl: 99_999n,
+      pnl: -1n,
       settled: false,
     });
     expect(price).toHaveBeenLastCalledWith(
@@ -936,7 +1015,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       quotedAt: Date.now(),
     }));
     await expect(player.markPlay(play)).resolves.toMatchObject({
-      pnl: -120_000n,
+      pnl: -220_000n,
     });
     expect(simulate).toHaveBeenCalledTimes(simulatedCalls);
     expect(quoteSwap).toHaveBeenCalledTimes(1);
@@ -953,7 +1032,9 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       usdcBalance: prepared.simulation.remainingUSD,
       tokenBalance: prepared.simulation.remainingToken,
     });
-    expect(liveClose.pnl).toBe(900_000n - (cash + funding));
+    expect(liveClose).toMatchObject({
+      pnl: 900_000n - (cash + funding + held),
+    });
 
     pump = true;
     quoteSwap.mockClear();
@@ -980,9 +1061,9 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     } as const;
     const pumpOpening = await client.quoteOpeningRoute(pumpInput, pumpSnapshot);
     const pumpPlan = await client.quoteMultiply(pumpOpening);
-    expect(pumpPlan.order).toMatchObject({
-      amount: cash + funding,
-      funding,
+    expect(pumpPlan.order.funding).toBe(funding);
+    expect(pumpPlan.simulation.position).toMatchObject({
+      amount: cash + funding + (held * 2_800_000n) / 2_690_000n,
       size: (2_790_000n * 2_800_000n) / 2_690_000n,
     });
     expect(
@@ -993,10 +1074,10 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       pumpSnapshot,
     );
     const unfundedPlan = await client.quoteMultiply(withoutFunding);
-    expect(unfundedPlan.order).toMatchObject({
-      amount: cash,
-      funding: 0n,
-    });
+    expect(unfundedPlan.order.funding).toBe(0n);
+    expect(unfundedPlan.simulation.position.amount).toBe(
+      cash + (held * 800_000n) / 690_000n,
+    );
     expect(unfundedPlan.preparation).not.toContainEqual(
       expect.objectContaining({ to: market.quoteToken }),
     );
@@ -1011,8 +1092,161 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     );
     const tokenOnlyPlan = await client.quoteMultiply(tokenOnly);
     expect(tokenOnlyPlan.opening.amount).toBe(0n);
-    expect(tokenOnlyPlan.order).toMatchObject({ amount: 1n, funding: 0n });
+    expect(tokenOnlyPlan.order.funding).toBe(0n);
+    expect(tokenOnlyPlan.simulation.position.amount).toBe(
+      (held * 100_000n) / 90_000n,
+    );
   } finally {
     Object.assign(deployment, original);
   }
+});
+
+function positionWritten(batch: Hex): readonly [bigint, bigint, bigint] {
+  for (let offset = 0; offset < (batch.length - 2) / 2;) {
+    const dataStart = offset + 85;
+    offset =
+      dataStart + Number(BigInt(sliceHex(batch, offset + 53, dataStart)));
+    const data = sliceHex(batch, dataStart, offset);
+    try {
+      const decoded = decodeFunctionData({ abi: multiplyAbi, data });
+      if (decoded.functionName === "setPosition") return decoded.args;
+    } catch {
+      // Calls to other contracts have different selectors.
+    }
+  }
+  throw new Error("Missing signed metadata update");
+}
+
+describe("Multiply direct recovery", () => {
+  it.each([
+    { usdc: 10n, token: 0n, metadata: false, swap: false },
+    { usdc: 0n, token: 30n, metadata: false, swap: false },
+    { usdc: 10n, token: 30n, metadata: true, swap: true },
+    { usdc: 0n, token: 0n, metadata: true, swap: false },
+  ])(
+    "recovers USD $usdc and token $token with metadata $metadata and swap $swap",
+    async ({ usdc, token, metadata, swap }) => {
+      const executor = "0x1111111111111111111111111111111111111111";
+      const code = "0x60006000";
+      const state: MultiplyState = {
+        account,
+        owner,
+        market,
+        nonce: 2n,
+        deployed: true,
+        block: {
+          number: 10n,
+          timestamp: BigInt(Math.floor(Date.now() / 1000)),
+        } as MultiplyState["block"],
+        usdcBalance: usdc,
+        tokenBalance: token,
+        rentals: [],
+        position: metadata
+          ? { amount: 0n, size: 5n, index: 900n }
+          : emptyMultiplyPosition,
+        side: null,
+        maturity: null,
+        valid: false,
+      };
+      const encodeBalance = (result: bigint) =>
+        encodeFunctionResult({
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          result,
+        });
+      const direct = swap ? 0n : token;
+      const output = swap ? 33n : 0n;
+      const simulateCalls = vi.fn(async (...[]: [{ calls: SafeCall[] }]) => ({
+        results: [
+          encodeBalance(100n),
+          encodeBalance(100n),
+          encodeFunctionResult({
+            abi: safeAbi,
+            functionName: "execTransaction",
+            result: true,
+          }),
+          encodeBalance(100n + usdc + output),
+          encodeBalance(100n + direct),
+          encodeBalance(0n),
+          encodeBalance(0n),
+        ].map((data) => ({ status: "success", gasUsed: 1n, data })),
+      }));
+      const runtime = safeRuntime.contracts as Record<string, Hex>;
+      const sdk = {
+        chainId: 8453,
+        verifyDeployment: vi.fn(),
+        publicClient: {
+          getChainId: async () => 8453,
+          getCode: async ({ address }: { address: Address }) =>
+            address === executor ? code : runtime[address.toLowerCase()],
+          readContract: async () => market.quoteToken,
+          simulateCalls,
+        },
+      } as unknown as EthereumClient;
+      const quote = vi.fn(async (input: SwapInput) => {
+        if (!swap) throw new Error("Swap unavailable");
+        return swapFixture(input);
+      });
+      const client = new MultiplyClient(sdk, market, quote);
+      const latest = vi.spyOn(client, "readMultiply").mockResolvedValue(state);
+      const deployment = multiplyDeployments.chains[8453];
+      const original = { ...deployment };
+      Object.assign(
+        deployment,
+        metadata
+          ? { multiply: executor, codeHash: keccak256(code) }
+          : { multiply: null, codeHash: null },
+      );
+      try {
+        const plan = await client.prepareClose(owner);
+        if (plan.kind !== "recover")
+          throw new Error("Expected direct recovery");
+        expect(plan.directToken).toBe(direct);
+        expect(plan.simulation).toMatchObject({
+          returnAmount: usdc + output,
+          returnedToken: direct,
+        });
+        expect(plan.minimumReturn).toBe(
+          usdc + (swap ? minimumSwapOutput(token, 0.5) : 0n),
+        );
+        if (token)
+          expect(quote).toHaveBeenCalledWith(
+            expect.objectContaining({ swapper: account, recipient: owner }),
+            undefined,
+          );
+        const [, , safeCall] = simulateCalls.mock.calls[0][0].calls;
+        expect(safeCall.to).toBe(account);
+        const decoded = decodeFunctionData({
+          abi: safeAbi,
+          data: safeCall.data,
+        });
+        expect(decoded.functionName).toBe("execTransaction");
+        if (decoded.functionName === "execTransaction" && metadata) {
+          const batch = decodeFunctionData({
+            abi: parseAbi(["function multiSend(bytes)"]),
+            data: decoded.args[2],
+          });
+          expect(positionWritten(batch.args[0])).toEqual([0n, 0n, 0n]);
+        }
+        const submission = await client.prepareSubmission(plan);
+        await submission.revalidate();
+        const signTypedData = vi.fn().mockResolvedValue(`0x${"1".repeat(130)}`);
+        await submission.calls(
+          { signTypedData } as unknown as WalletClient,
+          false,
+        );
+        expect(signTypedData).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: expect.objectContaining({ nonce: state.nonce }),
+          }),
+        );
+        latest.mockResolvedValue({ ...state, rentals: [rental(42n, "dump")] });
+        await expect(submission.revalidate()).rejects.toThrow(
+          "outstanding rentals",
+        );
+      } finally {
+        Object.assign(deployment, original);
+      }
+    },
+  );
 });

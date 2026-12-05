@@ -127,6 +127,7 @@ export class UniswapClient {
     const now = (this.options.now ?? Date.now)();
     const input = parseSwapInput(value, now);
     const tradeType = input.tradeType ?? SwapTradeType.ExactInput;
+    const recipient = input.recipient ?? input.swapper;
     const source = { generatePermitAsTransaction: true, permitAmount: "EXACT" };
     const response = await this.post("quote", {
       type: tradeType,
@@ -136,7 +137,7 @@ export class UniswapClient {
       tokenOut: input.tokenOut,
       amount: input.amount,
       swapper: input.swapper,
-      recipient: input.swapper,
+      recipient,
       slippageTolerance: input.slippage,
       // Search all supported AMM versions, excluding signature-based UniswapX.
       routingPreference: "BEST_PRICE",
@@ -155,7 +156,7 @@ export class UniswapClient {
       !same(from.token, input.tokenIn) ||
       (input.tradeType ? to.amount : from.amount) !== input.amount ||
       !same(to.token, input.tokenOut) ||
-      !same(to.recipient, input.swapper) ||
+      !same(to.recipient, recipient) ||
       quote.slippage !== input.slippage
     )
       throw new SwapError("Mismatched quote", 502);
@@ -177,7 +178,7 @@ export class UniswapClient {
     const output = record(quote.aggregatedOutputs[0]);
     if (
       !same(output.token, input.tokenOut) ||
-      !same(output.recipient, input.swapper) ||
+      !same(output.recipient, recipient) ||
       output.fee ||
       output.bps !== 10000 ||
       output.amount !== amountOut

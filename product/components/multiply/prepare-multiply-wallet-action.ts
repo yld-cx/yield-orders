@@ -19,30 +19,35 @@ export async function prepareMultiplyWalletAction(
   { quote, token }: MultiplyDisplayTokens,
   onReceipt: (receipt: TransactionReceipt) => void,
 ): Promise<PreparedWalletAction> {
-  const { state, order, simulation } = plan;
+  const { state, simulation } = plan;
   const isOpen = plan.kind === "open";
-  const position = isOpen ? simulation.position : state.position;
-  const positionAmount = isOpen ? plan.opening.amount : position.amount;
   const maturity = isOpen
-    ? simulation.timestamp + MULTIPLY_TERM
+    ? plan.simulation.timestamp + MULTIPLY_TERM
     : state.maturity;
   const nativeCurrency = getNetwork(state.market.network).chain.nativeCurrency;
   const [gasPrice, submission] = await Promise.all([
     client.sdk.publicClient.getGasPrice().catch(() => undefined),
     client.prepareSubmission(plan),
   ]);
-  const details: { label: string; value: string }[] = [
-    {
-      label: isOpen
-        ? text.walletFunding
-        : MULTIPLY_TEXT.position.initialAmount,
-      value: formatMultiplyMoney(positionAmount, quote.decimals),
-    },
-    {
-      label: MULTIPLY_TEXT.position.size,
-      value: formatMultiplyMoney(position.size, quote.decimals),
-    },
-  ];
+  const details: { label: string; value: string }[] = [];
+  if (plan.kind !== "recover") {
+    const position = isOpen ? plan.simulation.position : state.position;
+    details.push(
+      {
+        label: isOpen
+          ? text.walletFunding
+          : MULTIPLY_TEXT.position.initialAmount,
+        value: formatMultiplyMoney(
+          isOpen ? plan.opening.amount : position.amount,
+          quote.decimals,
+        ),
+      },
+      {
+        label: MULTIPLY_TEXT.position.size,
+        value: formatMultiplyMoney(position.size, quote.decimals),
+      },
+    );
+  }
   if (isOpen) {
     const asset = plan.opening.input.side === "pump" ? quote : token;
     details.push({
@@ -52,8 +57,16 @@ export async function prepareMultiplyWalletAction(
   } else {
     details.push({
       label: text.minimumReturn(quote.symbol),
-      value: formatMultiplyMoney(order.minimumReturn, quote.decimals),
+      value: formatMultiplyMoney(
+        plan.kind === "recover" ? plan.minimumReturn : plan.order.minimumReturn,
+        quote.decimals,
+      ),
     });
+    if (plan.kind === "recover" && plan.directToken > 0n)
+      details.push({
+        label: MULTIPLY_TEXT.position.received(token.symbol),
+        value: amountText(plan.directToken, token.decimals),
+      });
   }
   if (maturity)
     details.push({
@@ -74,7 +87,9 @@ export async function prepareMultiplyWalletAction(
     details,
     explanation: isOpen
       ? text.openExplanation
-      : text.closeExplanation(quote.symbol),
+      : plan.kind === "recover"
+        ? "Recover available assets from your Position Account and clear its position metadata."
+        : text.closeExplanation(quote.symbol),
     onReceipt,
   };
 }

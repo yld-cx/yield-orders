@@ -230,6 +230,12 @@ function walletRecipient(recipient: Address, wallet: Address) {
   return same(recipient, wallet) || same(recipient, senderRecipient);
 }
 
+function swapRecipient(recipient: Address, input: SwapInput) {
+  return input.recipient && !same(input.recipient, input.swapper)
+    ? same(recipient, input.recipient) && !same(recipient, senderRecipient)
+    : walletRecipient(recipient, input.swapper);
+}
+
 function validateV4Pool(
   fee: number,
   tickSpacing: number,
@@ -352,7 +358,11 @@ function validateV4Swap(data: Hex, input: SwapInput) {
         currencyAndAmount,
         payout,
       );
-      if (!same(currency, input.tokenOut) || (output && minimumTaken > amount))
+      if (
+        !swapRecipient(senderRecipient, input) ||
+        !same(currency, input.tokenOut) ||
+        (output && minimumTaken > amount)
+      )
         throw invalid();
       if (!output && minimumTaken > limit) limit = minimumTaken;
       break;
@@ -361,7 +371,7 @@ function validateV4Swap(data: Hex, input: SwapInput) {
       const [currency, recipient, taken] = decodeCanonical(take, payout);
       if (
         !same(currency, input.tokenOut) ||
-        !walletRecipient(recipient, input.swapper) ||
+        !swapRecipient(recipient, input) ||
         taken !== openDelta
       )
         throw invalid();
@@ -394,7 +404,7 @@ function validateLegacySwap(command: string, data: Hex, input: SwapInput) {
   const first = currencies[0];
   const last = currencies.at(-1);
   if (
-    !walletRecipient(recipient, input.swapper) ||
+    !swapRecipient(recipient, input) ||
     !payerIsUser ||
     amount <= 0n ||
     minimum <= 0n ||
@@ -517,6 +527,7 @@ export function validateExactOutputSwap(
   const maxInput = BigInt(quote.maximumAmountIn ?? 0);
   if (
     input.tradeType !== SwapTradeType.ExactOutput ||
+    input.recipient !== undefined ||
     !same(quote.swapper, input.swapper) ||
     quote.chainId !== input.chainId ||
     quote.routeVersion !== ROUTE_VERSION ||

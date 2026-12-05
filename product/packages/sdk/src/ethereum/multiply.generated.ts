@@ -32,37 +32,6 @@ export const multiplyAbi = [
         type: "address",
       },
       {
-        indexed: false,
-        internalType: "uint256",
-        name: "amount",
-        type: "uint256",
-      },
-      {
-        indexed: false,
-        internalType: "uint256",
-        name: "size",
-        type: "uint256",
-      },
-      {
-        indexed: false,
-        internalType: "uint256",
-        name: "index",
-        type: "uint256",
-      },
-    ],
-    name: "Opened",
-    type: "event",
-  },
-  {
-    anonymous: false,
-    inputs: [
-      {
-        indexed: true,
-        internalType: "address",
-        name: "account",
-        type: "address",
-      },
-      {
         indexed: true,
         internalType: "address",
         name: "owner",
@@ -129,8 +98,6 @@ export const multiplyAbi = [
           { internalType: "uint256", name: "flashAmount", type: "uint256" },
           { internalType: "uint256", name: "funding", type: "uint256" },
           { internalType: "uint256", name: "minimumReturn", type: "uint256" },
-          { internalType: "uint128", name: "amount", type: "uint128" },
-          { internalType: "uint128", name: "size", type: "uint128" },
           { internalType: "uint16", name: "rentalCount", type: "uint16" },
           {
             internalType: "enum YieldMultiply.Kind",
@@ -159,8 +126,6 @@ export const multiplyAbi = [
           { internalType: "uint256", name: "flashAmount", type: "uint256" },
           { internalType: "uint256", name: "funding", type: "uint256" },
           { internalType: "uint256", name: "minimumReturn", type: "uint256" },
-          { internalType: "uint128", name: "amount", type: "uint128" },
-          { internalType: "uint128", name: "size", type: "uint128" },
           { internalType: "uint16", name: "rentalCount", type: "uint16" },
           {
             internalType: "enum YieldMultiply.Kind",
@@ -203,6 +168,17 @@ export const multiplyAbi = [
   },
   {
     inputs: [
+      { internalType: "uint128", name: "amount", type: "uint128" },
+      { internalType: "uint128", name: "size", type: "uint128" },
+      { internalType: "uint256", name: "index", type: "uint256" },
+    ],
+    name: "setPosition",
+    outputs: [],
+    stateMutability: "nonpayable",
+    type: "function",
+  },
+  {
+    inputs: [
       {
         components: [
           { internalType: "address", name: "account", type: "address" },
@@ -212,8 +188,6 @@ export const multiplyAbi = [
           { internalType: "uint256", name: "flashAmount", type: "uint256" },
           { internalType: "uint256", name: "funding", type: "uint256" },
           { internalType: "uint256", name: "minimumReturn", type: "uint256" },
-          { internalType: "uint128", name: "amount", type: "uint128" },
-          { internalType: "uint128", name: "size", type: "uint128" },
           { internalType: "uint16", name: "rentalCount", type: "uint16" },
           {
             internalType: "enum YieldMultiply.Kind",
@@ -249,9 +223,9 @@ export const multiplyDeployments = {
     "8453": {
       usdToken: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
       usdSymbol: "USDC",
-      multiply: "0xe327da34b0e50728c5d0fcf54c3a0b9bcbc6d090",
+      multiply: "0x78baca79880da0e43c48ffd73cd5a4f260c19061",
       codeHash:
-        "0x82e030b463e3c406d08491fffea2e0df7227eed1745877943bc8ced53b5c16ea",
+        "0x4e7b29867ade8790b09e454b0acdd5c84bac7ca3ea7753a8947affcd2170d461",
     },
   },
 } as const;

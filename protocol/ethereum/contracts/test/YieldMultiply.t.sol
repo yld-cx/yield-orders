@@ -235,8 +235,6 @@ contract YieldMultiplyTest {
         uint256 stable = usdc.balanceOf(address(safe));
         uint256 asset = token.balanceOf(address(safe));
         e.funding = stable >= 100 ? 0 : 100 - stable;
-        e.amount = uint128(stable + e.funding + asset);
-        e.size = uint128(long ? 1000 + asset : received);
         e.rentalCount = two ? 2 : 1;
         e.flashAmount = 900;
         bytes memory trade = long ? swap(usdc, token, 1000, received) : swap(token, usdc, 1000, received);
@@ -254,8 +252,17 @@ contract YieldMultiplyTest {
         );
         calls = bytes.concat(
             entry(address(multiply), abi.encodeCall(multiply.confirmBalance, (address(token), asset))),
-            long ? bytes.concat(trade, rentals) : bytes.concat(rentals, trade)
+            long ? bytes.concat(trade, rentals) : bytes.concat(rentals, trade),
+            metadata(
+                uint128(stable + e.funding + asset),
+                uint128(long ? 1000 + asset : received),
+                yld.nextPositionId() + e.rentalCount - 1
+            )
         );
+    }
+
+    function metadata(uint128 amount, uint128 size, uint256 index) private view returns (bytes memory) {
+        return entry(address(multiply), abi.encodeCall(multiply.setPosition, (amount, size, index)));
     }
 
     function closePump(YieldMultiply.Execution memory e, uint256 receive_) private view returns (bytes memory) {
@@ -271,7 +278,8 @@ contract YieldMultiplyTest {
                 approval(address(usdc), address(yld), e.flashAmount),
                 entry(address(yld), abi.encodeCall(yld.multicall, (repayments))),
                 approval(address(usdc), address(yld), 0),
-                swap(token, usdc, locked + token.balanceOf(address(safe)), receive_)
+                swap(token, usdc, locked + token.balanceOf(address(safe)), receive_),
+                metadata(0, 0, 0)
             );
     }
 
@@ -323,7 +331,8 @@ contract YieldMultiplyTest {
             swap(usdc, token, 1020, 1001),
             approval(address(token), address(yld), 1001),
             entry(address(yld), abi.encodeCall(yld.repay, (index, 1))),
-            approval(address(token), address(yld), 0)
+            approval(address(token), address(yld), 0),
+            metadata(0, 0, 0)
         );
         authorize(close, calls);
         require(multiply.execute(close, calls, hex"01") == 111, "actual payout");
@@ -359,16 +368,74 @@ contract YieldMultiplyTest {
         expectFailure(e, calls, hex"01");
     }
 
-    function testIndexUsesAccountRentalsWhenAnUnrelatedRentalIsCreatedLater() external {
+    function testMetadataIsolation() external {
+        multiply.setPosition(7, 11, type(uint256).max);
+        safe.direct(address(multiply), abi.encodeCall(multiply.setPosition, (0, 5, 0)));
+        (uint128 amount, uint128 size, uint256 index) = multiply.positions(address(safe));
+        require(amount == 0 && size == 5 && index == 0, "arbitrary metadata");
+        multiply.setPosition(2, 0, 3);
+        (amount, size, index) = multiply.positions(address(this));
+        require(amount == 2 && size == 0 && index == 3, "update own metadata");
+        multiply.setPosition(0, 0, 0);
+        (amount, size, index) = multiply.positions(address(this));
+        require(amount == 0 && size == 0 && index == 0, "clear own metadata");
+        (, size, ) = multiply.positions(address(safe));
+        require(size == 5, "isolated metadata");
+    }
+
+    function testConcurrentRentalDoesNotChangeSignedMetadata() external {
         (YieldMultiply.Execution memory e, bytes memory calls) = opening(true, false, 900);
-        calls = bytes.concat(
-            calls,
-            entry(address(router), abi.encodeCall(router.rent, (yld, token, pump, e.deadline)))
-        );
+        router.rent(yld, token, pump, e.deadline);
         authorize(e, calls);
         multiply.execute(e, calls, hex"01");
         (, , uint256 index) = multiply.positions(address(safe));
         require(index == 1 && yld.nextPositionId() == 3, "account index");
+        require(yld.getPosition(2).user == address(safe), "different actual rental ID");
+        safe.direct(address(multiply), abi.encodeCall(multiply.setPosition, (100, 1000, 2)));
+        (, , index) = multiply.positions(address(safe));
+        require(index == 2, "owner correction");
+    }
+
+    function testFinancialExecutionWithMissingAndIncorrectMetadata() external {
+        (YieldMultiply.Execution memory e, bytes memory calls) = opening(true, false, 902);
+        e.rentalCount = 2;
+        authorize(e, calls);
+        expectFailure(e, calls, hex"01");
+        (uint128 amount, , ) = multiply.positions(address(safe));
+        require(amount == 0 && safe.nonce() == 0 && yld.nextPositionId() == 1, "rental count rollback");
+
+        calls = bytes.concat(calls, metadata(0, 0, 0));
+        e.rentalCount = 1;
+        authorize(e, calls);
+        multiply.execute(e, calls, hex"01");
+        (amount, , ) = multiply.positions(address(safe));
+        require(amount == 0, "open with empty metadata");
+
+        e = order(YieldMultiply.Kind.Close);
+        authorize(e, "");
+        expectFailure(e, "", hex"01");
+        vm.warp(yld.getPosition(1).maturity);
+        e = order(YieldMultiply.Kind.Close);
+        calls = bytes.concat(metadata(3, 0, 888), entry(address(yld), abi.encodeCall(yld.close, (1))));
+        authorize(e, calls);
+        require(multiply.execute(e, calls, hex"01") == 0, "close without metadata");
+        uint256 index;
+        (amount, , index) = multiply.positions(address(safe));
+        require(amount == 3 && index == 888, "executor ignores incorrect metadata");
+    }
+
+    function testCloseAfterHighestRentalSettlesExternally() external {
+        (YieldMultiply.Execution memory e, bytes memory calls) = opening(true, true, 902);
+        authorize(e, calls);
+        multiply.execute(e, calls, hex"01");
+        vm.warp(yld.getPosition(2).maturity);
+        yld.close(2);
+        require(yld.getUsePositions(address(safe), 0, 3).length == 1, "one rental remains");
+        e = order(YieldMultiply.Kind.Close);
+        calls = bytes.concat(entry(address(yld), abi.encodeCall(yld.close, (1))), metadata(0, 0, 0));
+        authorize(e, calls);
+        require(multiply.execute(e, calls, hex"01") == 0, "settled remainder");
+        require(yld.getUsePositions(address(safe), 0, 3).length == 0, "all rentals cleared");
     }
 
     function testUnauthorizedAndChangedContext() external {
@@ -443,22 +510,21 @@ contract YieldMultiplyTest {
         (YieldMultiply.Execution memory e, ) = opening(true, false, 900);
         token.mint(address(safe), 905);
         usdc.mint(address(safe), 9);
-        e.amount = 914;
-        e.size = 905;
         e.funding = 0;
         e.flashAmount = 0;
         bytes memory calls = bytes.concat(
             approval(address(token), address(yld), 900),
             entry(address(yld), abi.encodeCall(yld.use, (pump, 900, 100, e.deadline, address(0)))),
             approval(address(token), address(yld), 0),
-            entry(address(usdc), abi.encodeCall(IERC20.transfer, (address(this), 909)))
+            entry(address(usdc), abi.encodeCall(IERC20.transfer, (address(this), 909))),
+            metadata(914, 905, yld.nextPositionId())
         );
         authorize(e, calls);
         multiply.execute(e, calls, hex"01");
         (, , uint256 index) = multiply.positions(address(safe));
         vm.warp(yld.getPosition(index).maturity);
         e = order(YieldMultiply.Kind.Close);
-        calls = entry(address(yld), abi.encodeCall(yld.close, (index)));
+        calls = bytes.concat(entry(address(yld), abi.encodeCall(yld.close, (index))), metadata(0, 0, 0));
         authorize(e, calls);
         require(multiply.execute(e, calls, hex"01") == 0, "zero payout");
         (uint128 amount, , ) = multiply.positions(address(safe));
@@ -473,7 +539,11 @@ contract YieldMultiplyTest {
         vm.warp(yld.getPosition(index).maturity);
         e = order(YieldMultiply.Kind.Close);
         e.minimumReturn = 5;
-        calls = bytes.concat(entry(address(yld), abi.encodeCall(yld.close, (index))), swap(token, usdc, 2, 4));
+        calls = bytes.concat(
+            entry(address(yld), abi.encodeCall(yld.close, (index))),
+            swap(token, usdc, 2, 4),
+            metadata(0, 0, 0)
+        );
         authorize(e, calls);
         expectFailure(e, calls, hex"01");
         require(token.balanceOf(address(safe)) == 2, "atomic rollback");

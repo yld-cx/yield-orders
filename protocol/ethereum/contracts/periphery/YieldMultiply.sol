@@ -43,9 +43,13 @@ contract YieldMultiply {
         Close
     }
 
+    /// @dev Position metadata by the owning account.
     struct MultiplyPosition {
+        /// Initial committed capital in raw USD token units.
         uint128 amount;
+        /// Initial exposure in raw USD token units.
         uint128 size;
+        /// Highest rental ID associated with the opening.
         uint256 index;
     }
 
@@ -57,8 +61,6 @@ contract YieldMultiply {
         uint256 flashAmount;
         uint256 funding;
         uint256 minimumReturn;
-        uint128 amount;
-        uint128 size;
         uint16 rentalCount;
         Kind kind;
     }
@@ -77,7 +79,6 @@ contract YieldMultiply {
     error SafeExecutionFailed();
     error MinimumReturn();
 
-    event Opened(address indexed account, uint256 amount, uint256 size, uint256 index);
     event Paid(address indexed account, address indexed owner, uint256 amount);
 
     address private constant SENTINEL = address(1);
@@ -118,6 +119,11 @@ contract YieldMultiply {
         MULTISEND_HASH = multiSend.codehash;
     }
 
+    /// @notice Set the caller's position metadata. Pass all zeros to clear it.
+    function setPosition(uint128 amount, uint128 size, uint256 index) external {
+        positions[msg.sender] = MultiplyPosition(amount, size, index);
+    }
+
     function contextHash(Execution calldata order) public view returns (bytes32) {
         return keccak256(abi.encode(block.chainid, address(this), address(USDC), order));
     }
@@ -142,22 +148,8 @@ contract YieldMultiply {
         uint256 accountBalance = USDC.balanceOf(order.account);
         bool hasRentals = YLD.getUsePositions(order.account, 0, 1).length != 0;
         if (order.kind == Kind.Open) {
-            if (
-                order.amount == 0 ||
-                order.size == 0 ||
-                order.rentalCount == 0 ||
-                order.minimumReturn != 0 ||
-                order.amount < accountBalance + order.funding ||
-                hasRentals
-            ) revert InvalidExecution();
-        } else if (
-            !hasRentals ||
-            positions[order.account].amount == 0 ||
-            order.funding != 0 ||
-            order.amount != 0 ||
-            order.size != 0 ||
-            order.rentalCount != 0
-        ) {
+            if (order.rentalCount == 0 || order.minimumReturn != 0 || hasRentals) revert InvalidExecution();
+        } else if (!hasRentals || order.funding != 0 || order.rentalCount != 0) {
             revert InvalidExecution();
         }
 
@@ -280,13 +272,8 @@ contract YieldMultiply {
         if (order.flashAmount != 0) USDC.safeTransferFrom(order.account, address(this), order.flashAmount);
 
         if (order.kind == Kind.Open) {
-            uint256[] memory ids = YLD.getUsePositions(order.account, 0, uint256(order.rentalCount) + 1);
-            if (ids.length != order.rentalCount) revert InvalidExecution();
-            uint256 index;
-            for (uint256 i; i < ids.length; ++i) if (ids[i] > index) index = ids[i];
-            if (index == 0 || YLD.getPosition(index).user != order.account) revert InvalidExecution();
-            positions[order.account] = MultiplyPosition(order.amount, order.size, index);
-            emit Opened(order.account, order.amount, order.size, index);
+            if (YLD.getUsePositions(order.account, 0, uint256(order.rentalCount) + 1).length != order.rentalCount)
+                revert InvalidExecution();
             return;
         }
 
@@ -298,7 +285,6 @@ contract YieldMultiply {
             USDC.safeTransferFrom(order.account, order.owner, available);
             if (USDC.balanceOf(order.owner) != before + available) revert BalanceInvariant();
         }
-        delete positions[order.account];
         payout = available;
         emit Paid(order.account, order.owner, available);
     }

@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
 import {
   pairIdFor,
+  multiplyAbi,
+  multiplyMarket,
+  multiplyNetwork,
+  predictPositionAccount,
   priceAtTick,
   Q128,
   resolverChainConfig,
@@ -12,7 +16,9 @@ import {
   encodeFunctionResult,
   erc20Abi,
   multicall3Abi,
+  padHex,
   toFunctionSelector,
+  zeroHash,
   type Address,
   type Hex,
 } from "viem";
@@ -20,6 +26,8 @@ import { multiplyPath } from "../../lib/multiply-route";
 import { protocolAbi } from "../../packages/sdk/src/ethereum/abi";
 import { morphoDeployments } from "../../packages/sdk/src/ethereum/multiply.generated";
 import { tokenFixture } from "./token-fixtures";
+import { safeAbi, safeDeployment } from "@yld-cx/sdk/safe";
+import safeRuntime from "../fixtures/safe-runtime.json" with { type: "json" };
 
 const weth = resolverChainConfig[8453].wrappedNative;
 const path = multiplyPath("base", weth);
@@ -29,12 +37,176 @@ const pumpTick = tickIdFor(pairId, 1, 12_800, 7);
 const dumpTick = tickIdFor(pairId, 0, 12_800, 7);
 const tickPrice = priceAtTick(12_800);
 const tickSelector = toFunctionSelector("getTick(uint256)");
+const executor = multiplyNetwork(8453).multiply;
+
+test("offers Close for a settled Position Safe with balances and no metadata", async ({
+  page,
+}) => {
+  const owner = "0x00000000000000000000000000000000000000a1";
+  const account = predictPositionAccount(owner, multiplyMarket("base", weth));
+  const read = (to: Address, data: Hex): Hex => {
+    if (to.toLowerCase() === executor?.toLowerCase())
+      return encodeFunctionResult({
+        abi: multiplyAbi,
+        functionName: "positions",
+        result: [0n, 0n, 0n],
+      });
+    if (to.toLowerCase() === account.toLowerCase()) {
+      const { functionName, args } = decodeFunctionData({ abi: safeAbi, data });
+      switch (functionName) {
+        case "getOwners":
+          return encodeFunctionResult({
+            abi: safeAbi,
+            functionName,
+            result: [owner],
+          });
+        case "getThreshold":
+          return encodeFunctionResult({
+            abi: safeAbi,
+            functionName,
+            result: 1n,
+          });
+        case "getModulesPaginated":
+          return encodeFunctionResult({
+            abi: safeAbi,
+            functionName,
+            result: [[], "0x0000000000000000000000000000000000000001"],
+          });
+        case "getStorageAt":
+          return encodeFunctionResult({
+            abi: safeAbi,
+            functionName,
+            result:
+              args[0] === 0n
+                ? padHex(safeDeployment.singleton, { size: 32 })
+                : zeroHash,
+          });
+        case "nonce":
+          return encodeFunctionResult({
+            abi: safeAbi,
+            functionName,
+            result: 1n,
+          });
+        default:
+          throw new Error(`Unexpected Safe read ${functionName}`);
+      }
+    }
+    if (data.startsWith("0x82ad56cb")) {
+      const { functionName, args } = decodeFunctionData({
+        abi: multicall3Abi,
+        data,
+      });
+      if (functionName !== "aggregate3")
+        throw new Error("Unexpected multicall");
+      return encodeFunctionResult({
+        abi: multicall3Abi,
+        functionName: "aggregate3",
+        result: args[0].map(({ target, callData }) => {
+          try {
+            return { success: true, returnData: read(target, callData) };
+          } catch {
+            return { success: false, returnData: "0x" as const };
+          }
+        }),
+      });
+    }
+    if (data.startsWith("0x70a08231")) {
+      const { functionName, args } = decodeFunctionData({
+        abi: erc20Abi,
+        data,
+      });
+      if (functionName !== "balanceOf")
+        throw new Error("Unexpected balance read");
+      const [holder] = args;
+      return encodeFunctionResult({
+        abi: erc20Abi,
+        functionName: "balanceOf",
+        result:
+          holder.toLowerCase() === account.toLowerCase() &&
+          to.toLowerCase() === usdc
+            ? 7_000_000n
+            : 0n,
+      });
+    }
+    const { functionName } = decodeFunctionData({ abi: protocolAbi, data });
+    if (functionName === "getUsePositions")
+      return encodeFunctionResult({
+        abi: protocolAbi,
+        functionName,
+        result: [],
+      });
+    if (functionName === "getPair")
+      return encodeFunctionResult({
+        abi: protocolAbi,
+        functionName,
+        result: [pairId, weth, usdc, false],
+      });
+    throw new Error(`Unexpected ABI read ${functionName}`);
+  };
+  await page.route(/https:\/\/mainnet\.base\.org\/?$/, async (route) => {
+    const payload = route.request().postDataJSON();
+    const respond = ({
+      id,
+      method,
+      params,
+    }: {
+      id: number;
+      method: string;
+      params: [{ to: Address; data: Hex } | Address];
+    }) => {
+      const [input] = params ?? [];
+      try {
+        const result =
+          method === "eth_call" && typeof input === "object"
+            ? read(input.to, input.data)
+            : method === "eth_getCode"
+              ? typeof input === "string" &&
+                input.toLowerCase() === account.toLowerCase()
+                ? safeRuntime.proxy
+                : "0x"
+              : method === "eth_getBlockByNumber"
+                ? {
+                    number: "0x2000000",
+                    timestamp: `0x${Math.floor(Date.now() / 1000).toString(16)}`,
+                  }
+                : "0x2105";
+        return { jsonrpc: "2.0", id, result };
+      } catch {
+        return {
+          jsonrpc: "2.0",
+          id,
+          error: { code: 3, message: "Execution reverted", data: "0x" },
+        };
+      }
+    };
+    await route.fulfill({
+      json: Array.isArray(payload) ? payload.map(respond) : respond(payload),
+    });
+  });
+  await page.route(/(?:https:\/\/md\.yld\.cx|\/api\/md)\/tokens\?/, (route) =>
+    route.fulfill({ json: { tokens: [] } }),
+  );
+  await page.goto(`${path}?spy=${owner}`, { waitUntil: "domcontentloaded" });
+  const multiply = page.getByRole("region", { name: "Multiply" });
+  await expect(multiply.getByText("Remaining USDC")).toBeVisible();
+  await expect(multiply.getByText("$7", { exact: true })).toBeVisible();
+  await expect(
+    multiply.getByRole("button", { name: "Close", exact: true }),
+  ).toBeEnabled();
+  await expect(
+    multiply.getByText("Position size", { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    multiply.getByRole("group", { name: "Additional funding" }),
+  ).toHaveCount(0);
+});
 
 for (const pairExists of [true, false]) {
-  test(`discovers liquidity and prepares opening actions before enabling them (${pairExists ? "existing pair" : "missing pair"})`, async ({
-    page,
-    isMobile,
-  }) => {
+  const marketState = pairExists ? "existing pair" : "missing pair";
+  const behavior = executor
+    ? "discovers liquidity and prepares opening actions before enabling them"
+    : "disables opening until an executor is deployed";
+  test(`${behavior} (${marketState})`, async ({ page, isMobile }) => {
     const tickBatches: number[] = [];
     const firstTicks: bigint[] = [];
     let pumpSupply = 30_000_000n;
@@ -213,6 +385,20 @@ for (const pairExists of [true, false]) {
       });
     });
     await page.goto("/multiply", { waitUntil: "domcontentloaded" });
+    if (!executor) {
+      releaseRpc();
+      releaseQuote();
+      releaseObsoleteQuote();
+      await expect(
+        page.getByText("Execution preview unavailable on this network"),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Pump 📈" }),
+      ).toBeDisabled();
+      expect(tickBatches).toEqual([]);
+      expect(swapAmounts).toEqual([]);
+      return;
+    }
     try {
       await expect(page.getByText("Loading liquidity…")).toBeVisible();
     } finally {

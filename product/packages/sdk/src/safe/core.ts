@@ -229,10 +229,9 @@ export function safeOwnerExecution(
   account: Address,
   owner: Address,
   calls: readonly SafeCall[],
+  signature = concatHex([padHex(owner, { size: 32 }), zeroHash, "0x01"]),
 ) {
   const { to, value, data, operation } = safeBatch(calls);
-  // A prevalidated signature is accepted when the Safe sees that owner as msg.sender.
-  const signature = concatHex([padHex(owner, { size: 32 }), zeroHash, "0x01"]);
   return {
     to: account,
     value: 0n,
@@ -270,6 +269,7 @@ export function assertSafeExecutionResult(data: Hex | undefined) {
 export function assertSafeExecution(
   receipt: TransactionReceipt,
   account: Address,
+  expectedHash?: Hex,
 ) {
   const events = parseEventLogs({
     abi: safeAbi,
@@ -281,7 +281,8 @@ export function assertSafeExecution(
   if (
     receipt.status !== "success" ||
     events.length !== 1 ||
-    events[0].eventName !== "ExecutionSuccess"
+    events[0].eventName !== "ExecutionSuccess" ||
+    (expectedHash !== undefined && events[0].args.txHash !== expectedHash)
   )
     throw new Error("Safe transaction execution failed");
 }

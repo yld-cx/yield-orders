@@ -16,6 +16,8 @@ export interface SwapInput {
   tokenOut: Address;
   amount: string;
   swapper: Address;
+  /** Exact-input output recipient. Defaults to the swapper. */
+  recipient?: Address;
   slippage: number;
   deadline?: number;
   tradeType?: typeof SwapTradeType.ExactOutput;
@@ -116,6 +118,7 @@ export function parseSwapInput(value: unknown, now = Date.now()): SwapInput {
           "tokenOut",
           "amount",
           "swapper",
+          "recipient",
           "slippage",
           "deadline",
           "tradeType",
@@ -133,6 +136,8 @@ export function parseSwapInput(value: unknown, now = Date.now()): SwapInput {
     );
   if (v.tradeType !== undefined && v.tradeType !== SwapTradeType.ExactOutput)
     throw new SwapError("Unsupported swap trade type");
+  if (v.tradeType && v.recipient !== undefined)
+    throw new SwapError("Custom recipients require exact-input swaps");
   if (
     v.deadline !== undefined &&
     (!Number.isSafeInteger(v.deadline) ||
@@ -146,6 +151,7 @@ export function parseSwapInput(value: unknown, now = Date.now()): SwapInput {
     tokenOut,
     amount: rawAmount(v.amount),
     swapper: address(v.swapper),
+    ...(v.recipient === undefined ? {} : { recipient: address(v.recipient) }),
     slippage: v.slippage,
     ...(v.tradeType === undefined ? {} : { tradeType: v.tradeType }),
     ...(v.deadline === undefined ? {} : { deadline: Number(v.deadline) }),

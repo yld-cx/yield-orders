@@ -8,6 +8,7 @@ import {
   hashTypedData,
   isAddressEqual,
   keccak256,
+  multicall3Abi,
   padHex,
   size,
   toHex,
@@ -22,9 +23,12 @@ import {
 import { pairKey } from "../registry/addresses.ts";
 import {
   multiSendAbi,
+  multicall,
   packSafeCalls,
+  safeBatch,
   safeAbi,
   safeDeployment,
+  safeOwnerExecution,
   type SafeCall,
 } from "../safe/core.ts";
 import {
@@ -50,7 +54,26 @@ export const MULTIPLY_MAX_RENTALS = 8;
 export type MultiplySide = "dump" | "pump";
 export type MultiplyMarket = ReturnType<typeof multiplyMarket>;
 export type MultiplyExecution = Parameters<typeof encodeExecution>[1];
+
 export type MultiplyPosition = { amount: bigint; size: bigint; index: bigint };
+export const emptyMultiplyPosition: Readonly<MultiplyPosition> = Object.freeze({
+  amount: 0n,
+  size: 0n,
+  index: 0n,
+});
+
+export function hasMultiplyMetadata({ amount, size, index }: MultiplyPosition) {
+  return amount !== 0n || size !== 0n || index !== 0n;
+}
+
+export function canRecoverMultiply(state: MultiplyState) {
+  return (
+    state.rentals.length === 0 &&
+    (hasMultiplyMetadata(state.position) ||
+      state.usdcBalance > 0n ||
+      state.tokenBalance > 0n)
+  );
+}
 
 export function multiplyNetwork(chainId: NetworkChainId) {
   return multiplyDeployments.chains[chainId] as {
@@ -158,7 +181,7 @@ export function validateMultiplyRentals(
     rentals.length > MULTIPLY_MAX_RENTALS ||
     position.amount <= 0n ||
     position.size <= 0n ||
-    latest.id !== position.index
+    latest.id > position.index
   )
     return null;
   const side: MultiplySide = isAddressEqual(
@@ -173,6 +196,7 @@ export function validateMultiplyRentals(
     (rental) =>
       rental.status === 1 &&
       isAddressEqual(rental.user, account) &&
+      rental.openedAt === latest.openedAt &&
       isAddressEqual(rental.tick.asset, asset) &&
       isAddressEqual(rental.tick.quote, quote) &&
       rental.maturity - rental.openedAt === MULTIPLY_TERM,
@@ -261,8 +285,6 @@ export function encodeExecution(
     flashAmount: bigint;
     funding: bigint;
     minimumReturn: bigint;
-    amount: bigint;
-    size: bigint;
     rentalCount: number;
     kind: number;
   },
@@ -282,6 +304,20 @@ export function encodeExecution(
 
 export function multiplyCall(address: Address, data: Hex): SafeCall {
   return { to: address, value: 0n, data };
+}
+
+export function setMultiplyPosition(
+  address: Address,
+  { amount, size, index }: MultiplyPosition,
+) {
+  return multiplyCall(
+    address,
+    encodeFunctionData({
+      abi: multiplyAbi,
+      functionName: "setPosition",
+      args: [amount, size, index],
+    }),
+  );
 }
 
 export function multiplyApproval(
@@ -328,6 +364,59 @@ const safeTxTypes = {
     { name: "nonce", type: "uint256" },
   ],
 } as const;
+
+export function authorizePositionSafe(
+  state: MultiplyState,
+  calls: readonly SafeCall[],
+) {
+  const { account, owner, market, nonce } = state;
+  const batch = calls.map((call) => ({ ...call }));
+  const typedData = {
+    domain: { chainId: market.chainId, verifyingContract: account },
+    primaryType: "SafeTx",
+    types: safeTxTypes,
+    message: {
+      ...safeBatch(batch),
+      safeTxGas: 0n,
+      baseGas: 0n,
+      gasPrice: 0n,
+      gasToken: zeroAddress,
+      refundReceiver: zeroAddress,
+      nonce,
+    },
+  } as const;
+  const execution = safeOwnerExecution(account, owner, batch);
+  const approval = multiplyCall(
+    account,
+    encodeFunctionData({
+      abi: safeAbi,
+      functionName: "approveHash",
+      args: [hashTypedData(typedData)],
+    }),
+  );
+  // The Safe checks the approved hash against its current nonce when called by Multicall3.
+  const approvedExecution = multiplyCall(
+    multicall,
+    encodeFunctionData({
+      abi: multicall3Abi,
+      functionName: "aggregate3",
+      args: [
+        [{ target: account, allowFailure: false, callData: execution.data }],
+      ],
+    }),
+  );
+  return {
+    execution,
+    approvedCalls: [approval, approvedExecution] as const,
+    sign: async (wallet: WalletClient) =>
+      safeOwnerExecution(
+        account,
+        owner,
+        batch,
+        await wallet.signTypedData({ ...typedData, account: owner }),
+      ),
+  };
+}
 
 export function authorizeMultiply(
   address: Address,

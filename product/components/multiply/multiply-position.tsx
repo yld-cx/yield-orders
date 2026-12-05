@@ -30,10 +30,11 @@ export type MultiplyDisplayTokens = {
 
 export type MultiplyResult = {
   side: MultiplySide | null;
-  amount: bigint;
+  amount?: bigint;
   returned: bigint;
   remainingToken?: bigint;
   remainingUSD?: bigint;
+  returnedToken?: bigint;
   simulated?: boolean;
 };
 
@@ -93,6 +94,7 @@ export function MultiplyPositionView({
   locked,
   valuation,
   close,
+  recovery = false,
 }: {
   network: MultiplyMarket["network"];
   position: MultiplyPosition;
@@ -102,6 +104,7 @@ export function MultiplyPositionView({
   locked: boolean;
   valuation: Valuation;
   close: CloseAction;
+  recovery?: boolean;
 }) {
   const { token, quote } = tokens;
   const {
@@ -125,13 +128,21 @@ export function MultiplyPositionView({
 
   return (
     <div className="space-y-5">
-      {pnl !== undefined && (
-        <>
-          <Pnl value={pnl} amount={position.amount} decimals={quote.decimals} />
-          <p className="text-xs text-muted-foreground">{text.pnl}</p>
-        </>
+      {recovery ? (
+        <p className="text-sm text-muted-foreground">{text.recovery}</p>
+      ) : (
+        pnl !== undefined && (
+          <>
+            <Pnl
+              value={pnl}
+              amount={position.amount}
+              decimals={quote.decimals}
+            />
+            <p className="text-xs text-muted-foreground">{text.pnl}</p>
+          </>
+        )
       )}
-      {pnl === undefined ? (
+      {recovery ? null : pnl === undefined ? (
         <p
           role="status"
           className="flex items-center justify-center gap-2 text-sm text-muted-foreground"
@@ -159,12 +170,16 @@ export function MultiplyPositionView({
         </Progress>
       ) : null}
       <div className="space-y-2 border-y border-border py-3 text-left">
-        <Metric label={text.initialAmount}>
-          {formatMultiplyMoney(position.amount, quote.decimals)}
-        </Metric>
-        <Metric label={text.size}>
-          {formatMultiplyMoney(position.size, quote.decimals)}
-        </Metric>
+        {!recovery && (
+          <>
+            <Metric label={text.initialAmount}>
+              {formatMultiplyMoney(position.amount, quote.decimals)}
+            </Metric>
+            <Metric label={text.size}>
+              {formatMultiplyMoney(position.size, quote.decimals)}
+            </Metric>
+          </>
+        )}
         {!!remainingToken && (
           <Metric label={text.remaining(token.symbol)}>
             {amountText(remainingToken, token.decimals)}
@@ -197,10 +212,12 @@ export function MultiplyPositionView({
           label={text.close}
           showNetworkGuard={false}
           triggerClassName=""
-          disabled={close.returnAmount === undefined}
+          disabled={!recovery && close.returnAmount === undefined}
           triggerLabel={
             close.returnAmount === undefined
-              ? text.closeUnavailable
+              ? recovery
+                ? text.close
+                : text.closeUnavailable
               : text.closeValue(
                   formatMultiplyMoney(close.returnAmount, quote.decimals),
                 )
@@ -227,16 +244,23 @@ export function MultiplyResultView({
       <p className="text-sm text-muted-foreground">
         {result.simulated ? text.simulatedResult : text.confirmedResult}
       </p>
-      <Pnl
-        value={result.returned - result.amount}
-        amount={result.amount}
-        decimals={quote.decimals}
-      />
+      {result.amount !== undefined && (
+        <Pnl
+          value={result.returned - result.amount}
+          amount={result.amount}
+          decimals={quote.decimals}
+        />
+      )}
       <MultiplyAmountPanel
         label={result.simulated ? text.finalAmount : text.returnedToWallet}
       >
         {formatMultiplyMoney(result.returned, quote.decimals)}
       </MultiplyAmountPanel>
+      {!!result.returnedToken && (
+        <Metric label={text.received(token.symbol)}>
+          {amountText(result.returnedToken, token.decimals)}
+        </Metric>
+      )}
       {!!result.remainingUSD && (
         <Metric label={text.remaining(quote.symbol)}>
           {formatMultiplyMoney(result.remainingUSD, quote.decimals)}

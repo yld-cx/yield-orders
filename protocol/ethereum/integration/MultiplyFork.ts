@@ -5,9 +5,11 @@ import {
   actionData,
   accruedMultiplyYield,
   authorizeMultiply,
+  authorizePositionSafe,
   confirmMultiplyBalance,
   deployPositionAccount,
   EthereumClient,
+  emptyMultiplyPosition,
   formatRatio,
   MULTIPLY_TERM,
   multiplyAbi,
@@ -17,14 +19,23 @@ import {
   multiplyKind,
   multiplyMarket,
   multiplyPayout,
+  multiplyRecoveryProceeds,
   predictPositionAccount,
   readPositionAccount,
   simulateMultiplyExecution,
+  setMultiplyPosition,
   snappedPrice,
   type MultiplyExecution,
   type MultiplyState,
 } from "@yld-cx/sdk/ethereum";
-import { proxyCodeHash, safeAbi, safeDeployment, verifySafeDeployment, type SafeCall } from "@yld-cx/sdk/safe";
+import {
+  assertSafeExecution,
+  proxyCodeHash,
+  safeAbi,
+  safeDeployment,
+  verifySafeDeployment,
+  type SafeCall,
+} from "@yld-cx/sdk/safe";
 import {
   createPublicClient,
   decodeFunctionResult,
@@ -136,8 +147,6 @@ describe("Multiply with canonical Safe bytecode", async () => {
       flashAmount: 0n,
       funding: 0n,
       minimumReturn: 0n,
-      amount: 0n,
-      size: 0n,
       rentalCount: 0,
       kind,
     };
@@ -162,7 +171,12 @@ describe("Multiply with canonical Safe bytecode", async () => {
       multiplyApproval(input, router.address, 0n),
     ];
   }
-  function pumpCalls(open: MultiplyExecution, state: MultiplyState, received = open.flashAmount) {
+  async function openingMetadata(address: Address, amount: bigint, size: bigint) {
+    return setMultiplyPosition(address, { amount, size, index: await yld.read.nextPositionId() });
+  }
+  async function pumpCalls(open: MultiplyExecution, state: MultiplyState) {
+    const received = open.flashAmount;
+    const committed = state.usdcBalance + open.funding;
     return [
       confirmMultiplyBalance(executor.address, state.market.token, state.tokenBalance),
       ...swap(usdc.address, token.address, state.usdcBalance + open.funding + open.flashAmount, received),
@@ -178,6 +192,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
         }),
       ),
       multiplyApproval(token.address, yld.address, 0n),
+      await openingMetadata(executor.address, committed, committed + open.flashAmount),
     ];
   }
 
@@ -193,8 +208,8 @@ describe("Multiply with canonical Safe bytecode", async () => {
     assert.equal(state.account, before.account);
     assert.equal(state.usdcBalance, funding);
     assert.equal(state.nonce, 0n);
-    const open = { ...order(state, multiplyKind.open), flashAmount: flash, amount: funding, size, rentalCount: 1 };
-    const auth = authorizeMultiply(executor.address, state, open, pumpCalls(open, state));
+    const open = { ...order(state, multiplyKind.open), flashAmount: flash, rentalCount: 1 };
+    const auth = authorizeMultiply(executor.address, state, open, await pumpCalls(open, state));
     const signature = await auth.sign(sdkWallet);
     await assert.rejects(client.call({ ...auth.execute(auth.approvedSignature), account: relayer.account.address }));
     const configChange = multiplyCall(
@@ -205,7 +220,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
         args: [relayer.account.address],
       }),
     );
-    const unsafe = authorizeMultiply(executor.address, state, open, [...pumpCalls(open, state), configChange]);
+    const unsafe = authorizeMultiply(executor.address, state, open, [...(await pumpCalls(open, state)), configChange]);
     await assert.rejects(
       client.call({
         ...unsafe.execute(await unsafe.sign(sdkWallet)),
@@ -213,6 +228,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
       }),
     );
     const opened = await send(auth.execute(signature), relayer);
+    assertSafeExecution(opened, state.account, auth.safeTxHash);
     const [amount, actualSize, id] = await readPosition(executor.address, state.account);
     assert.deepEqual([amount, actualSize], [funding, size]);
     const position = await sdk.getUsePosition(id);
@@ -230,6 +246,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
       ),
       multiplyApproval(usdc.address, yld.address, 0n),
       ...swap(token.address, usdc.address, position.quotePrincipal, size + funding),
+      setMultiplyPosition(executor.address, emptyMultiplyPosition),
     ];
     const exit = authorizeMultiply(executor.address, state, close, closeCalls);
     const started = performance.now();
@@ -275,6 +292,84 @@ describe("Multiply with canonical Safe bytecode", async () => {
     );
   });
 
+  it("corrects a shifted rental ID and recovers assets directly after external settlement", async (t) => {
+    const restore = await networkHelpers.takeSnapshot();
+    t.after(() => restore.restore());
+    const owner = wallet.account.address;
+    await send(deployPositionAccount(owner, market));
+    let state = await snapshot(owner);
+    await send(multiplyApproval(usdc.address, state.account, funding));
+    const open = { ...order(state, multiplyKind.open), flashAmount: flash, funding, rentalCount: 1 };
+    const predicted = await yld.read.nextPositionId();
+    const auth = authorizeMultiply(executor.address, state, open, await pumpCalls(open, state));
+    const [collateral] = await yld.read.quoteUse([tick, 1_000_000n]);
+    await token.write.mint([relayer.account.address, collateral]);
+    await send(multiplyApproval(token.address, yld.address, collateral), relayer);
+    await send(
+      multiplyCall(
+        yld.address,
+        actionData({
+          kind: "use",
+          tickId: tick,
+          amount: 1_000_000n,
+          maxFullTermYieldAsset: 1_000_000n,
+          deadline: open.deadline,
+        }),
+      ),
+      relayer,
+    );
+    await send(auth.execute(await auth.sign(sdkWallet)), relayer);
+    state = await snapshot(owner);
+    const [actual] = await yld.read.getUsePositions([state.account, 0n, 2n]);
+    assert.equal(state.position.index, predicted);
+    assert.equal(actual, predicted + 1n);
+    const correction = authorizePositionSafe(state, [
+      setMultiplyPosition(executor.address, { ...state.position, index: actual }),
+    ]);
+    const corrected = await send(await correction.sign(sdkWallet), relayer);
+    assertSafeExecution(corrected, state.account);
+    assert.equal((await snapshot(owner)).position.index, actual);
+
+    await networkHelpers.time.increaseTo((await sdk.getUsePosition(actual)).maturity);
+    await send(multiplyCall(yld.address, actionData({ kind: "close", positionId: actual })), relayer);
+    assert.deepEqual(await yld.read.getUsePositions([state.account, 0n, 2n]), []);
+    await usdc.write.mint([state.account, 100n]);
+    await token.write.mint([state.account, 50n]);
+    state = await snapshot(owner);
+    const transfer = (asset: Address, amount: bigint) =>
+      multiplyCall(
+        asset,
+        encodeFunctionData({
+          abi: erc20Abi,
+          functionName: "transfer",
+          args: [owner, amount],
+        }),
+      );
+    const clear = setMultiplyPosition(executor.address, emptyMultiplyPosition);
+    const recovery = authorizePositionSafe(state, [transfer(usdc.address, 100n), transfer(token.address, 50n), clear]);
+    const flashed = await usdc.read.balanceOf([morpho]);
+    const receipt = await send(await recovery.sign(sdkWallet), relayer);
+    assert.deepEqual(multiplyRecoveryProceeds(receipt, { state, minimumReturn: 100n, directToken: 50n }), {
+      returned: 100n,
+      returnedToken: 50n,
+    });
+    assert.equal(await usdc.read.balanceOf([morpho]), flashed);
+    state = await snapshot(owner);
+    assert.deepEqual(state.position, emptyMultiplyPosition);
+    assert.equal(state.usdcBalance + state.tokenBalance, 0n);
+    const zeroRecovery = await send(authorizePositionSafe(state, [clear]).execution);
+    assert.deepEqual(multiplyRecoveryProceeds(zeroRecovery, { state, minimumReturn: 0n, directToken: 0n }), {
+      returned: 0n,
+      returnedToken: 0n,
+    });
+    state = await snapshot(owner);
+    await send(multiplyApproval(usdc.address, state.account, funding));
+    const reopen = { ...order(state, multiplyKind.open), flashAmount: flash, funding, rentalCount: 1 };
+    const next = authorizeMultiply(executor.address, state, reopen, await pumpCalls(reopen, state));
+    await send(next.execute(await next.sign(sdkWallet)), relayer);
+    assert.equal((await snapshot(owner)).position.index, actual + 1n);
+  });
+
   it("batches deployment, exact funding approval and hash approval from a contract owner", async (t) => {
     const restore = await networkHelpers.takeSnapshot();
     t.after(() => restore.restore());
@@ -285,11 +380,9 @@ describe("Multiply with canonical Safe bytecode", async () => {
       ...order(state, multiplyKind.open),
       funding,
       flashAmount: flash,
-      amount: funding,
-      size,
       rentalCount: 1,
     };
-    const auth = authorizeMultiply(executor.address, state, open, pumpCalls(open, state));
+    const auth = authorizeMultiply(executor.address, state, open, await pumpCalls(open, state));
     const calls = [
       deployPositionAccount(smart.address, market),
       multiplyApproval(usdc.address, state.account, funding),
@@ -322,6 +415,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
       ),
       multiplyApproval(usdc.address, yld.address, 0n),
       ...swap(token.address, usdc.address, rental.quotePrincipal, size),
+      setMultiplyPosition(executor.address, emptyMultiplyPosition),
     ]);
     const signature = await wallet.signTypedData({
       ...exit.typedData,
@@ -329,6 +423,18 @@ describe("Multiply with canonical Safe bytecode", async () => {
     });
     const closed = await send(exit.execute(multiplyContractSignature(smart.address, signature)), relayer);
     assert.ok(multiplyPayout(closed, executor.address, active.account, smart.address) > 0n);
+    const postClose = await snapshot(smart.address);
+    const { approvedCalls } = authorizePositionSafe(postClose, [
+      setMultiplyPosition(executor.address, emptyMultiplyPosition),
+    ]);
+    await assert.rejects(client.call({ ...approvedCalls[1], account: relayer.account.address }));
+    const recovered = await smart.write.execute([
+      approvedCalls.map(({ to }) => to),
+      approvedCalls.map(({ data }) => data),
+    ]);
+    assertSafeExecution(await client.waitForTransactionReceipt({ hash: recovered }), postClose.account);
+    assert.equal((await snapshot(smart.address)).nonce, postClose.nonce + 1n);
+    await assert.rejects(client.call({ ...approvedCalls[1], account: relayer.account.address }));
   });
   it("opens and closes through a canonical Coinbase Smart Wallet batch", { skip: !onBase }, async (t) => {
     const restore = await networkHelpers.takeSnapshot();
@@ -363,11 +469,9 @@ describe("Multiply with canonical Safe bytecode", async () => {
       ...order(initial, multiplyKind.open),
       funding,
       flashAmount: flash,
-      amount: funding,
-      size,
       rentalCount: 1,
     };
-    const entry = authorizeMultiply(executor.address, initial, open, pumpCalls(open, initial));
+    const entry = authorizeMultiply(executor.address, initial, open, await pumpCalls(open, initial));
     await batch([
       deployPositionAccount(owner, market),
       multiplyApproval(usdc.address, initial.account, funding),
@@ -391,6 +495,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
       ),
       multiplyApproval(usdc.address, yld.address, 0n),
       ...swap(token.address, usdc.address, rental.quotePrincipal, size),
+      setMultiplyPosition(executor.address, emptyMultiplyPosition),
     ]);
     const receipt = await batch([exit.approval, exit.approvedExecution]);
     assert.ok(multiplyPayout(receipt, executor.address, active.account, owner) > 0n);
@@ -413,11 +518,9 @@ describe("Multiply with canonical Safe bytecode", async () => {
           ...order(state, multiplyKind.open),
           flashAmount: loan,
           funding: amount,
-          amount,
-          size: target,
           rentalCount: 1,
         };
-        const authorization = authorizeMultiply(executor.address, state, open, pumpCalls(open, state));
+        const authorization = authorizeMultiply(executor.address, state, open, await pumpCalls(open, state));
         const opened = await send(authorization.execute(await authorization.sign(sdkWallet)), relayer);
         state = await snapshot(owner);
         assert.equal(state.position.size, target);
@@ -432,6 +535,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
           ),
           multiplyApproval(usdc.address, yld.address, 0n),
           ...swap(token.address, usdc.address, rental.quotePrincipal, target),
+          setMultiplyPosition(executor.address, emptyMultiplyPosition),
         ]);
         const closed = await send(settle.execute(await settle.sign(sdkWallet)), relayer);
         const paid = multiplyPayout(closed, executor.address, state.account, owner);
@@ -490,7 +594,14 @@ describe("Multiply with canonical Safe bytecode", async () => {
     }
 
     let routeRequests = 0;
-    async function route(swapper: Address, from: Address, to: Address, amount: bigint, deadline: bigint) {
+    async function route(
+      swapper: Address,
+      from: Address,
+      to: Address,
+      amount: bigint,
+      deadline: bigint,
+      recipient?: Address,
+    ) {
       ++routeRequests;
       const path = encodePacked(["address", "uint24", "address"], [from, 500, to]);
       const {
@@ -511,7 +622,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
           "0x00",
           [
             encodeAbiParameters(parseAbiParameters("address, uint256, uint256, bytes, bool, uint256[]"), [
-              swapper,
+              recipient ?? swapper,
               amount,
               minimum,
               path,
@@ -528,6 +639,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
         tokenOut: to,
         amount: String(amount),
         swapper,
+        ...(recipient ? { recipient } : {}),
         slippage: 0.5,
         deadline: Number(deadline),
       } as const;
@@ -609,8 +721,6 @@ describe("Multiply with canonical Safe bytecode", async () => {
       deadline,
       flashAmount: flash,
       funding,
-      amount: funding,
-      size,
       rentalCount: 1,
     };
     const opening = authorizeMultiply(periphery.address, state, open, [
@@ -622,6 +732,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
         actionData({ kind: "use", tickId: poolTick, amount: flash, maxFullTermYieldAsset: fullYield, deadline }),
       ),
       multiplyApproval(weth, yld.address, 0n),
+      await openingMetadata(periphery.address, funding, size),
     ]);
     const opened = await send(opening.execute(await opening.sign(sdkWallet)), relayer);
     state = await stateForPool();
@@ -645,6 +756,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
       ),
       multiplyApproval(stable, yld.address, 0n),
       ...sell.calls,
+      setMultiplyPosition(periphery.address, emptyMultiplyPosition),
     ]);
     const closed = await send(exit.execute(await exit.sign(sdkWallet)), relayer);
     const payout = multiplyPayout(closed, periphery.address, state.account, owner);
@@ -684,8 +796,6 @@ describe("Multiply with canonical Safe bytecode", async () => {
       deadline: dumpDeadline,
       flashAmount: dumpLocked - funding,
       funding,
-      amount: funding,
-      size: dumpSale.minimum,
       rentalCount: 1,
     };
     const dumpAuthorization = authorizeMultiply(periphery.address, state, dumpOpen, [
@@ -702,6 +812,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
       ),
       multiplyApproval(stable, yld.address, 0n),
       ...dumpSale.calls,
+      await openingMetadata(periphery.address, funding, dumpSale.minimum),
     ]);
     const dumpOpened = await send(dumpAuthorization.execute(await dumpAuthorization.sign(sdkWallet)), relayer);
 
@@ -814,6 +925,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
         }),
       ),
       multiplyApproval(weth, yld.address, 0n),
+      setMultiplyPosition(periphery.address, emptyMultiplyPosition),
     ]);
     const dumpClosed = await send(dumpExit.execute(await dumpExit.sign(sdkWallet)), relayer);
     assert.ok(multiplyPayout(dumpClosed, periphery.address, state.account, owner) > 0n);
@@ -824,6 +936,35 @@ describe("Multiply with canonical Safe bytecode", async () => {
       maximumDebt -
         dumpRental.assetAmount -
         accruedMultiplyYield(dumpRental, (await client.getBlock({ blockNumber: dumpClosed.blockNumber })).timestamp),
+    );
+    const recoveryRoute = await route(
+      afterDump.account,
+      weth,
+      stable,
+      afterDump.tokenBalance,
+      afterDump.block.timestamp + 120n,
+      owner,
+    );
+    const recovery = authorizePositionSafe(afterDump, [
+      ...recoveryRoute.calls,
+      setMultiplyPosition(periphery.address, emptyMultiplyPosition),
+    ]);
+    const recovered = await send(await recovery.sign(sdkWallet), relayer);
+    const proceeds = multiplyRecoveryProceeds(recovered, {
+      state: afterDump,
+      minimumReturn: recoveryRoute.minimum,
+      directToken: 0n,
+    });
+    assert.ok(proceeds.returned >= recoveryRoute.minimum);
+    assert.equal((await stateForPool()).tokenBalance, 0n);
+    assert.equal(
+      await client.readContract({
+        address: weth,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [afterDump.account, permit2],
+      }),
+      0n,
     );
     t.diagnostic(
       JSON.stringify({
