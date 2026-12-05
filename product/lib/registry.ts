@@ -1,5 +1,5 @@
 import { fetchTokenMetadata } from "./token-metadata";
-import list from "../public/yieldlist.json";
+import list from "../public/yieldlist.json" with { type: "json" };
 import { Registry, pairKey, displayTokens } from "@yld-cx/sdk/registry";
 import { getNetwork, networks, type NetworkSlug } from "@yld-cx/sdk/ethereum";
 import type { Market, NetworkId, Token } from "@yld-cx/sdk";

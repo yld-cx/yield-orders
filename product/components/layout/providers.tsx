@@ -55,7 +55,11 @@ export function Providers({
   const [savedNetwork, setNetwork] = useState(initialNetwork);
   const pathname = usePathname();
   const urlNetwork =
-    pathname === "/" ? params.get("network") : readPlayPath(pathname)?.network;
+    pathname === "/"
+      ? params.get("network")
+      : pathname.startsWith("/multiply/")
+        ? pathname.split("/")[2]
+        : readPlayPath(pathname)?.network;
   const network =
     urlNetwork && isNetworkSlug(urlNetwork) ? urlNetwork : savedNetwork;
   // Remember URL selections for screens that do not have market filters.

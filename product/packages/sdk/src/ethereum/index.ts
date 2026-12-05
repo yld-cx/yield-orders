@@ -6,3 +6,4 @@ export * from "./client.ts";
 export * from "./operations.ts";
 export * from "./rpc.ts";
 export * from "./resolver.ts";
+export * from "./multiply.ts";

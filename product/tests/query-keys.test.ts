@@ -10,6 +10,47 @@ const pair = `${a}:${b}`;
 const reversed = `${b.toUpperCase().replace("0X", "0x")}:${a}`;
 
 describe("shared RPC query keys", () => {
+  it("preserves Multiply cache keys for real and simulated positions", () => {
+    const market = { chainId: 8453, key: pair } as const;
+    expect(queryKeys.multiplyPosition(market, a)).toEqual([
+      "multiply-position",
+      8453,
+      pair,
+      a,
+    ]);
+    expect(queryKeys.multiplyLiquidity(market, "pump", 0, 100)).toEqual([
+      "multiply-liquidity",
+      8453,
+      pair,
+      "pump",
+      0,
+      100,
+    ]);
+    expect(queryKeys.multiplyLiquidity(market, "dump", 0, 100)).not.toEqual(
+      queryKeys.multiplyLiquidity(market, "pump", 0, 100),
+    );
+    expect(
+      queryKeys.multiplyOpening(market, a, "pump", 0n, 2, 123n),
+    ).not.toEqual(
+      queryKeys.multiplyOpening(market, a, "pump", undefined, 2, 123n),
+    );
+    expect(queryKeys.multiplyPlay(market, b, 123)).toEqual([
+      "multiply-play",
+      8453,
+      pair,
+      b,
+      123,
+    ]);
+    expect(queryKeys.multiplyClose(market, a, 42n, 123n)).toEqual([
+      "multiply-close",
+      8453,
+      pair,
+      a,
+      "42",
+      "123",
+    ]);
+  });
+
   it("shares Agent Wallet reads across aliases and keeps signer snapshots on their network and block", () => {
     expect(queryKeys.agentWallets("base", b.toUpperCase())).toEqual(
       queryKeys.agentWallets("eip155:8453", b),

@@ -28,7 +28,8 @@
     "./contracts/*": "./contracts/*",
     "./deployments/config.json": "./deployments/config.json",
     "./package.json": "./package.json",
-    "./deployments/resolver.json": "./deployments/resolver.json"
+    "./deployments/resolver.json": "./deployments/resolver.json",
+    "./deployments/multiply.json": "./deployments/multiply.json"
   },
   "files": [
     "README.md",
@@ -42,7 +43,10 @@
     "contracts/libraries/Uint512.sol",
     "abi/YieldResolver.json",
     "contracts/periphery/YieldResolver.sol",
-    "deployments/resolver.json"
+    "deployments/resolver.json",
+    "abi/YieldMultiply.json",
+    "contracts/periphery/YieldMultiply.sol",
+    "deployments/multiply.json"
   ],
   "engines": {
     "node": ">=24"
@@ -74,7 +78,13 @@
     "test:resolver:fork:base": "hardhat --network baseFork test nodejs integration/ResolverFork.ts",
     "test:resolver:fork:ethereum": "hardhat --network ethereumFork test nodejs integration/ResolverFork.ts",
     "test:resolver:fork:robinhood": "hardhat --network robinhoodFork test nodejs integration/ResolverFork.ts",
-    "deploy:resolver:base": "hardhat --network base run scripts/deploy-resolver.ts"
+    "deploy:resolver:base": "hardhat --network base run scripts/deploy-resolver.ts",
+    "deploy:multiply:base": "hardhat --build-profile production --network base run scripts/deploy-multiply.ts",
+    "deploy:multiply:ethereum": "hardhat --build-profile production --network ethereum run scripts/deploy-multiply.ts",
+    "deploy:multiply:robinhood": "hardhat --build-profile production --network robinhood run scripts/deploy-multiply.ts",
+    "test:multiply": "hardhat test solidity contracts/test/YieldMultiply.t.sol",
+    "test:multiply:fork:base": "hardhat --network baseFork test nodejs integration/MultiplyFork.ts",
+    "test:multiply:integration": "hardhat test nodejs integration/MultiplyFork.ts"
   },
   "dependencies": {
     "@openzeppelin/contracts": "5.7.0"

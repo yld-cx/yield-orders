@@ -5,10 +5,15 @@ import {
   parseAbiParameters,
 } from "viem";
 import {
+  CLASSIC_ROUTING,
   UniswapClient,
   parseSwapInput,
   PERMIT2,
   permit2Abi,
+  SwapTradeType,
+  swapNetwork,
+  validateExactOutputSwap,
+  validateAgentSwap,
   type SwapInput,
 } from "@yld-cx/sdk/uniswap";
 
@@ -18,14 +23,13 @@ const A = "0x1111111111111111111111111111111111111111",
   ROUTER = "0x4444444444444444444444444444444444444444";
 const input: SwapInput = {
   chainId: 8453,
-  mode: "wallet-router",
   tokenIn: A,
   tokenOut: B,
   amount: "100",
   swapper: USER,
   slippage: 0.5,
 };
-const tx = (to: string) => {
+const tx = (to: `0x${string}`) => {
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 1800);
   const args = encodeAbiParameters(
     parseAbiParameters("address,uint256,uint256,bytes,bool,uint256[]"),
@@ -36,12 +40,12 @@ const tx = (to: string) => {
 };
 function response() {
   return {
-    routing: "CLASSIC",
+    routing: CLASSIC_ROUTING,
     permitData: null,
     quote: {
       chainId: 8453,
       swapper: USER,
-      tradeType: "EXACT_INPUT",
+      tradeType: SwapTradeType.ExactInput,
       slippage: 0.5,
       quoteId: "test-route",
       input: { token: A, amount: "100" },
@@ -68,6 +72,226 @@ function response() {
     swapTransaction: tx(ROUTER),
   };
 }
+
+describe("exact-output repayment", () => {
+  it("uses the provider's input ceiling and requires a reversed V3 path to the Safe", async () => {
+    const router = swapNetwork(8453)!.router;
+    const deadline = Math.floor(Date.now() / 1000) + 60;
+    const request = {
+      ...input,
+      amount: "200",
+      tradeType: SwapTradeType.ExactOutput,
+      deadline,
+    } as const;
+    const original = response();
+    const quote = {
+      ...original.quote,
+      tradeType: SwapTradeType.ExactOutput,
+      input: { token: A, amount: "100", maximumAmount: "101" },
+      aggregatedOutputs: [
+        { ...original.quote.aggregatedOutputs[0], minAmount: "200" },
+      ],
+    };
+    const transaction = (
+      command: `0x${string}`,
+      payer: boolean,
+      recipient: `0x${string}` = USER,
+      reversed = true,
+    ) => {
+      const path = reversed
+        ? (`0x${B.slice(2)}0001f4${A.slice(2)}` as const)
+        : (`0x${A.slice(2)}0001f4${B.slice(2)}` as const);
+      const leg = encodeAbiParameters(
+        parseAbiParameters("address,uint256,uint256,bytes,bool,uint256[]"),
+        [recipient, 200n, 101n, path, payer, []],
+      );
+      return {
+        ...tx(router),
+        data: `0x3593564c${encodeAbiParameters(
+          parseAbiParameters("bytes,bytes[],uint256"),
+          [command, [leg], BigInt(deadline)],
+        ).slice(2)}` as const,
+      };
+    };
+    const { client, calls } = service(
+      [{ ...original, quote }, { swap: transaction("0x01", true) }],
+      { router },
+    );
+    const result = await client.quote(request);
+    expect(calls[0].body).toMatchObject({
+      type: SwapTradeType.ExactOutput,
+      amount: "200",
+      protocols: ["V2", "V3", "V4"],
+    });
+    expect(result).toMatchObject({
+      amountIn: "100",
+      maximumAmountIn: "101",
+      minimumAmountOut: "200",
+    });
+    expect(validateExactOutputSwap(result, request)).toBe(101n);
+    for (const unsafe of [
+      transaction("0x81", true),
+      transaction("0x01", false),
+      transaction("0x01", true, A),
+      transaction("0x01", true, USER, false),
+    ]) {
+      expect(() =>
+        validateExactOutputSwap({ ...result, transaction: unsafe }, request),
+      ).toThrow();
+    }
+    expect(() =>
+      validateAgentSwap(result, { ...input, deadline }, 1n),
+    ).toThrow();
+  });
+  it("accepts bounded V2 and V4 exact output and rejects unsafe V4 settlement", async () => {
+    const router = swapNetwork(8453)!.router;
+    const deadline = Math.floor(Date.now() / 1000) + 60;
+    const request = {
+      ...input,
+      amount: "200",
+      tradeType: SwapTradeType.ExactOutput,
+      deadline,
+    } as const;
+    const original = response();
+    const quote = {
+      ...original.quote,
+      tradeType: SwapTradeType.ExactOutput,
+      input: { token: A, amount: "100", maximumAmount: "101" },
+      aggregatedOutputs: [
+        { ...original.quote.aggregatedOutputs[0], minAmount: "200" },
+      ],
+    };
+    const envelope = (command: `0x${string}`, leg: `0x${string}`) => ({
+      ...tx(router),
+      data: `0x3593564c${encodeAbiParameters(
+        parseAbiParameters("bytes,bytes[],uint256"),
+        [command, [leg], BigInt(deadline)],
+      ).slice(2)}` as const,
+    });
+    const v2 = envelope(
+      "0x09",
+      encodeAbiParameters(
+        parseAbiParameters("address,uint256,uint256,address[],bool,uint256[]"),
+        [USER, 200n, 101n, [A, B], true, [1n]],
+      ),
+    );
+    const out = encodeAbiParameters(
+      parseAbiParameters(
+        "((address currency0,address currency1,uint24 fee,int24 tickSpacing,address hooks) poolKey,bool zeroForOne,uint128 amountOut,uint128 amountInMaximum,uint256 minHopPriceX36,bytes hookData) swap",
+      ),
+      [
+        {
+          poolKey: {
+            currency0: A,
+            currency1: B,
+            fee: 500,
+            tickSpacing: 10,
+            hooks: "0x0000000000000000000000000000000000000000",
+          },
+          zeroForOne: true,
+          amountOut: 200n,
+          amountInMaximum: 101n,
+          minHopPriceX36: 1n,
+          hookData: "0x",
+        },
+      ],
+    );
+    const v4 = (
+      payer: boolean,
+      recipient: `0x${string}` = USER,
+      action = "08",
+    ) =>
+      envelope(
+        "0x10",
+        encodeAbiParameters(parseAbiParameters("bytes,bytes[]"), [
+          `0x${action}0b0e` as const,
+          [
+            out,
+            encodeAbiParameters(parseAbiParameters("address,uint256,bool"), [
+              A,
+              0n,
+              payer,
+            ]),
+            encodeAbiParameters(parseAbiParameters("address,address,uint256"), [
+              B,
+              recipient,
+              0n,
+            ]),
+          ],
+        ]),
+      );
+    const { client } = service([{ ...original, quote }, { swap: v2 }], {
+      router,
+    });
+    const result = await client.quote(request);
+    expect(validateExactOutputSwap(result, request)).toBe(101n);
+    expect(
+      validateExactOutputSwap({ ...result, transaction: v4(true) }, request),
+    ).toBe(101n);
+    const intermediate = "0x6666666666666666666666666666666666666666";
+    const path = (currencies: `0x${string}`[], floors: bigint[]) =>
+      envelope(
+        "0x10",
+        encodeAbiParameters(parseAbiParameters("bytes,bytes[]"), [
+          "0x090c0f",
+          [
+            encodeAbiParameters(
+              parseAbiParameters(
+                "(address currencyOut,(address intermediateCurrency,uint24 fee,int24 tickSpacing,address hooks,bytes hookData)[] path,uint256[] minHopPriceX36,uint128 amountOut,uint128 amountInMaximum) swap",
+              ),
+              [
+                {
+                  currencyOut: B,
+                  path: currencies.map(
+                    (intermediateCurrency) =>
+                      ({
+                        intermediateCurrency,
+                        fee: 500,
+                        tickSpacing: 10,
+                        hooks: "0x0000000000000000000000000000000000000000",
+                        hookData: "0x",
+                      }) as const,
+                  ),
+                  minHopPriceX36: floors,
+                  amountOut: 200n,
+                  amountInMaximum: 101n,
+                },
+              ],
+            ),
+            encodeAbiParameters(parseAbiParameters("address,uint256"), [
+              A,
+              101n,
+            ]),
+            encodeAbiParameters(parseAbiParameters("address,uint256"), [
+              B,
+              200n,
+            ]),
+          ],
+        ]),
+      );
+    expect(
+      validateExactOutputSwap(
+        {
+          ...result,
+          transaction: path([A, intermediate], [1n, 2n]),
+        },
+        request,
+      ),
+    ).toBe(101n);
+    for (const transaction of [
+      v4(false),
+      v4(true, A),
+      v4(true, USER, "06"),
+      path([intermediate, A], [1n, 2n]),
+      path([A, intermediate], [1n]),
+      path([A, A], []),
+    ]) {
+      expect(() =>
+        validateExactOutputSwap({ ...result, transaction }, request),
+      ).toThrow();
+    }
+  });
+});
 function service(
   responses: unknown[],
   options: Partial<ConstructorParameters<typeof UniswapClient>[0]> = {},
@@ -210,25 +434,23 @@ describe("Uniswap SDK integration", () => {
       expect(call.body).not.toHaveProperty("swapSource");
     }
   });
-  it.each(["wallet-router", "resolver-router"] as const)(
-    "builds custom-deadline %s calldata using only swap request fields",
-    async (mode) => {
-      const deadline = Math.floor(Date.now() / 1000) + 180;
-      const r = response();
-      const s = service([r, { swap: tx(ROUTER) }]);
-      await s.client.quote({ ...input, mode, deadline });
-      expect(s.calls.map((call) => call.endpoint)).toEqual(["quote", "swap"]);
-      expect(s.calls[1].body).toEqual({
-        quote: r.quote,
-        deadline,
-        safetyMode: "SAFE",
-      });
-    },
-  );
-  it("uses the same signature-free Permit2 route for the resolver", async () => {
+  it("builds custom-deadline calldata using only swap request fields", async () => {
+    const deadline = Math.floor(Date.now() / 1000) + 180;
+    const r = response();
+    const s = service([r, { swap: tx(ROUTER) }]);
+    await s.client.quote({ ...input, deadline });
+    expect(s.calls.map((call) => call.endpoint)).toEqual(["quote", "swap"]);
+    expect(s.calls[1].body).toEqual({
+      quote: r.quote,
+      deadline,
+      safetyMode: "SAFE",
+    });
+  });
+  it("returns a signature-free Permit2 route bound to the swapper", async () => {
     const s = service([response()]);
-    const q = await s.client.quote({ ...input, mode: "resolver-router" });
+    const q = await s.client.quote(input);
     expect(q.transaction.to).toBe(ROUTER);
+    expect(q.swapper).toBe(USER);
     expect(s.calls[0].body).toMatchObject({
       generatePermitAsTransaction: true,
       permitAmount: "EXACT",

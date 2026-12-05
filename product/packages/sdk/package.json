@@ -21,8 +21,8 @@
       "default": "./dist/registry/index.js"
     },
     "./safe": {
-      "types": "./dist/safe.d.ts",
-      "default": "./dist/safe.js"
+      "types": "./dist/safe/index.d.ts",
+      "default": "./dist/safe/index.js"
     },
     "./uniswap": {
       "types": "./dist/uniswap/index.d.ts",

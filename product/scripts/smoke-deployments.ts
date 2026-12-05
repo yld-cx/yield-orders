@@ -1,4 +1,5 @@
 import { createPublicClient, http, keccak256, type PublicClient } from "viem";
+import { RPC_TIMEOUT_MS } from "@yld-cx/sdk";
 import { networks, deploymentFor, EthereumClient } from "@yld-cx/sdk/ethereum";
 import { createRpcHttpTransport } from "@yld-cx/sdk/ethereum/rpc";
 for (const network of networks) {
@@ -9,7 +10,7 @@ for (const network of networks) {
     chain: network.chain,
     transport: createRpcHttpTransport(http, url, {
       batch: false,
-      timeout: 15000,
+      timeout: RPC_TIMEOUT_MS,
       retryCount: 0,
     }),
   });

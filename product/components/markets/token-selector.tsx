@@ -24,19 +24,24 @@ export function TokenSelector({
   value,
   onChange,
   token,
+  includeToken,
 }: {
   label: string;
   network: NetworkSlug;
   value: string;
   onChange: (address: string) => void;
   token?: Pick<Token, "symbol" | "imageUrl">;
+  includeToken?: (address: string) => boolean;
 }) {
   const id = useId(),
-    { tokens } = useDiscoveryTokens(network),
-    inOptions = tokens.some((t) => t.address === value.toLowerCase());
+    { tokens } = useDiscoveryTokens(network);
+  const options = includeToken
+    ? tokens.filter(({ address }) => includeToken(address))
+    : tokens;
+  const inOptions = options.some((t) => t.address === value.toLowerCase());
   const items = [
     { value: "custom", label: "Import custom token" },
-    ...tokens.map((t) => ({
+    ...options.map((t) => ({
       value: t.address,
       label: t.symbol,
     })),
@@ -68,7 +73,7 @@ export function TokenSelector({
             <Import aria-hidden="true" />
             Import custom token
           </SelectItem>
-          {tokens.map((option) => (
+          {options.map((option) => (
             <SelectItem key={option.address} value={option.address}>
               <span aria-hidden="true" className="inline-flex shrink-0">
                 <TokenIcon token={option} size={20} />
