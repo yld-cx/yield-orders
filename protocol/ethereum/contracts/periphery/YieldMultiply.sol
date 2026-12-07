@@ -70,7 +70,7 @@ contract YieldMultiply {
         bytes transactions;
         bytes signature;
         uint256 executorBaseline;
-        uint256 accountBalance;
+        uint256 fundedBalance;
     }
 
     error InvalidExecution();
@@ -140,12 +140,10 @@ contract YieldMultiply {
             order.owner == order.account ||
             order.owner <= SENTINEL
         ) revert InvalidExecution();
+        if (order.funding != 0 && msg.sender != order.owner) revert Unauthorized();
         phase = 2;
         _verifySafe(order.account, order.owner, order.nonce);
-        if (order.funding != 0 && USDC.allowance(order.owner, order.account) != order.funding)
-            revert BalanceInvariant();
 
-        uint256 accountBalance = USDC.balanceOf(order.account);
         bool hasRentals = YLD.getUsePositions(order.account, 0, 1).length != 0;
         if (order.kind == Kind.Open) {
             if (order.rentalCount == 0 || order.minimumReturn != 0 || hasRentals) revert InvalidExecution();
@@ -153,7 +151,13 @@ contract YieldMultiply {
             revert InvalidExecution();
         }
 
-        Context memory context = Context(order, transactions, signature, USDC.balanceOf(address(this)), accountBalance);
+        uint256 executorBaseline = USDC.balanceOf(address(this));
+        if (order.funding != 0) {
+            if (USDC.allowance(order.owner, address(this)) != order.funding) revert BalanceInvariant();
+            USDC.safeTransferFrom(order.owner, order.account, order.funding);
+        }
+        uint256 fundedBalance = USDC.balanceOf(order.account);
+        Context memory context = Context(order, transactions, signature, executorBaseline, fundedBalance);
         if (order.flashAmount == 0) {
             _executeSafe(context);
         } else {
@@ -163,7 +167,11 @@ contract YieldMultiply {
             IMultiplyMorpho(MORPHO).flashLoan(address(USDC), order.flashAmount, data);
             USDC.forceApprove(MORPHO, 0);
         }
-        if (phase != 3 || USDC.balanceOf(address(this)) != context.executorBaseline) revert BalanceInvariant();
+        if (
+            phase != 3 ||
+            USDC.balanceOf(address(this)) != executorBaseline ||
+            (order.funding != 0 && USDC.allowance(order.owner, address(this)) != 0)
+        ) revert BalanceInvariant();
         returned = payout;
         delete payout;
         delete authorizationHash;
@@ -215,13 +223,6 @@ contract YieldMultiply {
     function _executeSafe(Context memory c) private {
         Execution memory order = c.order;
         authorizationHash = keccak256(abi.encode(block.chainid, address(this), address(USDC), order));
-        bytes memory funding;
-        if (order.funding != 0) {
-            funding = _call(
-                address(USDC),
-                abi.encodeCall(IERC20.transferFrom, (order.owner, order.account, order.funding))
-            );
-        }
         bytes memory approval;
         bytes memory cleanup;
         if (order.flashAmount != 0 || order.kind == Kind.Close) {
@@ -229,13 +230,9 @@ contract YieldMultiply {
             cleanup = _call(address(USDC), abi.encodeCall(IERC20.approve, (address(this), 0)));
         }
         bytes memory batch = bytes.concat(
-            funding,
             _call(
                 address(this),
-                abi.encodeCall(
-                    this.confirmBalance,
-                    (address(USDC), c.accountBalance + order.funding + order.flashAmount)
-                )
+                abi.encodeCall(this.confirmBalance, (address(USDC), c.fundedBalance + order.flashAmount))
             ),
             c.transactions,
             approval,
@@ -256,11 +253,7 @@ contract YieldMultiply {
                 c.signature
             )
         ) revert SafeExecutionFailed();
-        if (
-            phase != 3 ||
-            USDC.allowance(order.account, address(this)) != 0 ||
-            (order.funding != 0 && USDC.allowance(order.owner, order.account) != 0)
-        ) revert BalanceInvariant();
+        if (phase != 3 || USDC.allowance(order.account, address(this)) != 0) revert BalanceInvariant();
         _verifySafe(order.account, order.owner, order.nonce + 1);
     }
 

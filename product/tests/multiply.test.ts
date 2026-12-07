@@ -24,6 +24,7 @@ import {
 } from "viem";
 import {
   accruedMultiplyYield,
+  confirmMultiplyBalance,
   emptyMultiplyPosition,
   authorizeMultiply,
   MAX_TICK,
@@ -57,6 +58,8 @@ import {
   type SwapQuoteResult,
 } from "@yld-cx/sdk/uniswap";
 import {
+  multiSendAbi,
+  packSafeCalls,
   predictAgentWallet,
   safeAbi,
   safeDeployment,
@@ -833,6 +836,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
   });
   const runtime = safeRuntime.contracts as Record<string, Hex>;
   let safeNonce = 0n;
+  let fundingAllowance = 0n;
   const unavailableHead = block.number + 1n;
   const getBlockNumber = vi.fn(async () => unavailableHead);
   const getCode = vi.fn(
@@ -899,9 +903,12 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
           case "nextPositionId":
             return rent.id;
           case "allowance":
-            return 0n;
+            expect(address).toBe(market.quoteToken);
+            expect(args).toEqual([owner, executor]);
+            return fundingAllowance;
           case "balanceOf":
             if (args[0] === holder) return flashBalance();
+            if (args[0] === owner) return funding;
             return address === market.token ? held : cash;
           default:
             throw new Error(functionName);
@@ -989,15 +996,41 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       prepared.simulation.position,
     );
 
-    const approval = prepared.preparation.find(
-      ({ to }) => to === market.quoteToken,
+    expect(prepared.preparation.at(-1)).toEqual(
+      multiplyApproval(market.quoteToken, executor, funding),
     );
-    expect(
-      approval?.data &&
-        decodeFunctionData({ abi: erc20Abi, data: approval.data }),
-    ).toMatchObject({
-      functionName: "approve",
-      args: [account, funding],
+    const [strategyBatch] = decodeFunctionData({
+      abi: multiSendAbi,
+      data: prepared.authorization.typedData.message.data,
+    }).args;
+    const balanceAssertion = confirmMultiplyBalance(
+      executor,
+      market.quoteToken,
+      cash + funding + prepared.order.flashAmount,
+    );
+    expect(strategyBatch.startsWith(packSafeCalls([balanceAssertion]))).toBe(
+      true,
+    );
+
+    const submission = await client.prepareSubmission(prepared);
+    const signature = `0x${"1".repeat(130)}` as const;
+    const wallet = {
+      signTypedData: vi.fn().mockResolvedValue(signature),
+    } as unknown as WalletClient;
+    expect(await submission.calls(wallet, false)).toEqual([
+      ...prepared.preparation,
+      prepared.authorization.execute(signature),
+    ]);
+    expect(await submission.calls(wallet, true)).toEqual([
+      ...prepared.preparation,
+      prepared.authorization.approval,
+      prepared.authorization.approvedExecution,
+    ]);
+    expect(simulate.mock.calls.at(-1)?.[0]).toMatchObject({
+      account: owner,
+      calls: expect.arrayContaining([
+        multiplyApproval(market.quoteToken, executor, funding),
+      ]),
     });
     const preview = await client.previewMultiply(opening);
     expect(preview).toMatchObject({
@@ -1007,6 +1040,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       pnl: 900_000n - (cash + funding + held),
     });
     expect(simulate.mock.calls.at(-1)?.[0]).toMatchObject({
+      account: owner,
       stateOverrides: expect.arrayContaining([
         expect.objectContaining({ address: market.quoteToken }),
       ]),
@@ -1152,9 +1186,14 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       multiplier: 2,
       side: "pump",
     } as const;
+    fundingAllowance = funding + 1n;
     const pumpOpening = await client.quoteOpeningRoute(pumpInput, pumpSnapshot);
     const pumpPlan = await client.quoteMultiply(pumpOpening);
     expect(pumpPlan.order.funding).toBe(funding);
+    expect(pumpPlan.preparation.slice(-2)).toEqual([
+      multiplyApproval(market.quoteToken, executor, 0n),
+      multiplyApproval(market.quoteToken, executor, funding),
+    ]);
     expect(pumpPlan.simulation.position).toMatchObject({
       amount: cash + funding + (held * 2_800_000n) / 2_690_000n,
       size: (2_790_000n * 2_800_000n) / 2_690_000n,
@@ -1221,6 +1260,16 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     expect(nextPlay.preparation).toEqual([]);
     const nextPlaySubmission = await client.prepareSubmission(nextPlay);
     await expect(nextPlaySubmission.revalidate()).resolves.toBeUndefined();
+
+    cash = 400_000n;
+    fundingAllowance = funding;
+    const fundedReopen = await client.prepareOpen(
+      pumpInput,
+      { baseTick: 0, stepTicks: 1 },
+      { snapshot: pumpSnapshot },
+    );
+    expect(fundedReopen.order).toMatchObject({ nonce: safeNonce, funding });
+    expect(fundedReopen.preparation).toEqual([]);
   } finally {
     Object.assign(deployment, original);
   }

@@ -437,18 +437,7 @@ export function authorizeMultiply(
   const needsAllowance =
     order.flashAmount > 0n || order.kind === multiplyKind.close;
   const batch = [
-    ...(order.funding > 0n
-      ? [
-          multiplyCall(
-            usdc,
-            encodeFunctionData({
-              abi: erc20Abi,
-              functionName: "transferFrom",
-              args: [order.owner, order.account, order.funding],
-            }),
-          ),
-        ]
-      : []),
+    // YieldMultiply transfers funding and any flash loan before the Safe runs.
     confirmMultiplyBalance(
       address,
       usdc,
