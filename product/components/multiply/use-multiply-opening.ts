@@ -252,7 +252,7 @@ export function useMultiplyOpening({
             ? MULTIPLY_LIQUIDITY_STATUS.available
             : undefined;
   const targetSize =
-    funding === undefined || positionRead?.tokenBalance
+    funding === undefined
       ? undefined
       : (funding + (positionRead?.usdcBalance ?? 0n)) * BigInt(multiplier);
   return {

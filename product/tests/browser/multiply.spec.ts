@@ -45,6 +45,10 @@ test("keeps Multiply open with optional recovery for leftover balances", async (
 }) => {
   const owner = "0x00000000000000000000000000000000000000a1";
   const account = predictPositionAccount(owner, multiplyMarket("base", weth));
+  const balances: Record<string, bigint> = {
+    [usdc]: 7_000_000n,
+    [weth.toLowerCase()]: 10n ** 18n,
+  };
   let hasUnclearedMetadata = false;
   const read = (to: Address, data: Hex): Hex => {
     if (to.toLowerCase() === executor?.toLowerCase())
@@ -126,9 +130,8 @@ test("keeps Multiply open with optional recovery for leftover balances", async (
         abi: erc20Abi,
         functionName: "balanceOf",
         result:
-          holder.toLowerCase() === account.toLowerCase() &&
-          to.toLowerCase() === usdc
-            ? 7_000_000n
+          holder.toLowerCase() === account.toLowerCase()
+            ? (balances[to.toLowerCase()] ?? 0n)
             : 0n,
       });
     }
@@ -204,7 +207,7 @@ test("keeps Multiply open with optional recovery for leftover balances", async (
   await expect(
     multiply.getByRole("group", { name: "Additional funding" }),
   ).toBeVisible();
-  await expect(multiply.getByText("$16", { exact: true })).toBeVisible();
+  await expect(multiply.getByRole("definition")).toHaveText("$16");
   await expect(
     multiply.getByRole("button", { name: "Download screenshot" }),
   ).toBeVisible();
