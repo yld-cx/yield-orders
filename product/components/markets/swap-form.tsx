@@ -87,7 +87,6 @@ function SwapSession({
     account.address && !error && raw > 0n
       ? {
           chainId: network.chain.id,
-          mode: "wallet-router",
           tokenIn: input.address as `0x${string}`,
           tokenOut: output.address as `0x${string}`,
           amount: rawAmount,

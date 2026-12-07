@@ -1,0 +1,22 @@
+{
+  "chains": {
+    "1": {
+      "usdToken": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+      "usdSymbol": "USDC",
+      "multiply": null,
+      "codeHash": null
+    },
+    "4663": {
+      "usdToken": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+      "usdSymbol": "USDG",
+      "multiply": null,
+      "codeHash": null
+    },
+    "8453": {
+      "usdToken": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+      "usdSymbol": "USDC",
+      "multiply": "0x9603caf21d3aadc6a21b853968e16a3da5bd185b",
+      "codeHash": "0x3e87439408413877706aa0a37f2bb3890e23d08efbbaf27a7ce6a76560c59f83"
+    }
+  }
+}

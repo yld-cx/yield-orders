@@ -17,6 +17,7 @@ import { getAddress, isAddress } from "viem";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getWagmiConfig } from "@/lib/wagmi";
 import { DEFAULT_NETWORK, type NetworkSlug } from "@yld-cx/sdk/ethereum";
+import { isMultiplyPath } from "@/lib/multiply-route";
 import { isNetworkSlug } from "@/lib/registry";
 import { readPlayPath } from "@/lib/play";
 const NetworkContext = createContext<{
@@ -55,7 +56,11 @@ export function Providers({
   const [savedNetwork, setNetwork] = useState(initialNetwork);
   const pathname = usePathname();
   const urlNetwork =
-    pathname === "/" ? params.get("network") : readPlayPath(pathname)?.network;
+    pathname === "/"
+      ? params.get("network")
+      : isMultiplyPath(pathname)
+        ? pathname.split("/")[2]
+        : readPlayPath(pathname)?.network;
   const network =
     urlNetwork && isNetworkSlug(urlNetwork) ? urlNetwork : savedNetwork;
   // Remember URL selections for screens that do not have market filters.

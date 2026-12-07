@@ -9,6 +9,9 @@ import {
   formatYieldPercent,
   termYieldFromAmounts,
   tickYieldText,
+  withYieldSign,
+  YIELD_SIGN,
+  type YieldSign,
 } from "@/lib/yield";
 import { ApyLabel } from "@/components/forms/yield-display";
 
@@ -47,10 +50,14 @@ export function TransactionPreview({
   quote?: Token;
   transactionLink?: ReactNode;
 }) {
-  const a = (value: bigint) =>
-    asset
-      ? `${amountText(value, asset.decimals)} ${asset.symbol}`
-      : `${value} raw Asset units`;
+  const a = (value: bigint, sign?: YieldSign) =>
+    withYieldSign(
+      value,
+      asset
+        ? `${amountText(value, asset.decimals)} ${asset.symbol}`
+        : `${value} raw Asset units`,
+      sign,
+    );
   const q = (value: bigint) =>
     quote
       ? `${amountText(value, quote.decimals)} ${quote.symbol}`
@@ -109,7 +116,11 @@ export function TransactionPreview({
           </Metric>
           <Metric label={<ApyLabel>Estimated APY</ApyLabel>}>
             {preview.tick
-              ? tickYieldText(preview.tick, DEFAULT_YIELD_MODE.provide)
+              ? tickYieldText(
+                  preview.tick,
+                  DEFAULT_YIELD_MODE.provide,
+                  YIELD_SIGN.earned,
+                )
               : "—"}
           </Metric>
           {preview.provider &&
@@ -135,7 +146,7 @@ export function TransactionPreview({
             {q(preview.position.quotePrincipal)}
           </Metric>
           <Metric label="Maximum term Yield">
-            {a(preview.position.fullTermYieldAsset)}
+            {a(preview.position.fullTermYieldAsset, YIELD_SIGN.paid)}
           </Metric>
           <Metric label="Term Yield">
             {formatYieldPercent(
@@ -143,6 +154,7 @@ export function TransactionPreview({
                 preview.position.fullTermYieldAsset,
                 preview.position.assetAmount,
               ),
+              YIELD_SIGN.paid,
             )}
           </Metric>
           <Metric label="Term end">
@@ -178,7 +190,7 @@ export function TransactionPreview({
             {a(preview.withdraw.workingToExit)}
           </Metric>
           <Metric label="Collectible Yield out">
-            {a(preview.withdraw.yieldAssetOut)}
+            {a(preview.withdraw.yieldAssetOut, YIELD_SIGN.earned)}
           </Metric>
           <Metric label="Unvested Yield">
             {a(preview.withdraw.unvestedYield)}
@@ -206,6 +218,7 @@ export function TransactionPreview({
             {a(
               preview.collect.outstandingActiveYieldAsset +
                 preview.collect.outstandingExitYieldAsset,
+              YIELD_SIGN.earned,
             )}
           </Metric>
           <Message info className="text-xs">
@@ -219,10 +232,10 @@ export function TransactionPreview({
             {a(preview.repay.assetPrincipal)}
           </Metric>
           <Metric label="Current Yield due">
-            {a(preview.repay.grossYieldAsset)}
+            {a(preview.repay.grossYieldAsset, YIELD_SIGN.paid)}
           </Metric>
           <Metric label="Yield fee (included)">
-            {a(preview.repay.yieldFeeAsset)}
+            {a(preview.repay.yieldFeeAsset, YIELD_SIGN.paid)}
           </Metric>
           <Metric label="Total Asset to return">
             {a(preview.repay.totalAssetIn)}
@@ -231,7 +244,9 @@ export function TransactionPreview({
             {q(preview.repay.quotePrincipalUnlocked)}
           </Metric>
           <Metric label="Maximum accepted Yield">
-            {action.kind === "repay" ? a(action.maxYieldAsset) : "—"}
+            {action.kind === "repay"
+              ? a(action.maxYieldAsset, YIELD_SIGN.paid)
+              : "—"}
           </Metric>
           <Message info className="text-xs">
             Yield accrues until repayment.
@@ -267,7 +282,7 @@ export function TransactionPreview({
         )}
         {action.kind === "use" && (
           <Metric label="Maximum accepted Yield">
-            {a(action.maxFullTermYieldAsset)}
+            {a(action.maxFullTermYieldAsset, YIELD_SIGN.paid)}
           </Metric>
         )}
         <Metric label="Estimated gas units">{preview.gas.toString()}</Metric>

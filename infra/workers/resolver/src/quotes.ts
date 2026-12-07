@@ -36,7 +36,6 @@ export class Quotes {
     try {
       return await this.api.quote({
         chainId: this.chainId,
-        mode: "resolver-router",
         tokenIn: input,
         tokenOut: output,
         amount: amount.toString(),
@@ -56,7 +55,6 @@ export class Quotes {
     try {
       return await this.api.price({
         chainId: this.chainId,
-        mode: "resolver-router",
         tokenIn: input,
         tokenOut: output,
         amount: amount.toString(),
@@ -79,7 +77,6 @@ export class Quotes {
       { price: (request) => this.price(input, output, BigInt(request.amount)) },
       {
         chainId: this.chainId,
-        mode: "resolver-router",
         tokenIn: input,
         tokenOut: output,
         amount: String(amount),

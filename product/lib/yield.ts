@@ -8,6 +8,17 @@ export const DEFAULT_YIELD_MODE = {
   rent: "term",
 } as const satisfies Record<string, YieldMode>;
 
+export const YIELD_SIGN = { paid: "-", earned: "+" } as const;
+export type YieldSign = (typeof YIELD_SIGN)[keyof typeof YIELD_SIGN];
+
+export function withYieldSign(
+  amount: bigint,
+  formatted: string,
+  sign?: YieldSign,
+): string {
+  return amount > 0n && sign ? `${sign}${formatted}` : formatted;
+}
+
 export const APY_DESCRIPTION =
   "APY is indicative and assumes reinvestment at the same rate.";
 
@@ -44,32 +55,50 @@ export function termYieldToApy(
   return Number.isFinite(apy) ? apy : undefined;
 }
 
-const percentFormatter = new Intl.NumberFormat("en-US", {
+const percentOptions = {
   style: "percent",
   maximumFractionDigits: FORMAT_PRECISION.yieldPercent,
+} as const;
+const percentFormatter = new Intl.NumberFormat("en-US", percentOptions);
+const signedPercentFormatter = new Intl.NumberFormat("en-US", {
+  ...percentOptions,
+  signDisplay: "exceptZero",
 });
 
-export function formatYieldPercent(value: number | undefined): string {
-  return value !== undefined && Number.isFinite(value) && value >= 0
-    ? percentFormatter.format(value)
-    : "—";
+export function formatYieldPercent(
+  value: number | undefined,
+  sign?: YieldSign,
+): string {
+  if (value === undefined || !Number.isFinite(value) || value < 0) return "—";
+  if (!sign) return percentFormatter.format(value);
+  return signedPercentFormatter.format(
+    sign === YIELD_SIGN.paid ? -value : value,
+  );
 }
 
 export function yieldText(
   termYield: number | undefined,
   termDays: number,
   mode: YieldMode,
+  sign?: YieldSign,
 ): string {
   return formatYieldPercent(
     mode === "apy" && termYield !== undefined
       ? termYieldToApy(termYield, termDays)
       : termYield,
+    sign,
   );
 }
 
 export function tickYieldText(
   tick: Pick<TickState, "availableSupply" | "activeWorking" | "durationDays">,
   mode: YieldMode,
+  sign?: YieldSign,
 ): string {
-  return yieldText(marginalTermYield(tick), Number(tick.durationDays), mode);
+  return yieldText(
+    marginalTermYield(tick),
+    Number(tick.durationDays),
+    mode,
+    sign,
+  );
 }

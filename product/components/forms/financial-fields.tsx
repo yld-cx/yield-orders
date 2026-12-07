@@ -161,12 +161,19 @@ export function SlippageInput({
 export function Metric({
   label,
   children,
+  className,
 }: {
   label: ReactNode;
   children: ReactNode;
+  className?: string;
 }) {
   return (
-    <dl className="my-2 flex items-start justify-between gap-4 text-xs">
+    <dl
+      className={cn(
+        "my-2 flex items-start justify-between gap-4 text-xs",
+        className,
+      )}
+    >
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="max-w-[65%] text-right font-medium break-words tabular-nums">
         {children}

@@ -37,17 +37,10 @@ describe("live API calldata on real Morpho/Universal Router forks", async () => 
   const weth = WETH[slug],
     usdc = USDC[slug];
   const api = new UniswapClient({ apiKey: process.env.UNISWAP_API_KEY });
-  async function quote(
-    mode: "wallet-router" | "resolver-router",
-    swapper: Address,
-    amount: bigint,
-    tokenIn = weth,
-    tokenOut = usdc,
-  ) {
+  async function quote(swapper: Address, amount: bigint, tokenIn = weth, tokenOut = usdc) {
     const deadline = Number((await client.getBlock()).timestamp) + 600;
     const result = await api.quote({
       chainId: chainId as 1 | 8453 | 4663,
-      mode,
       tokenIn,
       tokenOut,
       amount: String(amount),
@@ -87,7 +80,7 @@ describe("live API calldata on real Morpho/Universal Router forks", async () => 
         functionName: "allowance",
         args: [account.address, PERMIT2],
       });
-      const swap = await quote("wallet-router", account.address, input, tokenIn, tokenOut);
+      const swap = await quote(account.address, input, tokenIn, tokenOut);
       const approval = (amount: bigint) => ({
         to: tokenIn,
         data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [PERMIT2, amount] }),
@@ -180,9 +173,8 @@ describe("live API calldata on real Morpho/Universal Router forks", async () => 
       const cost = (amount * tick.priceX128 + (1n << 128n) - 1n) >> 128n;
       const flashToken = mode === 0 ? usdc : mode === 1 ? weth : BTC[slug];
       const flashAmount = mode === 0 ? cost : mode === 1 ? amount : 2000n;
-      const swap = await quote("resolver-router", resolver.address, amount, weth, mode === 2 ? flashToken : usdc);
-      const pre =
-        mode === 2 ? await quote("resolver-router", resolver.address, flashAmount, flashToken, usdc) : undefined;
+      const swap = await quote(resolver.address, amount, weth, mode === 2 ? flashToken : usdc);
+      const pre = mode === 2 ? await quote(resolver.address, flashAmount, flashToken, usdc) : undefined;
       const order = {
         tickId,
         amount,

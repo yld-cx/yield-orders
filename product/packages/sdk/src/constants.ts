@@ -12,6 +12,7 @@ export const DISCOVERY_DEFAULTS = {
   radius: 10,
 } as const;
 export const MAX_DISCOVERY_RADIUS = 128;
+export const MAX_DISCOVERY_LEVELS = 2 * MAX_DISCOVERY_RADIUS + 1;
 export const DISCOVERY_BATCH_SIZE = 100;
 
 export const PRODUCT_MARKET = {

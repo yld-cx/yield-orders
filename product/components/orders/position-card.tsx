@@ -24,6 +24,7 @@ import { canonicalPair, displayTokens } from "@yld-cx/sdk/registry";
 import { getSdk } from "@/lib/rpc";
 import { useToken } from "@/hooks/use-market";
 import { amountText, timestampText } from "@/lib/utils";
+import { withYieldSign, YIELD_SIGN } from "@/lib/yield";
 import { priceText, tickPrice } from "@/lib/market-values";
 import { Metric, Message } from "@/components/forms/financial-fields";
 import LoadingScreen from "@/components/layout/loading-screen";
@@ -158,6 +159,8 @@ export function ProviderCard({
     q = (n: bigint) => `${amountText(n, quote.decimals)} ${quote.symbol}`,
     exactAsset = (n: bigint) =>
       `${amountText(n, asset.decimals, asset.decimals)} ${asset.symbol}`,
+    exactYield = (n: bigint) =>
+      withYieldSign(n, exactAsset(n), YIELD_SIGN.earned),
     exactQuote = (n: bigint) =>
       `${amountText(n, quote.decimals, quote.decimals)} ${quote.symbol}`;
   const totalYield =
@@ -186,7 +189,14 @@ export function ProviderCard({
           <Metric label="In Use">{a(position.activeWorking)}</Metric>
           <Metric label="Resolving">{a(position.resolvingPrincipal)}</Metric>
           <Metric label="Collectible">
-            <span className="block">{a(collectibleYield)} Yield</span>
+            <span className="block">
+              {withYieldSign(
+                collectibleYield,
+                a(collectibleYield),
+                YIELD_SIGN.earned,
+              )}{" "}
+              Yield
+            </span>
             <span className="block">{q(collectibleQuote)} proceeds</span>
             {position.claimableExitAsset > 0n && (
               <span className="block">
@@ -289,12 +299,12 @@ export function ProviderCard({
       </Metric>
       {totalYield > 0n && (
         <>
-          <Metric label="Outstanding Yield">{exactAsset(totalYield)}</Metric>
+          <Metric label="Outstanding Yield">{exactYield(totalYield)}</Metric>
           <Metric label="Collectible Yield">
-            {exactAsset(collectibleYield)}
+            {exactYield(collectibleYield)}
           </Metric>
           <Metric label="Unvested Yield">
-            {exactAsset(totalYield - collectibleYield)}
+            {exactYield(totalYield - collectibleYield)}
           </Metric>
           <Metric label="Fully collectible at">
             {timestampText(
@@ -348,6 +358,8 @@ export function UseCard({
   const asset = assetQuery.data,
     quote = quoteQuery.data,
     a = (n: bigint) => `${amountText(n, asset.decimals)} ${asset.symbol}`,
+    rentalYield = (n: bigint) =>
+      withYieldSign(n, a(n), mature ? undefined : YIELD_SIGN.paid),
     term = position.maturity - position.openedAt,
     elapsed =
       timestamp > position.openedAt ? timestamp - position.openedAt : 1n,
@@ -368,7 +380,7 @@ export function UseCard({
           <Metric label="Locked Quote">
             {amountText(position.quotePrincipal, quote.decimals)} {quote.symbol}
           </Metric>
-          <Metric label="Accrued Yield">{a(accrued)}</Metric>
+          <Metric label="Accrued Yield">{rentalYield(accrued)}</Metric>
           <Metric label="Term end">
             {mature
               ? "Matured"
@@ -400,7 +412,9 @@ export function UseCard({
         />
       }
     >
-      <Metric label="Full-term Yield">{a(position.fullTermYieldAsset)}</Metric>
+      <Metric label="Full-term Yield">
+        {rentalYield(position.fullTermYieldAsset)}
+      </Metric>
       <Metric label="Opened">{timestampText(position.openedAt)}</Metric>
       <Metric label="Full-term end">{timestampText(position.maturity)}</Metric>
       <Metric label="Position ID">{positionId.toString()}</Metric>

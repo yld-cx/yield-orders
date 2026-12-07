@@ -39,7 +39,6 @@ export function getSdk(network: string): EthereumClient {
         transport: createRpcHttpTransport(http, rpcUrls[n.slug], {
           timeout: RPC_TIMEOUT_MS,
           retryCount: RPC_RETRY_COUNT,
-          batchWait: 10,
         }),
         batch: rpcMulticallBatch,
       }) as PublicClient,

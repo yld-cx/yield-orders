@@ -1,3 +1,9 @@
+import { RPC_RETRY_COUNT } from "../constants.ts";
+
+export const RPC_BATCH_WAIT_MS = 123;
+const RPC_HTTP_BATCH_SIZE = 100;
+const RPC_MAX_RESPONSE_BODY_BYTES = 4 * 1024 * 1024;
+
 interface RpcHttpOptions {
   batch?: boolean;
   batchWait?: number;
@@ -13,8 +19,11 @@ function rpcHttpOptions(options: RpcHttpOptions) {
     batch:
       options.batch === false
         ? false
-        : { batchSize: 100, wait: options.batchWait },
-    maxResponseBodySize: 4 * 1024 * 1024,
+        : {
+            batchSize: RPC_HTTP_BATCH_SIZE,
+            wait: options.batchWait ?? RPC_BATCH_WAIT_MS,
+          },
+    maxResponseBodySize: RPC_MAX_RESPONSE_BODY_BYTES,
     fetchOptions: { signal: options.signal, redirect: "manual" as const },
     fetchFn: options.fetchFn,
     onFetchRequest: options.beforeRequest,
@@ -77,7 +86,7 @@ export function createRpcFallbackTransport<
   },
   urls: readonly string[],
   {
-    retryCount = 1,
+    retryCount = RPC_RETRY_COUNT,
     noRetryMethods,
     onFailure,
     ...options
@@ -114,4 +123,6 @@ export function createRpcFallbackTransport<
   }) as ReturnType<Fallback>;
 }
 
-export const rpcMulticallBatch = { multicall: { wait: 10 } } as const;
+export const rpcMulticallBatch = {
+  multicall: { wait: RPC_BATCH_WAIT_MS },
+} as const;

@@ -19,6 +19,8 @@ import {
   termYieldFromAmounts,
   yieldText,
   DEFAULT_YIELD_MODE,
+  withYieldSign,
+  YIELD_SIGN,
 } from "@/lib/yield";
 import type { BookLevel } from "@/hooks/use-yield-book";
 import {
@@ -165,10 +167,16 @@ export function UseForm({
                         termYieldFromAmounts(query.data[1], raw),
                         Number(tick.state.durationDays),
                         DEFAULT_YIELD_MODE.rent,
+                        YIELD_SIGN.paid,
                       )}
                     </Metric>
                     <Metric label="Full-term Yield">
-                      {amountText(query.data[1], asset.decimals)} {asset.symbol}
+                      {withYieldSign(
+                        query.data[1],
+                        amountText(query.data[1], asset.decimals),
+                        YIELD_SIGN.paid,
+                      )}{" "}
+                      {asset.symbol}
                     </Metric>
                   </>
                 )}

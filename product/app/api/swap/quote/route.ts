@@ -25,8 +25,9 @@ function rateLimit(key: string, limit: number) {
 }
 export async function POST(request: Request) {
   try {
+    const url = new URL(request.url);
     const origin = request.headers.get("origin");
-    if (origin !== new URL(request.url).origin)
+    if (origin !== url.origin)
       throw new SwapError("Same-origin request required", 403);
     if (!request.headers.get("content-type")?.startsWith("application/json"))
       throw new SwapError("JSON required", 415);
@@ -34,17 +35,15 @@ export async function POST(request: Request) {
       await boundedJson(new Response(request.body), 4096),
     );
     rateLimit(input.swapper, 20);
-    if (input.mode !== "wallet-router")
-      throw new SwapError(
-        "Only wallet swaps are supported by this endpoint",
-        403,
-      );
     if (!walletSwapAvailable(input.chainId, input.tokenIn, input.tokenOut))
       throw new SwapError("Unsupported swap chain or token pair", 400);
     const service = new UniswapClient({
       apiKey: process.env.UNISWAP_API_KEY ?? "",
     });
-    const result = await service.quote(input);
+    const result =
+      url.searchParams.get("mode") === "price"
+        ? await service.price(input)
+        : await service.quote(input);
     return Response.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return Response.json(
@@ -58,8 +57,12 @@ export async function POST(request: Request) {
         status: error instanceof SwapError ? error.status : 502,
         headers: {
           "Cache-Control": "no-store",
-          ...(error instanceof WalletRateLimitError
-            ? { "Retry-After": String(error.retryAfter) }
+          ...(error instanceof SwapError && error.status === 429
+            ? {
+                "Retry-After": String(
+                  error instanceof WalletRateLimitError ? error.retryAfter : 30,
+                ),
+              }
             : {}),
         },
       },

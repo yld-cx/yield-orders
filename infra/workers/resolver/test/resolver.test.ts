@@ -104,9 +104,10 @@ test("live execution requires a valid signing key before contacting RPC", async 
     resolveChain({ ...env, RESOLVER_SIGNING_KEY: "0x00" }, "ethereum", []),
   );
 });
-test("third-token quotes bind both legs and use the pre-leg minimum", async () => {
+test("third-token quotes bind both exact-input legs and use the pre-leg minimum", async () => {
   const requests: { tokenIn: Address; tokenOut: Address; amount: string }[] =
     [];
+  let exactOutputLeg: number | undefined;
   const quotes = new Quotes(
     {
       quote: async (request: {
@@ -117,6 +118,9 @@ test("third-token quotes bind both legs and use the pre-leg minimum", async () =
         requests.push(request);
         return {
           minimumAmountOut: requests.length === 1 ? "110" : "150",
+          ...(requests.length === exactOutputLeg
+            ? { maximumAmountIn: "100" }
+            : {}),
           quotedAt: Date.now(),
           routeId: "route",
           transaction: { data: "0x12345678" },
@@ -128,18 +132,14 @@ test("third-token quotes bind both legs and use the pre-leg minimum", async () =
     0.5,
     10,
   );
-  const result = await quotes.candidate(
-    {
-      id: 1n,
-      asset: A,
-      quote: Q,
-      priceX128: 1n << 128n,
-      availableSupply: 1000n,
-    },
-    100n,
-    F,
-    100n,
-  );
+  const tick = {
+    id: 1n,
+    asset: A,
+    quote: Q,
+    priceX128: 1n << 128n,
+    availableSupply: 1000n,
+  };
+  const result = await quotes.candidate(tick, 100n, F, 100n);
   assert.equal(result?.surplus, 50n);
   assert.equal(result?.surplusToken, F);
   assert.deepEqual(
@@ -149,6 +149,11 @@ test("third-token quotes bind both legs and use the pre-leg minimum", async () =
       [A, F],
     ],
   );
+  for (const leg of [1, 2]) {
+    requests.length = 0;
+    exactOutputLeg = leg;
+    assert.equal(await quotes.candidate(tick, 100n, F, 100n), undefined);
+  }
 });
 test("high-impact reference quotes retry smaller amounts without relaxing the impact limit", async () => {
   const amounts: string[] = [];

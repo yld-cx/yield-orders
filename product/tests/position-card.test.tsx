@@ -478,7 +478,8 @@ describe("Use information without execution simulation", () => {
       mocks.token.mockImplementation((_network, address) => ({
         data: address === a ? { ...asset, decimals: 0 } : quote,
       }));
-      expect(using(timestamp)).toContain(`>${accrued} WETH</dd>`);
+      const sign = timestamp < use.maturity ? "-" : "";
+      expect(using(timestamp)).toContain(`>${sign}${accrued} WETH</dd>`);
       expect(mocks.preview).not.toHaveBeenCalled();
     },
   );

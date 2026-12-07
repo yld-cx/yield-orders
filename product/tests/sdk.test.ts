@@ -18,6 +18,7 @@ import {
 import {
   DISCOVERY_DEFAULTS,
   DISCOVERY_BATCH_SIZE,
+  MAX_DISCOVERY_RADIUS,
   type EconomicAction,
 } from "@yld-cx/sdk";
 const address = "0x0000000000000000000000000000000000000001";
@@ -393,6 +394,26 @@ describe("direct reads and write safety", () => {
     expect(result.reads).toHaveLength(tickCandidates(42n).length);
     expect(result.reads.every((read) => read.identity.durationDays === 7)).toBe(
       true,
+    );
+  });
+  it("stops scheduling discovery batches after cancellation", async () => {
+    const controller = new AbortController();
+    const multicall = vi.fn(async ({ contracts }: { contracts: unknown[] }) => {
+      controller.abort();
+      return contracts.map(() => ({ status: "success", result: state }));
+    });
+    const sdk = client({ multicall });
+    await expect(
+      sdk.discover(42n, {
+        blockNumber: 12n,
+        radius: MAX_DISCOVERY_RADIUS,
+        direction: 1,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(multicall).toHaveBeenCalledTimes(1);
+    expect(multicall.mock.calls[0][0].contracts).toHaveLength(
+      DISCOVERY_BATCH_SIZE,
     );
   });
   it.each([7, 30] as const)(

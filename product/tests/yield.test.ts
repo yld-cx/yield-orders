@@ -9,6 +9,8 @@ import {
   termYieldFromAmounts,
   termYieldToApy,
   tickYieldText,
+  withYieldSign,
+  YIELD_SIGN,
   yieldText,
 } from "@/lib/yield";
 
@@ -101,6 +103,11 @@ describe("shared yield calculations", () => {
 
   it("formats fractional returns as percentages once, including tiny APYs", () => {
     expect(formatYieldPercent(0.01)).toBe("1%");
+    expect(formatYieldPercent(0.01, YIELD_SIGN.paid)).toBe("-1%");
+    expect(formatYieldPercent(0.01, YIELD_SIGN.earned)).toBe("+1%");
+    expect(formatYieldPercent(1e-20, YIELD_SIGN.paid)).toBe("0%");
+    expect(formatYieldPercent(undefined, YIELD_SIGN.earned)).toBe("—");
+    expect(withYieldSign(0n, "0 WETH", YIELD_SIGN.earned)).toBe("0 WETH");
     expect(formatYieldPercent(NaN)).toBe("—");
     expect(formatYieldPercent(Infinity)).toBe("—");
     expect(termYieldToApy(1e-20, 7)).toBeGreaterThan(0);
