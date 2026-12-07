@@ -82,6 +82,9 @@
     "deploy:multiply:base": "hardhat --build-profile production --network base run scripts/deploy-multiply.ts",
     "deploy:multiply:ethereum": "hardhat --build-profile production --network ethereum run scripts/deploy-multiply.ts",
     "deploy:multiply:robinhood": "hardhat --build-profile production --network robinhood run scripts/deploy-multiply.ts",
+    "verify:multiply:base": "hardhat --build-profile production --network base run scripts/verify-multiply.ts",
+    "verify:multiply:ethereum": "hardhat --build-profile production --network ethereum run scripts/verify-multiply.ts",
+    "verify:multiply:robinhood": "hardhat --build-profile production --network robinhood run scripts/verify-multiply.ts",
     "test:multiply": "hardhat test solidity contracts/test/YieldMultiply.t.sol",
     "test:multiply:fork:base": "hardhat --network baseFork test nodejs integration/MultiplyFork.ts",
     "test:multiply:integration": "hardhat test nodejs integration/MultiplyFork.ts"

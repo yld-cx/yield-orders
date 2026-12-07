@@ -9,8 +9,14 @@ import {
 import { isAddressEqual, type Address } from "viem";
 import { registry } from "./registry";
 
+export const MULTIPLY_PATH = "/multiply";
+
+export function isMultiplyPath(pathname: string) {
+  return pathname === MULTIPLY_PATH || pathname.startsWith(`${MULTIPLY_PATH}/`);
+}
+
 export function multiplyPath(network: string, token: string) {
-  return `/multiply/${network}/${token.toLowerCase()}`;
+  return `${MULTIPLY_PATH}/${network}/${token.toLowerCase()}`;
 }
 
 export function defaultMultiplyPath(network: NetworkSlug) {

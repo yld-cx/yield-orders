@@ -51,7 +51,8 @@ export { multiplyAbi };
 export const MULTIPLY_DAYS = Duration.Weekly;
 export const MULTIPLY_TERM = BigInt(MULTIPLY_DAYS * 86400);
 export const MULTIPLY_MAX_RENTALS = 8;
-export type MultiplySide = "dump" | "pump";
+export const multiplySide = { dump: "dump", pump: "pump" } as const;
+export type MultiplySide = (typeof multiplySide)[keyof typeof multiplySide];
 export type MultiplyMarket = ReturnType<typeof multiplyMarket>;
 export type MultiplyExecution = Parameters<typeof encodeExecution>[1];
 
@@ -188,10 +189,10 @@ export function validateMultiplyRentals(
   )
     return null;
   const side: MultiplySide = isAddressEqual(first.tick.asset, market.quoteToken)
-    ? "pump"
-    : "dump";
-  const asset = side === "pump" ? market.quoteToken : market.token;
-  const quote = side === "pump" ? market.token : market.quoteToken;
+    ? multiplySide.pump
+    : multiplySide.dump;
+  const asset = side === multiplySide.pump ? market.quoteToken : market.token;
+  const quote = side === multiplySide.pump ? market.token : market.quoteToken;
   return rentals.every(
     (rental) =>
       rental.status === 1 &&

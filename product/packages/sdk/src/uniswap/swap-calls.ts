@@ -422,6 +422,44 @@ function validateLegacySwap(command: string, data: Hex, input: SwapInput) {
   return { amount, minimum, exactPermit: false };
 }
 
+function validatedRouterLegs(
+  transaction: SwapQuoteResult["transaction"],
+  input: SwapInput & { deadline: number },
+) {
+  const {
+    args: [commands, inputs, deadline],
+  } = decodeFunctionData({ abi: routerAbi, data: transaction.data });
+  const legs = commands.slice(2).match(/../g) ?? [];
+  const refund = legs.at(-1) === routerCommand.refund;
+  if (refund) legs.pop();
+  if (
+    !legs.length ||
+    legs.length > maxRouteLegs ||
+    legs.length + Number(refund) !== inputs.length ||
+    deadline !== BigInt(input.deadline) ||
+    deadline <= BigInt(Math.floor(Date.now() / 1000)) ||
+    encodeFunctionData({
+      abi: routerAbi,
+      functionName: "execute",
+      args: [commands, inputs, deadline],
+    }) !== transaction.data.toLowerCase()
+  )
+    throw invalid();
+  if (refund) {
+    const [currency, recipient, minimum] = decodeCanonical(
+      take,
+      inputs[legs.length],
+    );
+    if (
+      !same(currency, zeroAddress) ||
+      !walletRecipient(recipient, input.swapper) ||
+      minimum !== 0n
+    )
+      throw invalid();
+  }
+  return { legs, inputs };
+}
+
 /** Exact-input ERC-20 paths and splits whose legs pay and settle directly from/to the wallet. */
 export function validateAgentSwap(
   quote: SwapQuoteResult,
@@ -454,38 +492,7 @@ export function validateAgentSwap(
   )
     throw invalid();
 
-  const {
-    args: [commands, inputs, deadline],
-  } = decodeFunctionData({ abi: routerAbi, data: transaction.data });
-  const legs = commands.slice(2).match(/../g) ?? [];
-  const refund = legs.at(-1) === routerCommand.refund;
-  if (refund) legs.pop();
-  if (
-    !legs.length ||
-    legs.length > maxRouteLegs ||
-    legs.length + Number(refund) !== inputs.length ||
-    deadline !== BigInt(input.deadline) ||
-    deadline <= BigInt(Math.floor(Date.now() / 1000)) ||
-    encodeFunctionData({
-      abi: routerAbi,
-      functionName: "execute",
-      args: [commands, inputs, deadline],
-    }) !== transaction.data.toLowerCase()
-  )
-    throw invalid();
-  if (refund) {
-    const [currency, recipient, minimum] = decodeCanonical(
-      take,
-      inputs[legs.length],
-    );
-    if (
-      !same(currency, zeroAddress) ||
-      !walletRecipient(recipient, input.swapper) ||
-      minimum !== 0n
-    )
-      throw invalid();
-  }
-
+  const { legs, inputs } = validatedRouterLegs(transaction, input);
   let amount = 0n;
   let minimum = 0n;
   let exactPermit = false;
@@ -550,22 +557,7 @@ export function validateExactOutputSwap(
     transaction.data.length > 8_194
   )
     throw invalid();
-  const { args } = decodeFunctionData({
-    abi: routerAbi,
-    data: transaction.data,
-  });
-  const [commands, inputs, deadline] = args;
-  const legs = commands.slice(2).match(/../g) ?? [];
-  if (
-    !legs.length ||
-    legs.length > maxRouteLegs ||
-    legs.length !== inputs.length ||
-    deadline !== BigInt(input.deadline) ||
-    deadline <= BigInt(Math.floor(Date.now() / 1000)) ||
-    encodeFunctionData({ abi: routerAbi, functionName: "execute", args }) !==
-      transaction.data.toLowerCase()
-  )
-    throw invalid();
+  const { legs, inputs } = validatedRouterLegs(transaction, input);
   let amountOut = 0n;
   let maximumIn = 0n;
   for (const [index, command] of legs.entries()) {

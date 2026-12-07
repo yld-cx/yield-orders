@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { getAddress, isAddressEqual, type Address } from "viem";
 import { useConnection } from "wagmi";
 import { MILLISECONDS_PER_SECOND } from "@yld-cx/sdk";
 import {
   canRecoverMultiply,
+  hasMultiplyMetadata,
   MultiplyClient,
   multiplyNetwork,
   multiplyPayout,
@@ -19,6 +20,7 @@ import {
 import { NetworkGuard } from "@/components/wallet/wallet-connect";
 import { Message } from "@/components/forms/financial-fields";
 import { useMarket } from "@/hooks/use-market";
+import { downloadElementPng } from "@/lib/dom-to-png";
 import { getSdk } from "@/lib/rpc";
 import { multiplyTokenFallback } from "@/lib/multiply-route";
 import { shortAddress } from "@/lib/utils";
@@ -34,6 +36,7 @@ import {
   MULTIPLY_DEFAULT_SIDE,
   MULTIPLY_LIQUIDITY_REFRESH_MS,
   MULTIPLY_MIN_MULTIPLIER,
+  MULTIPLY_MODE,
   MULTIPLY_QUOTE_DECIMALS,
   MULTIPLY_REFRESH_MS,
   MULTIPLY_TEXT,
@@ -52,6 +55,7 @@ import { prepareMultiplyWalletAction } from "./prepare-multiply-wallet-action";
 import { useMultiplyOpening } from "./use-multiply-opening";
 
 export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
+  const card = useRef<HTMLDivElement>(null);
   const sdk = getSdk(market.network);
   const client = useMemo(
     () => new MultiplyClient(sdk, market, swapRequest, swapPriceRequest),
@@ -123,6 +127,24 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
       decimals: quote?.decimals ?? MULTIPLY_QUOTE_DECIMALS,
     },
   };
+  async function screenshot() {
+    if (!card.current) return;
+    const filename = tokenLabel
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    try {
+      await downloadElementPng(
+        card.current,
+        `yld-multiply-${filename || "token"}.png`,
+        {
+          background: getComputedStyle(document.body).backgroundColor,
+        },
+      );
+    } catch {
+      setFeedback(MULTIPLY_TEXT.market.screenshotUnavailable);
+    }
+  }
   const fundingInput =
     preset === MULTIPLY_CUSTOM_FUNDING ? custom : String(preset);
   let funding: bigint | undefined;
@@ -146,8 +168,13 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
   const positionRead = walletOwner ? state.data : undefined;
   const invalid = !!positionRead?.rentals.length && !positionRead.valid;
   const active = positionRead?.valid ? positionRead : undefined;
-  const recovery =
+  const recoverable =
     positionRead && canRecoverMultiply(positionRead) ? positionRead : undefined;
+  const recovery =
+    recoverable &&
+    (!onchainDeployed || hasMultiplyMetadata(recoverable.position))
+      ? recoverable
+      : undefined;
   const practice = virtual ? play : undefined;
   const result = virtual
     ? playResult
@@ -273,11 +300,16 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
     });
   }
 
-  async function prepareClose() {
+  async function prepareClose(recoveryOnly = false) {
     if (!walletOwner) throw new Error(MULTIPLY_TEXT.position.walletUnavailable);
     setLock(true);
     try {
-      return await walletAction(await client.prepareClose(walletOwner));
+      const options = recoveryOnly
+        ? { recoveryOnly, directToken: true }
+        : undefined;
+      return await walletAction(
+        await client.prepareClose(walletOwner, options),
+      );
     } finally {
       setLock(false);
     }
@@ -323,7 +355,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
         remainingUSD: recovery?.usdcBalance ?? live?.simulation.remainingUSD,
         refreshing: state.isFetching || closeValue.isFetching,
         unavailable: state.isError || closeValue.isError,
-        lastRefreshAt: state.dataUpdatedAt,
+        lastRefreshAt: Math.max(state.dataUpdatedAt, state.errorUpdatedAt),
       };
 
   return (
@@ -331,7 +363,10 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
       className="mx-auto max-w-[470px] pt-8 pb-4 sm:pt-14"
       aria-label={MULTIPLY_TEXT.title}
     >
-      <div className="space-y-7 rounded-3xl border border-white/10 bg-linear-to-b from-emerald-950/25 to-card px-5 py-7 text-center shadow-xl sm:px-8 sm:py-9">
+      <div
+        ref={card}
+        className="space-y-7 rounded-3xl border border-white/10 bg-linear-to-b from-emerald-950/25 to-card px-5 py-7 text-center shadow-xl sm:px-8 sm:py-9"
+      >
         <MultiplyHeader
           market={market}
           tokenSymbol={tokens.token.symbol}
@@ -339,6 +374,7 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
           side={side}
           loadingSymbol={loadingSymbol}
           shareable={!invalid && (opening || !!result || !!position)}
+          onScreenshot={() => void screenshot()}
           onFeedback={setFeedback}
         />
         {invalid ? (
@@ -364,12 +400,12 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
             close={
               practice
                 ? {
-                    mode: "simulation",
+                    mode: MULTIPLY_MODE.simulation,
                     disabled: !mark,
                     close: closeSimulation,
                   }
                 : {
-                    mode: "onchain",
+                    mode: MULTIPLY_MODE.onchain,
                     prepare: prepareClose,
                     returnAmount: recovery
                       ? undefined
@@ -400,9 +436,10 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
               setPlay({ ...prepared, startedAt: Date.now() })
             }
             prepareOnchain={walletAction}
+            prepareRecovery={recoverable ? () => prepareClose(true) : undefined}
           />
         )}
-        {!invalid && feedback && <Message>{feedback}</Message>}
+        {feedback && <Message>{feedback}</Message>}
         {!invalid && walletOwner && <NetworkGuard chainId={market.chainId} />}
       </div>
     </section>

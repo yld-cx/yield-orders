@@ -17,6 +17,7 @@ import { getAddress, isAddress } from "viem";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getWagmiConfig } from "@/lib/wagmi";
 import { DEFAULT_NETWORK, type NetworkSlug } from "@yld-cx/sdk/ethereum";
+import { isMultiplyPath } from "@/lib/multiply-route";
 import { isNetworkSlug } from "@/lib/registry";
 import { readPlayPath } from "@/lib/play";
 const NetworkContext = createContext<{
@@ -57,7 +58,7 @@ export function Providers({
   const urlNetwork =
     pathname === "/"
       ? params.get("network")
-      : pathname.startsWith("/multiply/")
+      : isMultiplyPath(pathname)
         ? pathname.split("/")[2]
         : readPlayPath(pathname)?.network;
   const network =

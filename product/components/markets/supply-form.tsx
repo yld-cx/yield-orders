@@ -21,7 +21,7 @@ import { TransactionFlow } from "@/components/transactions/transaction-flow";
 import { Button } from "@yld-cx/ui/components/ui/button";
 import { priceText, tickPrice } from "@/lib/market-values";
 import { ApyLabel } from "@/components/forms/yield-display";
-import { DEFAULT_YIELD_MODE, tickYieldText } from "@/lib/yield";
+import { DEFAULT_YIELD_MODE, tickYieldText, YIELD_SIGN } from "@/lib/yield";
 import { queryKeys } from "@/lib/query-keys";
 import { getSdk } from "@/lib/rpc";
 import { amountText } from "@/lib/utils";
@@ -71,7 +71,11 @@ export function SupplyForm({
   }
   const estimatedYield =
     selected?.status === "exists"
-      ? tickYieldText(selected.state, DEFAULT_YIELD_MODE.provide)
+      ? tickYieldText(
+          selected.state,
+          DEFAULT_YIELD_MODE.provide,
+          YIELD_SIGN.earned,
+        )
       : "—";
   return (
     <div className="space-y-4" aria-label="Limit order">

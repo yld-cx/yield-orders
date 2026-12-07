@@ -1,5 +1,5 @@
 import { QUERY_TIMING } from "@yld-cx/sdk";
-import { MULTIPLY_DAYS } from "@yld-cx/sdk/ethereum";
+import { MULTIPLY_DAYS, multiplySide } from "@yld-cx/sdk/ethereum";
 
 export const MULTIPLY_REFRESH_MS = QUERY_TIMING.liveRefresh;
 export const MULTIPLY_LIQUIDITY_REFRESH_MS = 60_000;
@@ -14,11 +14,14 @@ export const MULTIPLY_FUNDING_PRESETS = [
 ] as const;
 export const MULTIPLY_QUOTE_DECIMALS = 6;
 export const MULTIPLY_OPENING_BUFFER_SECONDS = 10;
-export const MULTIPLY_DEFAULT_SIDE = "pump";
+export const MULTIPLY_DEFAULT_SIDE = multiplySide.pump;
 
-export const MULTIPLY_DIRECTIONS = ["dump", "pump"] as const;
+export const MULTIPLY_DIRECTIONS = [
+  multiplySide.dump,
+  multiplySide.pump,
+] as const;
 export const MULTIPLY_DIRECTION = {
-  dump: {
+  [multiplySide.dump]: {
     label: "Dump",
     intent: "ask",
     buttonLabel: "📉 Dump",
@@ -26,7 +29,7 @@ export const MULTIPLY_DIRECTION = {
       "border border-rose-400/35 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25",
     textClass: "text-rose-300",
   },
-  pump: {
+  [multiplySide.pump]: {
     label: "Pump",
     intent: "bid",
     buttonLabel: "Pump 📈",
@@ -34,6 +37,18 @@ export const MULTIPLY_DIRECTION = {
       "border border-emerald-400/35 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25",
     textClass: "text-emerald-300",
   },
+} as const;
+
+export const MULTIPLY_LIQUIDITY_STATUS = {
+  loading: "loading",
+  missing: "missing",
+  unknown: "unknown",
+  available: "available",
+} as const;
+
+export const MULTIPLY_MODE = {
+  simulation: "simulation",
+  onchain: "onchain",
 } as const;
 
 export const MULTIPLY_TEXT = {
@@ -49,6 +64,8 @@ export const MULTIPLY_TEXT = {
     share: "Share",
     copied: "Copied",
     shareUnavailable: "Sharing unavailable",
+    downloadScreenshot: "Download screenshot",
+    screenshotUnavailable: "Screenshot unavailable",
     priceUnavailable: "Market price unavailable",
   },
   opening: {
@@ -59,6 +76,8 @@ export const MULTIPLY_TEXT = {
     multiples: (value: number) => `${value}×`,
     maximum: (value: number) => `${value}× MAX`,
     capacityDescription: "Estimated from discovered rental liquidity.",
+    pumpCapacityDescription:
+      "Estimated from available rentals and the collateral the swap can buy at the reference price.",
     loadingLiquidity: "Loading liquidity…",
     missingLiquidity: "Provide or Request liquidity",
     unknownLiquidity: "Unknown",
@@ -73,6 +92,7 @@ export const MULTIPLY_TEXT = {
     invalid:
       "Settle the outstanding Position Account rentals to recover any remaining assets.",
     recovery: "Recover the assets in your Position Account.",
+    recoverAssets: "Recover assets",
     initialAmount: "Initial amount",
     size: "Position size",
     remaining: (symbol: string) => `Remaining ${symbol}`,
@@ -80,15 +100,23 @@ export const MULTIPLY_TEXT = {
     timeRemaining: "Time remaining",
     matured: "Matured",
     settled: "Settled",
-    pnl: "Simulated PnL",
-    pnlUnavailable: "Simulated PnL temporarily unavailable",
-    updatingPnl: "Updating simulated PnL…",
+    pnl: {
+      [MULTIPLY_MODE.simulation]: {
+        label: "Simulated PnL",
+        unavailable: "Simulated PnL unknown",
+        updating: "Updating simulated PnL…",
+      },
+      [MULTIPLY_MODE.onchain]: {
+        label: "Onchain PnL",
+        unavailable: "Onchain PnL unknown",
+        updating: "Updating onchain PnL…",
+      },
+    },
     refreshProgress: "Time until next PnL refresh",
     refreshCountdown: (seconds: number) => `Next refresh in ${seconds}s`,
     closeSimulation: "Close simulated position",
     close: "Close",
     closeValue: (value: string) => `Close · ${value}`,
-    closeUnavailable: "Close unavailable",
     walletUnavailable: "Wallet unavailable",
     simulatedResult: "Simulated result",
     confirmedResult: "Confirmed result",
@@ -97,16 +125,15 @@ export const MULTIPLY_TEXT = {
     playAgain: "Play again",
   },
   review: {
-    walletFunding: "Wallet funding",
-    estimatedYield: "Estimated seven-day Yield",
+    term: "Term",
+    termDays: `${MULTIPLY_DAYS} days`,
+    termEnd: "Term end",
+    fullTermYield: "Full-term Yield",
     minimumReturn: (symbol: string) => `Minimum ${symbol} return`,
-    estimatedMaturity: "Estimated maturity",
-    maturity: "Maturity",
-    networkCosts: "Estimated network costs",
-    gas: (amount: bigint) => `${amount.toLocaleString()} gas`,
     openExplanation:
-      "Close by repaying Asset and accrued Yield before maturity. At expiry, the rental settles and the Locked Quote goes to liquidity providers.",
+      "Your position will be fully swapped to repay the rent at term end.",
     closeExplanation: (symbol: string) =>
-      `Closing settles the rentals and returns the available ${symbol} to your wallet.`,
+      `Closing repays the rent and returns the available ${symbol}.`,
+    recoveryExplanation: "Returns the available assets to your wallet.",
   },
 } as const;

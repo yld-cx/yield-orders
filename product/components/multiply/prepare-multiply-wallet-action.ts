@@ -1,12 +1,13 @@
-import { formatUnits, type TransactionReceipt } from "viem";
+import type { TransactionReceipt } from "viem";
 import {
-  getNetwork,
   MULTIPLY_TERM,
+  multiplySide,
   type MultiplyClient,
   type MultiplyPlan,
 } from "@yld-cx/sdk/ethereum";
 import type { PreparedWalletAction } from "@/components/transactions/transaction-flow";
 import { amountText, timestampText } from "@/lib/utils";
+import { withYieldSign, YIELD_SIGN } from "@/lib/yield";
 import { MULTIPLY_TEXT } from "./multiply-config";
 import { formatMultiplyMoney } from "./multiply-format";
 import type { MultiplyDisplayTokens } from "./multiply-position";
@@ -19,41 +20,41 @@ export async function prepareMultiplyWalletAction(
   { quote, token }: MultiplyDisplayTokens,
   onReceipt: (receipt: TransactionReceipt) => void,
 ): Promise<PreparedWalletAction> {
-  const { state, simulation } = plan;
+  const { state } = plan;
   const isOpen = plan.kind === "open";
-  const maturity = isOpen
-    ? plan.simulation.timestamp + MULTIPLY_TERM
-    : state.maturity;
-  const nativeCurrency = getNetwork(state.market.network).chain.nativeCurrency;
-  const [gasPrice, submission] = await Promise.all([
-    client.sdk.publicClient.getGasPrice().catch(() => undefined),
-    client.prepareSubmission(plan),
-  ]);
+  const submission = await client.prepareSubmission(plan);
   const details: { label: string; value: string }[] = [];
   if (plan.kind !== "recover") {
     const position = isOpen ? plan.simulation.position : state.position;
     details.push(
       {
-        label: isOpen
-          ? text.walletFunding
-          : MULTIPLY_TEXT.position.initialAmount,
-        value: formatMultiplyMoney(
-          isOpen ? plan.opening.amount : position.amount,
-          quote.decimals,
-        ),
+        label: MULTIPLY_TEXT.position.initialAmount,
+        value: formatMultiplyMoney(position.amount, quote.decimals),
       },
       {
         label: MULTIPLY_TEXT.position.size,
-        value: formatMultiplyMoney(position.size, quote.decimals),
+        value: `~ ${formatMultiplyMoney(position.size, quote.decimals)}`,
       },
     );
   }
   if (isOpen) {
-    const asset = plan.opening.input.side === "pump" ? quote : token;
-    details.push({
-      label: text.estimatedYield,
-      value: `${amountText(plan.opening.fullYield, asset.decimals)} ${asset.symbol}`,
-    });
+    const asset = plan.opening.input.side === multiplySide.pump ? quote : token;
+    const fullYield = plan.opening.fullYield;
+    details.push(
+      { label: text.term, value: text.termDays },
+      {
+        label: text.termEnd,
+        value: timestampText(plan.simulation.timestamp + MULTIPLY_TERM),
+      },
+      {
+        label: text.fullTermYield,
+        value: withYieldSign(
+          fullYield,
+          `${amountText(fullYield, asset.decimals)} ${asset.symbol}`,
+          YIELD_SIGN.paid,
+        ),
+      },
+    );
   } else {
     details.push({
       label: text.minimumReturn(quote.symbol),
@@ -67,19 +68,12 @@ export async function prepareMultiplyWalletAction(
         label: MULTIPLY_TEXT.position.received(token.symbol),
         value: amountText(plan.directToken, token.decimals),
       });
+    if (state.maturity)
+      details.push({
+        label: text.termEnd,
+        value: timestampText(state.maturity),
+      });
   }
-  if (maturity)
-    details.push({
-      label: isOpen ? text.estimatedMaturity : text.maturity,
-      value: timestampText(maturity),
-    });
-  details.push({
-    label: text.networkCosts,
-    value:
-      gasPrice === undefined
-        ? text.gas(simulation.gas)
-        : `${formatUnits(simulation.gas * gasPrice, nativeCurrency.decimals)} ${nativeCurrency.symbol}`,
-  });
   return {
     ...submission,
     kind: "prepared-wallet",
@@ -88,7 +82,7 @@ export async function prepareMultiplyWalletAction(
     explanation: isOpen
       ? text.openExplanation
       : plan.kind === "recover"
-        ? "Recover available assets from your Position Account and clear its position metadata."
+        ? text.recoveryExplanation
         : text.closeExplanation(quote.symbol),
     onReceipt,
   };

@@ -121,7 +121,7 @@ describe("action previews", () => {
       });
       for (const label of ["Price", "Duration", "You provide", "You receive"])
         expect(main).toContain(`>${label}</dt>`);
-      expect(main).toContain("3.7161%");
+      expect(main).toContain(">+3.7161%</dd>");
       expect(main).toContain("Estimated APY");
       expect(main).toContain('aria-label="About APY"');
       expect(main).not.toContain("assumes reinvestment at the same rate");
@@ -188,11 +188,13 @@ describe("action previews", () => {
       expect(main).toContain(`>${label}</dt>`);
     expect(main).toContain(`1 ${a.symbol}`);
     expect(main).toContain(`3 ${q.symbol}`);
+    expect(main).toContain(`>-1 ${a.symbol}</dd>`);
+    expect(main).toContain(">-100%</dd>");
     expect(main).toContain(
       `Repay ${a.symbol} + Yield to unlock ${q.symbol}, or it will be swapped at term end.`,
     );
     expect(details).toContain("Maximum accepted Yield");
-    expect(details).toContain(`2 ${a.symbol}`);
+    expect(details).toContain(`>-2 ${a.symbol}</dd>`);
     expect(details).toContain("Execution deadline");
     expect(details).toContain("Account");
   });

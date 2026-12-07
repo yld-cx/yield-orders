@@ -3,6 +3,7 @@ import {
   encodeFunctionData,
   encodeAbiParameters,
   parseAbiParameters,
+  zeroAddress,
 } from "viem";
 import {
   CLASSIC_ROUTING,
@@ -97,6 +98,7 @@ describe("exact-output repayment", () => {
       payer: boolean,
       recipient: `0x${string}` = USER,
       reversed = true,
+      refund?: readonly [`0x${string}`, `0x${string}`, bigint],
     ) => {
       const path = reversed
         ? (`0x${B.slice(2)}0001f4${A.slice(2)}` as const)
@@ -105,11 +107,20 @@ describe("exact-output repayment", () => {
         parseAbiParameters("address,uint256,uint256,bytes,bool,uint256[]"),
         [recipient, 200n, 101n, path, payer, []],
       );
+      const inputs = refund
+        ? [
+            leg,
+            encodeAbiParameters(
+              parseAbiParameters("address,address,uint256"),
+              refund,
+            ),
+          ]
+        : [leg];
       return {
         ...tx(router),
         data: `0x3593564c${encodeAbiParameters(
           parseAbiParameters("bytes,bytes[],uint256"),
-          [command, [leg], BigInt(deadline)],
+          [command, inputs, BigInt(deadline)],
         ).slice(2)}` as const,
       };
     };
@@ -129,11 +140,27 @@ describe("exact-output repayment", () => {
       minimumAmountOut: "200",
     });
     expect(validateExactOutputSwap(result, request)).toBe(101n);
+    expect(
+      validateExactOutputSwap(
+        {
+          ...result,
+          transaction: transaction("0x0104", true, USER, true, [
+            zeroAddress,
+            USER,
+            0n,
+          ]),
+        },
+        request,
+      ),
+    ).toBe(101n);
     for (const unsafe of [
       transaction("0x81", true),
       transaction("0x01", false),
       transaction("0x01", true, A),
       transaction("0x01", true, USER, false),
+      transaction("0x0104", true, USER, true, [A, USER, 0n]),
+      transaction("0x0104", true, USER, true, [zeroAddress, A, 0n]),
+      transaction("0x0104", true, USER, true, [zeroAddress, USER, 1n]),
     ]) {
       expect(() =>
         validateExactOutputSwap({ ...result, transaction: unsafe }, request),

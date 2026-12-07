@@ -28,7 +28,9 @@ import {
   MULTIPLY_DIRECTION,
   MULTIPLY_DIRECTIONS,
   MULTIPLY_FUNDING_PRESETS,
+  MULTIPLY_LIQUIDITY_STATUS,
   MULTIPLY_MIN_MULTIPLIER,
+  MULTIPLY_MODE,
   MULTIPLY_OPENING_BUFFER_SECONDS,
   MULTIPLY_TEXT,
 } from "./multiply-config";
@@ -59,6 +61,7 @@ export function MultiplyOpeningForm({
   onModeChange,
   onOpenSimulation,
   prepareOnchain,
+  prepareRecovery,
 }: {
   market: MultiplyMarket;
   quote: { symbol: string; decimals: number };
@@ -73,17 +76,29 @@ export function MultiplyOpeningForm({
   onModeChange: (onchain: boolean) => void;
   onOpenSimulation: (play: MultiplyPlay) => void;
   prepareOnchain: (plan: MultiplyOpen) => Promise<PreparedWalletAction>;
+  prepareRecovery?: () => Promise<PreparedWalletAction>;
 }) {
   const { preset, custom, multiplier, side } = selection;
-  const { maxMultiplier, liquidityStatus, targetSize, prepared, ready, error } =
-    opening;
+  const {
+    maxMultiplier,
+    hasPumpReference,
+    liquidityStatus,
+    targetSize,
+    prepared,
+    ready,
+    error,
+  } = opening;
   const [minimum, maximum] = [MULTIPLY_MIN_MULTIPLIER, maxMultiplier];
   const direction = MULTIPLY_DIRECTION[side];
   const buttonClass = `h-12 w-full font-semibold ${direction.buttonClass}`;
   const plan =
-    onchain && prepared?.mode === "onchain" ? prepared.plan : undefined;
+    onchain && prepared?.mode === MULTIPLY_MODE.onchain
+      ? prepared.plan
+      : undefined;
   const play =
-    !onchain && prepared?.mode === "simulation" ? prepared.play : undefined;
+    !onchain && prepared?.mode === MULTIPLY_MODE.simulation
+      ? prepared.play
+      : undefined;
 
   return (
     <div className="space-y-5">
@@ -187,8 +202,9 @@ export function MultiplyOpeningForm({
         <div className="flex justify-between text-xs text-muted-foreground">
           <span>{text.multiples(minimum)}</span>
           <span role="status">
-            {liquidityStatus === "loading" && text.loadingLiquidity}
-            {liquidityStatus === "missing" && (
+            {liquidityStatus === MULTIPLY_LIQUIDITY_STATUS.loading &&
+              text.loadingLiquidity}
+            {liquidityStatus === MULTIPLY_LIQUIDITY_STATUS.missing && (
               <Link
                 href={marketPath({
                   network: getNetwork(market.network).id,
@@ -199,9 +215,16 @@ export function MultiplyOpeningForm({
                 {text.missingLiquidity}
               </Link>
             )}
-            {liquidityStatus === "unknown" && text.unknownLiquidity}
-            {liquidityStatus === "available" && (
-              <span title={text.capacityDescription}>
+            {liquidityStatus === MULTIPLY_LIQUIDITY_STATUS.unknown &&
+              text.unknownLiquidity}
+            {liquidityStatus === MULTIPLY_LIQUIDITY_STATUS.available && (
+              <span
+                title={
+                  hasPumpReference
+                    ? text.pumpCapacityDescription
+                    : text.capacityDescription
+                }
+              >
                 {text.maximum(maximum)}
               </span>
             )}
@@ -262,7 +285,22 @@ export function MultiplyOpeningForm({
       )}
       {error && <Message error>{explainError(error)}</Message>}
       {accountError && <Message error>{explainError(accountError)}</Message>}
-      <p className="text-sm text-muted-foreground">{text.duration}</p>
+      <div className="flex items-center justify-center gap-2 text-sm whitespace-nowrap text-muted-foreground">
+        <p>{text.duration}</p>
+        {prepareRecovery && (
+          <>
+            <span aria-hidden="true">·</span>
+            <TransactionFlow
+              network={market.network}
+              label={MULTIPLY_TEXT.position.recoverAssets}
+              showNetworkGuard={false}
+              triggerClassName="cursor-pointer w-auto bg-transparent px-0 font-normal text-inherit underline underline-offset-4 hover:bg-transparent hover:text-foreground"
+              disabled={locked || !!accountError}
+              prepare={prepareRecovery}
+            />
+          </>
+        )}
+      </div>
     </div>
   );
 }

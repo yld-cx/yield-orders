@@ -9,12 +9,14 @@ import {
   erc20Abi,
   getAddress,
   keccak256,
+  padHex,
   parseAbi,
   parseAbiParameters,
   ResourceNotFoundRpcError,
   sliceHex,
   toHex,
   zeroAddress,
+  zeroHash,
   type Address,
   type Hex,
   type TransactionReceipt,
@@ -35,6 +37,7 @@ import {
   multiplyMarket,
   predictPositionAccount,
   priceAtTick,
+  Q128,
   resolverChainConfig,
   simulateMultiplyExecution,
   validateMultiplyRentals,
@@ -53,9 +56,16 @@ import {
   type SwapInput,
   type SwapQuoteResult,
 } from "@yld-cx/sdk/uniswap";
-import { predictAgentWallet, safeAbi, type SafeCall } from "@yld-cx/sdk/safe";
+import {
+  predictAgentWallet,
+  safeAbi,
+  safeDeployment,
+  type SafeCall,
+} from "@yld-cx/sdk/safe";
+import { prepareMultiplyWalletAction } from "@/components/multiply/prepare-multiply-wallet-action";
 import { defaultMultiplyPath, parseMultiplyRoute } from "@/lib/multiply-route";
 import { registry } from "@/lib/registry";
+import { timestampText } from "@/lib/utils";
 
 import { protocolAbi } from "../packages/sdk/src/ethereum/abi.ts";
 import {
@@ -469,6 +479,40 @@ describe("Multiply rental routing", () => {
     expect(nearMaximum?.at(-1)).toBe(lastAligned);
   });
 
+  it("limits the Pump estimate to rentals the swap proceeds can collateralize", () => {
+    const ticks = [
+      { priceTick: 202_200, availableSupply: 5_000_000n },
+      { priceTick: 207_200, availableSupply: 30_743_213n },
+    ].map(({ priceTick, availableSupply }) => ({
+      id: BigInt(priceTick),
+      priceTick,
+      pairId: 1n,
+      direction: 1 as const,
+      durationDays: 7,
+      state: {
+        ...rental(1n, "pump").tick,
+        quote: wethMarket.token,
+        availableSupply,
+        priceX128: priceAtTick(priceTick),
+      },
+    }));
+    const snapshot = {
+      block: { number: 10n, timestamp: 100n },
+      flash: 100_000_000n,
+      ticks,
+    } as Awaited<ReturnType<MultiplyClient["discoverRentals"]>>;
+    const funding = 1_000_000n;
+    // At 1,478.79 USDC per WETH, convert to raw WETH per raw USDC.
+    const swapPrice = (100_000_000_000_000n * Q128) / 147_879n;
+    const estimate = (book: typeof snapshot) =>
+      multiplyCapacity(wethMarket, book, "pump", funding, undefined, swapPrice);
+
+    expect(multiplyCapacity(wethMarket, snapshot, "pump", funding)).toBe(36);
+    expect(estimate(snapshot)).toBe(9);
+    expect(estimate({ ...snapshot, ticks: [ticks[1]] })).toBe(3);
+    expect(estimate({ ...snapshot, flash: 3_900_000n })).toBe(4);
+  });
+
   it("computes the selected capacity without swap quotes and uses seven-day liquidity across ticks", async () => {
     const raw = 1n << 128n;
     const pumpTick = (id: bigint, days: bigint, supply: bigint) => ({
@@ -788,6 +832,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     };
   });
   const runtime = safeRuntime.contracts as Record<string, Hex>;
+  let safeNonce = 0n;
   const unavailableHead = block.number + 1n;
   const getBlockNumber = vi.fn(async () => unavailableHead);
   const getCode = vi.fn(
@@ -800,6 +845,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     }) => {
       if (blockNumber === unavailableHead)
         throw new ResourceNotFoundRpcError(new Error("block not found"));
+      if (safeNonce > 0n && address === account) return safeRuntime.proxy;
       return address === executor ? code : runtime[address.toLowerCase()];
     },
   );
@@ -823,6 +869,15 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       getBlockNumber,
       getBlock: async () => block,
       getCode,
+      multicall: async () => [
+        [owner],
+        1n,
+        [[], "0x0000000000000000000000000000000000000001"],
+        zeroHash,
+        zeroHash,
+        padHex(safeDeployment.singleton, { size: 32 }),
+        safeNonce,
+      ],
       getStorageAt: async ({ slot }: { slot: Hex }) =>
         slot === balanceSlot ? toHex(flash, { size: 32 }) : undefined,
       readContract: async ({
@@ -1060,6 +1115,19 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     expect(liveClose).toMatchObject({
       pnl: 900_000n - (cash + funding + held),
     });
+    const reviewClose = await client.quoteClose(owner, { state: liveState });
+    expect(reviewClose).toMatchObject({
+      protectedReturn: true,
+      order: { minimumReturn: 891_000n },
+    });
+    const readMultiply = vi
+      .spyOn(client, "readMultiply")
+      .mockResolvedValueOnce(liveState);
+    await expect(
+      client.prepareClose(owner, { recoveryOnly: true }),
+    ).rejects.toThrow("No Multiply assets or metadata to recover");
+    readMultiply.mockRestore();
+    expect(getBlockNumber).not.toHaveBeenCalled();
 
     pump = true;
     quoteSwap.mockClear();
@@ -1091,6 +1159,25 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
       amount: cash + funding + (held * 2_800_000n) / 2_690_000n,
       size: (2_790_000n * 2_800_000n) / 2_690_000n,
     });
+    const review = await prepareMultiplyWalletAction(
+      client,
+      pumpPlan,
+      {
+        quote: { symbol: "USDC", decimals: 6 },
+        token: { symbol: "cbBTC", decimals: 8 },
+      },
+      vi.fn(),
+    );
+    expect(review.details).toEqual([
+      { label: "Initial amount", value: "$1.5" },
+      { label: "Position size", value: "~ $2.9" },
+      { label: "Term", value: "7 days" },
+      { label: "Term end", value: timestampText(rent.maturity) },
+      { label: "Full-term Yield", value: "-0.0002 USDC" },
+    ]);
+    expect(review.explanation).toBe(
+      "Your position will be fully swapped to repay the rent at term end.",
+    );
     expect(
       quoteSwap.mock.calls.map(([quote]) => [quote.tokenIn, quote.amount]),
     ).toEqual([[market.quoteToken, "2800000"]]);
@@ -1121,6 +1208,19 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     expect(tokenOnlyPlan.simulation.position.amount).toBe(
       (held * 100_000n) / 90_000n,
     );
+
+    // Close cleared the position metadata and left tokens in the deployed Safe.
+    safeNonce = 2n;
+    const nextPlay = await client.prepareOpen(
+      { ...pumpInput, amount: 0n },
+      { baseTick: 0, stepTicks: 1 },
+      { snapshot: pumpSnapshot },
+    );
+    expect(nextPlay.order).toMatchObject({ nonce: safeNonce, funding: 0n });
+    expect(nextPlay.state.tokenBalance).toBe(held);
+    expect(nextPlay.preparation).toEqual([]);
+    const nextPlaySubmission = await client.prepareSubmission(nextPlay);
+    await expect(nextPlaySubmission.revalidate()).resolves.toBeUndefined();
   } finally {
     Object.assign(deployment, original);
   }
@@ -1146,11 +1246,12 @@ describe("Multiply direct recovery", () => {
   it.each([
     { usdc: 10n, token: 0n, metadata: false, swap: false },
     { usdc: 0n, token: 30n, metadata: false, swap: false },
+    { usdc: 10n, token: 30n, metadata: false, swap: false, directToken: true },
     { usdc: 10n, token: 30n, metadata: true, swap: true },
     { usdc: 0n, token: 0n, metadata: true, swap: false },
   ])(
     "recovers USD $usdc and token $token with metadata $metadata and swap $swap",
-    async ({ usdc, token, metadata, swap }) => {
+    async ({ usdc, token, metadata, swap, directToken }) => {
       const executor = "0x1111111111111111111111111111111111111111";
       const code = "0x60006000";
       const state: MultiplyState = {
@@ -1218,12 +1319,15 @@ describe("Multiply direct recovery", () => {
       const original = { ...deployment };
       Object.assign(
         deployment,
-        metadata
+        metadata || directToken
           ? { multiply: executor, codeHash: keccak256(code) }
           : { multiply: null, codeHash: null },
       );
       try {
-        const plan = await client.prepareClose(owner);
+        const plan = await client.prepareClose(
+          owner,
+          directToken ? { directToken, recoveryOnly: true } : undefined,
+        );
         if (plan.kind !== "recover")
           throw new Error("Expected direct recovery");
         expect(plan.directToken).toBe(direct);
@@ -1234,7 +1338,8 @@ describe("Multiply direct recovery", () => {
         expect(plan.minimumReturn).toBe(
           usdc + (swap ? minimumSwapOutput(token, 0.5) : 0n),
         );
-        if (token)
+        if (directToken) expect(quote).not.toHaveBeenCalled();
+        else if (token)
           expect(quote).toHaveBeenCalledWith(
             expect.objectContaining({ swapper: account, recipient: owner }),
             undefined,

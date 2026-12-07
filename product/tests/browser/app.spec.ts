@@ -2368,7 +2368,7 @@ test("Provide preview shows APY without a yield switch", async ({ page }) => {
   await expect(
     dialog.getByText("Estimated APY", { exact: true }),
   ).toBeVisible();
-  await expect(dialog.getByText("3.7161%", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("+3.7161%", { exact: true })).toBeVisible();
   await expect(dialog.getByRole("switch")).toHaveCount(0);
   await expect(
     dialog.getByRole("button", { name: "Confirm Provide", exact: true }),
@@ -2727,7 +2727,7 @@ test("Use shows accrued Yield without balance or approval, then keeps approval a
   await page.getByRole("tab", { name: /^Use \(/ }).click();
   const card = page.locator('[data-slot="position-card"]').first();
   await expect(card.getByText("Accrued Yield")).toBeVisible();
-  await expect(card.getByText("5 WETH", { exact: true })).toBeVisible();
+  await expect(card.getByText("-5 WETH", { exact: true })).toBeVisible();
   expect(state.simulations).toEqual([]);
   expect(state.writes).toEqual([]);
   await card.getByRole("button", { name: "Preview Repay" }).click();
@@ -2759,7 +2759,7 @@ test("Use retains its estimate with insufficient Asset and changes to Close at m
   await page.goto("/orders");
   await page.getByRole("tab", { name: /^Use \(/ }).click();
   const card = page.locator('[data-slot="position-card"]').first();
-  await expect(card.getByText("5 WETH", { exact: true })).toBeVisible();
+  await expect(card.getByText("-5 WETH", { exact: true })).toBeVisible();
   await card.getByRole("button", { name: "Preview Repay" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("alert")).toContainText("Insufficient balance");
@@ -3140,7 +3140,7 @@ for (const [name, caps] of [
         dialog
           .getByText("Maximum accepted Yield", { exact: true })
           .locator(".."),
-      ).toContainText(expectedCap);
+      ).toContainText(`-${expectedCap}`);
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
     }
   });

@@ -3,7 +3,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useConnection, useSwitchChain } from "wagmi";
 import { getNetwork, networks } from "@yld-cx/sdk/ethereum";
 import { marketFilterParams, parseMarketFilters } from "@/lib/market-filters";
-import { defaultMultiplyPath } from "@/lib/multiply-route";
+import { defaultMultiplyPath, isMultiplyPath } from "@/lib/multiply-route";
 import { useNetwork } from "./providers";
 import {
   decodePlayStrategy,
@@ -50,7 +50,7 @@ export function NetworkSelector() {
       const settings = decodePlayStrategy(play.strategy);
       const strategy = settings && encodePlayStrategy({ id: settings.id });
       window.history.pushState(null, "", playPath(selected.slug, strategy));
-    } else if (pathname === "/multiply" || pathname.startsWith("/multiply/")) {
+    } else if (isMultiplyPath(pathname)) {
       if (selected.slug !== current.slug)
         router.push(
           defaultMultiplyPath(selected.slug) ?? `/?network=${selected.slug}`,

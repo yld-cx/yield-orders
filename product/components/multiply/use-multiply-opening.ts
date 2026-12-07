@@ -1,29 +1,55 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Address } from "viem";
 import {
+  decimalFraction,
   multiplyCapacity,
   MultiplyLiquidityError,
+  multiplySide,
+  Q128,
   type MultiplyClient,
   type MultiplyOpen,
   type MultiplyPlay,
   type MultiplySide,
   type MultiplyState,
 } from "@yld-cx/sdk/ethereum";
+import { usdReferencePrice } from "@yld-cx/sdk/uniswap";
 import type { useMarket } from "@/hooks/use-market";
 import type { MarketReference } from "@/lib/market-reference";
 import { calculatedBaseTick } from "@/lib/market-values";
 import { queryKeys } from "@/lib/query-keys";
 import {
   MULTIPLY_LIQUIDITY_REFRESH_MS,
+  MULTIPLY_LIQUIDITY_STATUS,
   MULTIPLY_MIN_MULTIPLIER,
+  MULTIPLY_MODE,
   MULTIPLY_SELECTION_DELAY_MS,
   MULTIPLY_TEXT,
 } from "./multiply-config";
 
 type PreparedOpening =
-  | { mode: "simulation"; play: MultiplyPlay }
-  | { mode: "onchain"; plan: MultiplyOpen };
+  | { mode: typeof MULTIPLY_MODE.simulation; play: MultiplyPlay }
+  | { mode: typeof MULTIPLY_MODE.onchain; plan: MultiplyOpen };
+
+function pumpReferencePrice(
+  market: NonNullable<ReturnType<typeof useMarket>["market"]>,
+  quoteToken: Address,
+  reference?: MarketReference,
+) {
+  const { token0, token1 } = market;
+  const price =
+    reference?.price.amm ??
+    reference?.price.meta ??
+    usdReferencePrice(token0, token1);
+  if (!price) return;
+  const [numerator, denominator] = decimalFraction(price);
+  if (numerator === 0n) return;
+  const quotePerBase = numerator * 10n ** BigInt(token1.decimals);
+  const base = denominator * 10n ** BigInt(token0.decimals);
+  return token0.address.toLowerCase() === quoteToken.toLowerCase()
+    ? (quotePerBase * Q128) / base
+    : (base * Q128) / quotePerBase;
+}
 
 export function useMultiplyOpening({
   client,
@@ -115,9 +141,24 @@ export function useMultiplyOpening({
     refetchIntervalInBackground: false,
     retry: false,
   });
-  const availableMultiplier = liquidity.data
-    ? multiplyCapacity(market, liquidity.data, side, amount, positionRead)
-    : 0;
+  const pumpSwapPriceX128 =
+    side === multiplySide.pump && metadata
+      ? pumpReferencePrice(metadata, market.quoteToken, reference)
+      : undefined;
+  const availableMultiplier = useMemo(
+    () =>
+      liquidity.data
+        ? multiplyCapacity(
+            market,
+            liquidity.data,
+            side,
+            amount,
+            positionRead,
+            pumpSwapPriceX128,
+          )
+        : 0,
+    [market, liquidity.data, side, amount, positionRead, pumpSwapPriceX128],
+  );
   const maxMultiplier = Math.max(MULTIPLY_MIN_MULTIPLIER, availableMultiplier);
   const capacityReady =
     pairMissing ||
@@ -175,11 +216,11 @@ export function useMultiplyOpening({
       const input = { owner: owner!, amount, multiplier, side };
       if (virtual)
         return {
-          mode: "simulation",
+          mode: MULTIPLY_MODE.simulation,
           play: await client.openPlay(input, liquidity.data!, signal),
         };
       return {
-        mode: "onchain",
+        mode: MULTIPLY_MODE.onchain,
         plan: await client.prepareOpen(input, discovery!, {
           snapshot: liquidity.data!,
           signal,
@@ -202,13 +243,13 @@ export function useMultiplyOpening({
     selectionReady && !preparing && (!hasCapacity || missingRoute);
   const liquidityStatus =
     loadingLiquidity || preparing
-      ? "loading"
+      ? MULTIPLY_LIQUIDITY_STATUS.loading
       : noLiquidity
-        ? "missing"
+        ? MULTIPLY_LIQUIDITY_STATUS.missing
         : liquidity.isError || marketRead.error
-          ? "unknown"
+          ? MULTIPLY_LIQUIDITY_STATUS.unknown
           : availableMultiplier >= MULTIPLY_MIN_MULTIPLIER
-            ? "available"
+            ? MULTIPLY_LIQUIDITY_STATUS.available
             : undefined;
   const targetSize =
     funding === undefined || positionRead?.tokenBalance
@@ -217,6 +258,7 @@ export function useMultiplyOpening({
   return {
     multiplier,
     maxMultiplier,
+    hasPumpReference: pumpSwapPriceX128 !== undefined,
     liquidityStatus,
     targetSize,
     prepared: preparation.data,

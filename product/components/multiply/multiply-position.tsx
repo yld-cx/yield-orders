@@ -1,5 +1,9 @@
 import { LoaderCircle } from "lucide-react";
-import { MILLISECONDS_PER_SECOND, PERCENT_SCALE } from "@yld-cx/sdk";
+import {
+  FORMAT_PRECISION,
+  MILLISECONDS_PER_SECOND,
+  PERCENT_SCALE,
+} from "@yld-cx/sdk";
 import type {
   MultiplyMarket,
   MultiplyPosition,
@@ -14,7 +18,11 @@ import {
 } from "@/components/transactions/transaction-flow";
 import { amountText } from "@/lib/utils";
 import { MultiplyAmountPanel } from "./multiply-amount-panel";
-import { MULTIPLY_REFRESH_MS, MULTIPLY_TEXT } from "./multiply-config";
+import {
+  MULTIPLY_MODE,
+  MULTIPLY_REFRESH_MS,
+  MULTIPLY_TEXT,
+} from "./multiply-config";
 import {
   formatMultiplyMoney,
   formatMultiplyPnlPercent,
@@ -27,6 +35,23 @@ export type MultiplyDisplayTokens = {
   token: { symbol: string; decimals: number };
   quote: { symbol: string; decimals: number };
 };
+
+function RemainingToken({
+  amount,
+  token,
+}: {
+  amount?: bigint;
+  token: MultiplyDisplayTokens["token"];
+}) {
+  const minimum =
+    10n ** BigInt(Math.max(0, token.decimals - FORMAT_PRECISION.amount));
+  if (amount === undefined || amount < minimum) return null;
+  return (
+    <Metric label={text.remaining(token.symbol)}>
+      {amountText(amount, token.decimals)}
+    </Metric>
+  );
+}
 
 export type MultiplyResult = {
   side: MultiplySide | null;
@@ -49,9 +74,13 @@ type Valuation = {
 };
 
 type CloseAction =
-  | { mode: "simulation"; close: () => void; disabled: boolean }
   | {
-      mode: "onchain";
+      mode: typeof MULTIPLY_MODE.simulation;
+      close: () => void;
+      disabled: boolean;
+    }
+  | {
+      mode: typeof MULTIPLY_MODE.onchain;
       prepare: () => Promise<PreparedWalletAction>;
       returnAmount?: bigint;
     };
@@ -107,6 +136,7 @@ export function MultiplyPositionView({
   recovery?: boolean;
 }) {
   const { token, quote } = tokens;
+  const pnlText = text.pnl[close.mode];
   const {
     pnl,
     refreshing,
@@ -116,6 +146,16 @@ export function MultiplyPositionView({
     remainingToken,
     remainingUSD,
   } = valuation;
+  const showRefresh =
+    !settled &&
+    !locked &&
+    (pnl !== undefined || close.mode === MULTIPLY_MODE.onchain);
+  const pnlLabel =
+    pnl !== undefined
+      ? pnlText.label
+      : !refreshing && unavailable
+        ? pnlText.unavailable
+        : pnlText.updating;
   const untilRefresh = refreshing
     ? 0
     : Math.min(
@@ -131,60 +171,52 @@ export function MultiplyPositionView({
       {recovery ? (
         <p className="text-sm text-muted-foreground">{text.recovery}</p>
       ) : (
-        pnl !== undefined && (
-          <>
+        <>
+          {pnl !== undefined && (
             <Pnl
               value={pnl}
               amount={position.amount}
               decimals={quote.decimals}
             />
-            <p className="text-xs text-muted-foreground">{text.pnl}</p>
-          </>
-        )
-      )}
-      {recovery ? null : pnl === undefined ? (
-        <p
-          role="status"
-          className="flex items-center justify-center gap-2 text-sm text-muted-foreground"
-        >
-          {refreshing && (
-            <LoaderCircle
-              aria-hidden="true"
-              size={14}
-              className="animate-spin motion-reduce:animate-none"
-            />
           )}
-          {!refreshing && unavailable ? text.pnlUnavailable : text.updatingPnl}
-        </p>
-      ) : !settled && !locked ? (
-        <Progress
-          className="mx-auto max-w-full gap-1"
-          aria-label={text.refreshProgress}
-          value={(1 - untilRefresh / MULTIPLY_REFRESH_MS) * PERCENT_SCALE}
-        >
-          <span className="w-full text-xs text-muted-foreground tabular-nums">
-            {text.refreshCountdown(
-              Math.ceil(untilRefresh / MILLISECONDS_PER_SECOND),
+          <div className="space-y-1">
+            <p className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+              <span role={pnl === undefined ? "status" : undefined}>
+                {pnl === undefined && refreshing && (
+                  <LoaderCircle
+                    aria-hidden="true"
+                    size={14}
+                    className="mr-1 inline-block animate-spin motion-reduce:animate-none"
+                  />
+                )}
+                {pnlLabel}
+              </span>
+              {showRefresh &&
+                ` · ${text.refreshCountdown(
+                  Math.ceil(untilRefresh / MILLISECONDS_PER_SECOND),
+                )}`}
+            </p>
+            {showRefresh && (
+              <Progress
+                aria-label={text.refreshProgress}
+                value={(1 - untilRefresh / MULTIPLY_REFRESH_MS) * PERCENT_SCALE}
+              />
             )}
-          </span>
-        </Progress>
-      ) : null}
-      <div className="space-y-2 border-y border-border py-3 text-left">
+          </div>
+        </>
+      )}
+      <div className="space-y-2 py-3 text-left">
         {!recovery && (
           <>
             <Metric label={text.initialAmount}>
               {formatMultiplyMoney(position.amount, quote.decimals)}
             </Metric>
             <Metric label={text.size}>
-              {formatMultiplyMoney(position.size, quote.decimals)}
+              {`~ ${formatMultiplyMoney(position.size, quote.decimals)}`}
             </Metric>
           </>
         )}
-        {!!remainingToken && (
-          <Metric label={text.remaining(token.symbol)}>
-            {amountText(remainingToken, token.decimals)}
-          </Metric>
-        )}
+        <RemainingToken amount={remainingToken} token={token} />
         {!!remainingUSD && (
           <Metric label={text.remaining(quote.symbol)}>
             {formatMultiplyMoney(remainingUSD, quote.decimals)}
@@ -198,7 +230,7 @@ export function MultiplyPositionView({
             : text.settled}
         </Metric>
       </div>
-      {close.mode === "simulation" ? (
+      {close.mode === MULTIPLY_MODE.simulation ? (
         <Button
           className="w-full"
           disabled={close.disabled}
@@ -212,12 +244,10 @@ export function MultiplyPositionView({
           label={text.close}
           showNetworkGuard={false}
           triggerClassName=""
-          disabled={!recovery && close.returnAmount === undefined}
+          disabled={locked}
           triggerLabel={
             close.returnAmount === undefined
-              ? recovery
-                ? text.close
-                : text.closeUnavailable
+              ? text.close
               : text.closeValue(
                   formatMultiplyMoney(close.returnAmount, quote.decimals),
                 )
@@ -266,11 +296,7 @@ export function MultiplyResultView({
           {formatMultiplyMoney(result.remainingUSD, quote.decimals)}
         </Metric>
       )}
-      {!!result.remainingToken && (
-        <Metric label={text.remaining(token.symbol)}>
-          {amountText(result.remainingToken, token.decimals)}
-        </Metric>
-      )}
+      <RemainingToken amount={result.remainingToken} token={token} />
       <Button className="w-full" onClick={onPlayAgain}>
         {text.playAgain}
       </Button>

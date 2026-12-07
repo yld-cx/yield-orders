@@ -223,7 +223,7 @@ export const multiplyDeployments = {
     "8453": {
       usdToken: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
       usdSymbol: "USDC",
-      multiply: "0xb4e6f19e5b0949283bad55e1d703bf713d2dbd56",
+      multiply: "0x9603caf21d3aadc6a21b853968e16a3da5bd185b",
       codeHash:
         "0x3e87439408413877706aa0a37f2bb3890e23d08efbbaf27a7ce6a76560c59f83",
     },

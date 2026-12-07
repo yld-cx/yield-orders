@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import {
   pairIdFor,
@@ -39,17 +40,20 @@ const tickPrice = priceAtTick(12_800);
 const tickSelector = toFunctionSelector("getTick(uint256)");
 const executor = multiplyNetwork(8453).multiply;
 
-test("offers Close for a settled Position Safe with balances and no metadata", async ({
+test("keeps Multiply open with optional recovery for leftover balances", async ({
   page,
 }) => {
   const owner = "0x00000000000000000000000000000000000000a1";
   const account = predictPositionAccount(owner, multiplyMarket("base", weth));
+  let hasUnclearedMetadata = false;
   const read = (to: Address, data: Hex): Hex => {
     if (to.toLowerCase() === executor?.toLowerCase())
       return encodeFunctionResult({
         abi: multiplyAbi,
         functionName: "positions",
-        result: [0n, 0n, 0n],
+        result: hasUnclearedMetadata
+          ? [1_000_000n, 2_000_000n, 1n]
+          : [0n, 0n, 0n],
       });
     if (to.toLowerCase() === account.toLowerCase()) {
       const { functionName, args } = decodeFunctionData({ abi: safeAbi, data });
@@ -188,6 +192,25 @@ test("offers Close for a settled Position Safe with balances and no metadata", a
   );
   await page.goto(`${path}?spy=${owner}`, { waitUntil: "domcontentloaded" });
   const multiply = page.getByRole("region", { name: "Multiply" });
+  const recover = multiply.getByRole("button", { name: "Recover assets" });
+  await expect(recover).toBeEnabled();
+  const durationBox = await multiply.getByText("7 days to play").boundingBox();
+  const recoverBox = await recover.boundingBox();
+  expect(durationBox).not.toBeNull();
+  expect(recoverBox).not.toBeNull();
+  expect(durationBox!.y + durationBox!.height / 2).toBeCloseTo(
+    recoverBox!.y + recoverBox!.height / 2,
+  );
+  await expect(
+    multiply.getByRole("group", { name: "Additional funding" }),
+  ).toBeVisible();
+  await expect(multiply.getByText("$16", { exact: true })).toBeVisible();
+  await expect(
+    multiply.getByRole("button", { name: "Download screenshot" }),
+  ).toBeVisible();
+
+  hasUnclearedMetadata = true;
+  await page.reload({ waitUntil: "domcontentloaded" });
   await expect(multiply.getByText("Remaining USDC")).toBeVisible();
   await expect(multiply.getByText("$7", { exact: true })).toBeVisible();
   await expect(
@@ -199,6 +222,65 @@ test("offers Close for a settled Position Safe with balances and no metadata", a
   await expect(
     multiply.getByRole("group", { name: "Additional funding" }),
   ).toHaveCount(0);
+});
+
+test("downloads the rendered Multiply card at 2×", async ({
+  page,
+}, testInfo) => {
+  await page.addInitScript(() => {
+    const decode = Image.prototype.decode;
+    Image.prototype.decode = function () {
+      const prefix = "data:image/svg+xml;charset=utf-8,";
+      if (this.src.startsWith(prefix)) {
+        const svg = new DOMParser().parseFromString(
+          decodeURIComponent(this.src.slice(prefix.length)),
+          "image/svg+xml",
+        );
+        const card = svg.querySelector("foreignObject > div");
+        sessionStorage.setItem(
+          "multiply-card-capture",
+          JSON.stringify({
+            funding: card
+              ?.querySelector("input[inputmode=decimal]")
+              ?.getAttribute("value"),
+            branded: card?.textContent?.includes("yld.cx"),
+            hasShare: card?.textContent?.includes("Share"),
+          }),
+        );
+      }
+      return decode.call(this);
+    };
+  });
+  await page.goto(path);
+  const multiply = page.getByRole("region", { name: "Multiply" });
+  await multiply.getByRole("button", { name: "$10+", exact: true }).click();
+  await multiply
+    .getByRole("textbox", { name: "Custom USDC funding" })
+    .fill("12.34");
+  const card = multiply.locator(":scope > div");
+  const bounds = await card.boundingBox();
+  const download = page.waitForEvent("download");
+  await multiply.getByRole("button", { name: "Download screenshot" }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("yld-multiply-weth.png");
+  const output = testInfo.outputPath(file.suggestedFilename());
+  await file.saveAs(output);
+  const png = await readFile(output);
+  expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+  expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([
+    Math.ceil(bounds!.width * 2),
+    Math.ceil(bounds!.height * 2),
+  ]);
+  expect(png.length).toBeGreaterThan(10_000);
+  expect(
+    await page.evaluate(() =>
+      JSON.parse(sessionStorage.getItem("multiply-card-capture") ?? "{}"),
+    ),
+  ).toEqual({
+    funding: "12.34",
+    branded: true,
+    hasShare: true,
+  });
 });
 
 for (const pairExists of [true, false]) {
@@ -374,7 +456,11 @@ for (const pairExists of [true, false]) {
     );
     await page.route("**/api/market-price?**", (route) =>
       route.fulfill({
-        json: { baseTick: 0, price: {}, timestamp: Date.now() },
+        json: {
+          baseTick: 0,
+          price: { amm: "310000000000" },
+          timestamp: Date.now(),
+        },
       }),
     );
     await page.addInitScript(() => {
@@ -470,7 +556,7 @@ for (const pairExists of [true, false]) {
     await expect(defaultPreset).toHaveCSS("color", "rgb(231, 185, 77)");
     await expect(page.getByText("$2", { exact: true })).toBeVisible();
     if (pairExists)
-      await expect(page.getByRole("slider")).toHaveAttribute("max", "31");
+      await expect(page.getByRole("slider")).toHaveAttribute("max", "9");
     const fiveDollarPreset = page.getByRole("button", {
       name: "$5",
       exact: true,
@@ -635,6 +721,24 @@ test("opens the Yield market for the current token and Multiply for a different 
   await expect(page).toHaveURL(
     (url) => url.pathname === multiplyPath("base", token),
   );
+});
+
+test("preselects the current Yield market asset from the Multiply nav", async ({
+  page,
+  isMobile,
+}) => {
+  const cbBTC = "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf";
+  await page.goto(`/market/base/${usdc}:${cbBTC}`);
+  if (isMobile)
+    await page.getByRole("button", { name: "Open navigation menu" }).click();
+
+  const link = page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("link", { name: "Multiply" });
+  const destination = multiplyPath("base", cbBTC);
+  await expect(link).toHaveAttribute("href", destination);
+  await link.click();
+  await expect(page).toHaveURL((url) => url.pathname === destination);
 });
 
 test("normalizes Multiply routes and renders a dynamic sharing preview", async ({

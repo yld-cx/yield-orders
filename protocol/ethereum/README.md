@@ -323,4 +323,5 @@ npm run build:production
 - From the product workspace, run `npm run build -w @yld-cx/sdk` before the Node.js integration tests.
 - Run `npm run test:multiply:integration` for local tests using canonical Safe bytecode. Run `npm run test:multiply:fork:base` for the Base fork and unsigned RPC probe. Set `BASE_RPC_URL` to an archive-capable endpoint if the default RPC limits fork reads.
 - In the protocol workspace, run `npm run deploy:multiply:base` to deploy with the configured `YLD_DEPLOYER`. The script verifies the chain, dependencies and canonical core bytecode, then records the deployed address and runtime hash.
+- After recording the deployment, set `ETHERSCAN_API_KEY` and run `npm run verify:multiply:base` to verify the contract source on the block explorer. Use `verify:multiply:ethereum` or `verify:multiply:robinhood` for deployments on those networks.
 - From the product workspace, run `npm run sync:abi` after rebuilding or updating the deployment manifest, then deploy the product using its existing release process.

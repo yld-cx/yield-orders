@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, ChevronDown, Share2 } from "lucide-react";
+import { ArrowRight, Camera, ChevronDown, Share2 } from "lucide-react";
 import {
   getNetwork,
   type MultiplyMarket,
@@ -98,6 +98,7 @@ export function MultiplyHeader({
   side,
   loadingSymbol,
   shareable,
+  onScreenshot,
   onFeedback,
 }: {
   market: MultiplyMarket;
@@ -106,6 +107,7 @@ export function MultiplyHeader({
   side?: MultiplySide | null;
   loadingSymbol: boolean;
   shareable: boolean;
+  onScreenshot: () => void;
   onFeedback: (message: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -128,17 +130,26 @@ export function MultiplyHeader({
   const direction = side ? MULTIPLY_DIRECTION[side] : undefined;
   return (
     <header className="relative grid justify-items-center gap-1">
-      {shareable && (
+      <span className="absolute top-0 left-0 flex h-7 items-center text-2xl text-brand">
+        yld.cx
+      </span>
+      <div className="absolute top-0 right-0 flex gap-1">
         <Button
           variant="outline"
-          size="sm"
-          className="absolute top-0 right-0"
-          onClick={() => void share()}
+          size="icon-sm"
+          aria-label={text.downloadScreenshot}
+          title={text.downloadScreenshot}
+          onClick={onScreenshot}
         >
-          <Share2 aria-hidden="true" />
-          {copied ? text.copied : text.share}
+          <Camera aria-hidden="true" />
         </Button>
-      )}
+        {shareable && (
+          <Button variant="outline" size="sm" onClick={() => void share()}>
+            <Share2 aria-hidden="true" />
+            {copied ? text.copied : text.share}
+          </Button>
+        )}
+      </div>
       <div className="text-4xl" aria-hidden="true">
         👑
       </div>
