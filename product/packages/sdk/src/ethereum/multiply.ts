@@ -62,7 +62,6 @@ import {
   multiplyNetwork,
   multiplySide,
   MultiplySimulationRevertedError,
-  predictPositionAccount,
   readMultiply,
   readPositionAccount,
   setMultiplyPosition,
@@ -1517,19 +1516,21 @@ export class MultiplyClient {
       amount: funding,
       blockNumber,
     } = opening;
-    const account = predictPositionAccount(input.owner, market);
+    // Verify Safe bytecode at the block already used for liquidity discovery.
+    const deployment = this.verifiedDeployment(blockNumber);
     const [address, state, allowance, nextId, fundingSlot] = await Promise.all([
-      // Verify Safe bytecode at the block already used for liquidity discovery.
-      this.verifiedDeployment(blockNumber),
+      deployment,
       snapshot?.state ?? readMultiply(sdk, input.owner, market, blockNumber),
       funding > 0n
-        ? sdk.publicClient.readContract({
-            address: market.quoteToken,
-            abi: erc20Abi,
-            functionName: "allowance",
-            args: [input.owner, account],
-            blockNumber,
-          })
+        ? deployment.then((spender) =>
+            sdk.publicClient.readContract({
+              address: market.quoteToken,
+              abi: erc20Abi,
+              functionName: "allowance",
+              args: [input.owner, spender],
+              blockNumber,
+            }),
+          )
         : 0n,
       sdk.publicClient.readContract({
         address: sdk.address,
@@ -1583,16 +1584,10 @@ export class MultiplyClient {
     const preparation: SafeCall[] = [];
     if (!state.deployed)
       preparation.push(deployPositionAccount(input.owner, market));
-    if (funding > 0n) {
-      if (allowance !== funding) {
-        if (allowance > 0n)
-          preparation.push(
-            multiplyApproval(market.quoteToken, state.account, 0n),
-          );
-        preparation.push(
-          multiplyApproval(market.quoteToken, state.account, funding),
-        );
-      }
+    if (funding > 0n && allowance !== funding) {
+      if (allowance > 0n)
+        preparation.push(multiplyApproval(market.quoteToken, address, 0n));
+      preparation.push(multiplyApproval(market.quoteToken, address, funding));
     }
     const expectedIds = uses.map((_, i) => nextId + BigInt(i));
     const readAfter = [

@@ -10,6 +10,8 @@ import {ResolverMorphoMock} from "./YieldResolver.t.sol";
 
 interface MultiplyVm {
     function warp(uint256 time) external;
+    function prank(address sender) external;
+    function expectRevert(bytes4 selector) external;
 }
 
 contract MultiplyBatchMock {
@@ -187,14 +189,9 @@ contract YieldMultiplyTest {
     }
 
     function authorize(YieldMultiply.Execution memory e, bytes memory calls) private {
-        bytes memory funding;
-        if (e.funding != 0) {
-            usdc.approve(address(safe), e.funding);
-            funding = entry(address(usdc), abi.encodeCall(IERC20.transferFrom, (e.owner, e.account, e.funding)));
-        }
+        if (e.funding != 0) usdc.approve(address(multiply), e.funding);
         bool allowance = e.flashAmount != 0 || e.kind == YieldMultiply.Kind.Close;
         bytes memory packed = bytes.concat(
-            funding,
             entry(
                 address(multiply),
                 abi.encodeCall(
@@ -288,9 +285,12 @@ contract YieldMultiplyTest {
         unrelated.mint(address(safe), 51);
         (YieldMultiply.Execution memory open, bytes memory calls) = opening(true, true, 1800);
         authorize(open, calls);
+        uint256 ownerBefore = usdc.balanceOf(address(this));
         usdc.arm(address(multiply), abi.encodeCall(multiply.execute, (open, calls, hex"01")));
         require(multiply.execute(open, calls, hex"01") == 0, "opening payout");
         require(usdc.attempted() && !usdc.succeeded(), "reentrancy");
+        require(usdc.balanceOf(address(this)) == ownerBefore - open.funding, "exact funding spent");
+        require(usdc.allowance(address(this), address(multiply)) == 0, "funding approval consumed");
         (uint128 amount, uint128 size, uint256 nonce) = multiply.positions(address(safe));
         require(amount == 100 && size == 1000 && nonce == safe.nonce(), "accounting");
         require(yld.getUsePositions(address(safe), 0, 8).length == 2, "multi-tick");
@@ -340,8 +340,13 @@ contract YieldMultiplyTest {
         usdc.mint(address(safe), 100);
         (open, calls) = opening(true, false, 900);
         require(open.funding == 0, "zero funding");
+        usdc.approve(address(multiply), 42);
+        uint256 ownerBefore = usdc.balanceOf(address(this));
         authorize(open, calls);
+        vm.prank(address(0xBEEF));
         multiply.execute(open, calls, hex"01");
+        require(usdc.balanceOf(address(this)) == ownerBefore, "owner balance preserved");
+        require(usdc.allowance(address(this), address(multiply)) == 42, "unused funding approval");
         (amount, size, nonce) = multiply.positions(address(safe));
         require(amount == 107 && size == 1007 && nonce == 3 && nonce == safe.nonce(), "reused capital");
     }
@@ -358,14 +363,75 @@ contract YieldMultiplyTest {
 
         e.account = address(safe);
         authorize(e, calls);
-        usdc.approve(address(safe), e.funding + 1);
-        expectFailure(e, calls, hex"01");
-        usdc.approve(address(safe), e.funding);
         token.mint(address(safe), 1);
         expectFailure(e, calls, hex"01");
         safe.direct(address(token), abi.encodeCall(IERC20.transfer, (address(this), 1)));
         usdc.mint(address(safe), 1);
         expectFailure(e, calls, hex"01");
+    }
+
+    function testOnlySafeOwnerCanExecuteWithFunding() external {
+        (YieldMultiply.Execution memory e, bytes memory calls) = opening(true, false, 900);
+        authorize(e, calls);
+        address relayer = address(0xBEEF);
+        vm.expectRevert(YieldMultiply.Unauthorized.selector);
+        vm.prank(relayer);
+        multiply.execute(e, calls, hex"01");
+
+        e.owner = relayer;
+        vm.expectRevert(YieldMultiply.Unauthorized.selector);
+        vm.prank(relayer);
+        multiply.execute(e, calls, hex"01");
+
+        e.owner = address(this);
+        ++e.nonce;
+        vm.expectRevert(YieldMultiply.Unauthorized.selector);
+        multiply.execute(e, calls, hex"01");
+        --e.nonce;
+        e.kind = YieldMultiply.Kind.Close;
+        vm.expectRevert(YieldMultiply.InvalidExecution.selector);
+        multiply.execute(e, calls, hex"01");
+
+        require(usdc.allowance(address(this), address(multiply)) == e.funding, "approval preserved");
+        require(usdc.balanceOf(address(safe)) == 0 && safe.nonce() == 0, "safe untouched");
+    }
+
+    function testFundingRequiresExactAllowanceToMultiply() external {
+        (YieldMultiply.Execution memory e, bytes memory calls) = opening(true, false, 900);
+        authorize(e, calls);
+        usdc.approve(address(safe), e.funding);
+        usdc.approve(address(multiply), 0);
+        vm.expectRevert(YieldMultiply.BalanceInvariant.selector);
+        multiply.execute(e, calls, hex"01");
+        usdc.approve(address(multiply), e.funding - 1);
+        vm.expectRevert(YieldMultiply.BalanceInvariant.selector);
+        multiply.execute(e, calls, hex"01");
+        usdc.approve(address(multiply), e.funding + 1);
+        vm.expectRevert(YieldMultiply.BalanceInvariant.selector);
+        multiply.execute(e, calls, hex"01");
+
+        usdc.approve(address(multiply), e.funding);
+        multiply.execute(e, calls, hex"01");
+        require(usdc.allowance(address(this), address(multiply)) == 0, "funding approval consumed");
+        require(usdc.allowance(address(this), address(safe)) == e.funding, "old spender approval preserved");
+    }
+
+    function testFundedDumpReopensWithExistingBalanceAndNonce() external {
+        (YieldMultiply.Execution memory e, bytes memory calls) = opening(false, false, 980);
+        authorize(e, calls);
+        multiply.execute(e, calls, hex"01");
+        uint256 first = rentalId();
+        vm.warp(yld.getPosition(first).maturity);
+        yld.close(first);
+
+        require(usdc.balanceOf(address(safe)) == 80, "retained USD");
+        (e, calls) = opening(false, false, 980);
+        require(e.nonce == 1 && e.funding == 20, "funding shortfall at next nonce");
+        authorize(e, calls);
+        multiply.execute(e, calls, hex"01");
+        require(safe.nonce() == 2 && rentalId() > first, "reopened Dump");
+        require(usdc.balanceOf(address(safe)) == 80, "subsequent Dump balance");
+        require(usdc.allowance(address(this), address(multiply)) == 0, "funding approval consumed");
     }
 
     function testMetadataIsolation() external {
@@ -459,8 +525,13 @@ contract YieldMultiplyTest {
         e.funding = 100;
         authorize(e, calls);
         safe.forceFailure();
-        expectFailure(e, calls, hex"01");
+        uint256 ownerBefore = usdc.balanceOf(address(this));
+        vm.expectRevert(YieldMultiply.SafeExecutionFailed.selector);
+        multiply.execute(e, calls, hex"01");
         require(safe.nonce() == 0, "nonce rollback");
+        require(usdc.balanceOf(address(this)) == ownerBefore, "owner funding rollback");
+        require(usdc.balanceOf(address(safe)) == 0, "safe funding rollback");
+        require(usdc.allowance(address(this), address(multiply)) == e.funding, "funding allowance rollback");
         vm.warp(e.deadline + 1);
         expectFailure(e, calls, hex"01");
         require(usdc.balanceOf(address(morpho)) == 100_000, "flash restored");
@@ -508,17 +579,17 @@ contract YieldMultiplyTest {
         (YieldMultiply.Execution memory e, ) = opening(true, false, 900);
         token.mint(address(safe), 905);
         usdc.mint(address(safe), 9);
-        e.funding = 0;
         e.flashAmount = 0;
         bytes memory calls = bytes.concat(
             approval(address(token), address(yld), 900),
             entry(address(yld), abi.encodeCall(yld.use, (pump, 900, 100, e.deadline, address(0)))),
             approval(address(token), address(yld), 0),
-            entry(address(usdc), abi.encodeCall(IERC20.transfer, (address(this), 909))),
-            metadata(914, 905, e.nonce + 1)
+            entry(address(usdc), abi.encodeCall(IERC20.transfer, (address(this), 1009))),
+            metadata(1014, 905, e.nonce + 1)
         );
         authorize(e, calls);
         multiply.execute(e, calls, hex"01");
+        require(usdc.allowance(address(this), address(multiply)) == 0, "direct funding approval consumed");
         uint256 id = rentalId();
         vm.warp(yld.getPosition(id).maturity);
         e = order(YieldMultiply.Kind.Close);
