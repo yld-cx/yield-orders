@@ -202,7 +202,7 @@ test("cleanup takes one bounded batch per selected-chain turn", async () => {
   const options = { now: () => nowMs, rpc: () => fakeRpc() };
   await synchronize(env, 0, options);
   assert.equal(db.rows("SELECT * FROM events").length, 7);
-  assert.equal(db.requests, 7); // Two lease, two checkpoint, two chunk and one cleanup call.
+  assert.equal(db.requests, 6); // Two lease, two checkpoint, one chunk and one cleanup call.
   await synchronize(env, supportedNetworks.length * 60_000, options);
   assert.deepEqual(
     db

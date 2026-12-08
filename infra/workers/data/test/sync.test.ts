@@ -1,10 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import manifest from "@yld-cx/ethereum-protocol/deployments/config.json" with { type: "json" };
+import { encodeEventTopics, type Hex } from "viem";
 import { indexingNetwork, supportedNetworks } from "../src/networks.ts";
 import { scheduledNetwork, synchronize } from "../src/sync.ts";
-import type { RpcLog } from "../src/events.ts";
+import { abi, type RpcLog } from "../src/events.ts";
 import {
+  A,
+  B,
   TestDatabase,
   environment,
   fakeRpc,
@@ -95,7 +98,6 @@ test("one network RPC failure does not block later cron slots or advance its che
   const env = environment(db);
   for (const minute of [0, 1, 2]) {
     await synchronize(env, minute * 60_000, {
-      sleep: async () => {},
       rpc: (n) =>
         n.name === "base"
           ? {
@@ -125,147 +127,77 @@ test("invalid configuration on one chain does not disable configured chains", as
   assert.deepEqual(progress(db), { "events:1": 29, "events:4663": 29 });
 });
 
-test("a temporary TypeError retries the same uncommitted range and recovers", async () => {
+test("one head read drives fixed chunks and a final partial chunk from a legacy checkpoint", async () => {
   const db = new TestDatabase();
-  const env = environment(db);
+  const env = {
+    ...environment(db),
+    NETWORK_CONFIG: JSON.stringify({
+      8453: { startBlock: 10, confirmations: 2, chunkSize: 1, rangeLimit: 1 },
+    }),
+  };
+  db.sqlite
+    .prepare("INSERT INTO state VALUES ('events:8453', ?, 0)")
+    .run(JSON.stringify({ startBlock: 10, lastBlock: 19, chunkSize: 1 }));
   const ranges: [bigint, bigint][] = [];
-  const delays: number[] = [];
-  const rpc = fakeRpc(31n, [supplied(10), supplied(19, 1), supplied(29, 2)]);
+  let headReads = 0;
   await synchronize(env, 60_000, {
-    sleep: async (ms) => {
-      delays.push(ms);
-    },
-    rpc: (n) =>
-      n.name === "base"
-        ? {
-            ...rpc,
-            logs: async (from, to) => {
-              ranges.push([from, to]);
-              assert.equal(progress(db)["events:8453"], Number(from - 1n));
-              if (ranges.length === 1)
-                throw new TypeError("Network connection lost");
-              return rpc.logs(from, to);
-            },
-          }
-        : fakeRpc(),
+    rpc: () => ({
+      ...fakeRpc(),
+      head: async () => {
+        headReads++;
+        return 2_054n;
+      },
+      logs: async (from, to) => {
+        ranges.push([from, to]);
+        assert.equal(progress(db)["events:8453"], Number(from - 1n));
+        return [];
+      },
+      block: async () => assert.fail("Empty ranges have no timestamp reads"),
+      ticks: async () => assert.fail("Empty ranges have no tick reads"),
+    }),
   });
+  assert.equal(headReads, 1);
   assert.deepEqual(ranges, [
-    [10n, 19n],
-    [10n, 19n],
-    [20n, 29n],
+    [20n, 1_019n],
+    [1_020n, 2_019n],
+    [2_020n, 2_052n],
   ]);
-  assert.deepEqual(delays, [150]);
-  assert.equal(progress(db)["events:8453"], 29);
-  assert.deepEqual(
-    db
-      .rows("SELECT block_number FROM events ORDER BY block_number")
-      .map((row) => row.block_number),
-    [10, 19, 29],
-  );
+  assert.equal(progress(db)["events:8453"], 2_052);
+  const saved = JSON.parse(String(db.rows("SELECT meta FROM state")[0]!.meta));
+  assert.equal(saved.startBlock, 10);
+  assert.equal(saved.chunkSize, undefined);
 });
 
-test("smaller ranges survive failed cron runs and grow during catch-up without skipping blocks", async () => {
+test("the execution deadline preserves the last commit and resumes the unfinished range", async () => {
   const db = new TestDatabase();
   const env = environment(db);
-  const config = JSON.parse(env.NETWORK_CONFIG!);
-  config["8453"].chunkSize = 1000;
-  env.NETWORK_CONFIG = JSON.stringify(config);
-
-  let head = 12n;
-  let unavailable = false;
-  const requested: [bigint, bigint][] = [];
-  const covered: [bigint, bigint][] = [];
-  const run = (slot: number) =>
-    synchronize(env, (1 + slot * supportedNetworks.length) * 60_000, {
-      sleep: async () => {},
-      rpc: (n) =>
-        n.name === "base"
-          ? {
-              ...fakeRpc(head),
-              logs: async (from, to) => {
-                requested.push([from, to]);
-                if (unavailable) throw new TypeError("Network unavailable");
-                covered.push([from, to]);
-                return [];
-              },
-            }
-          : fakeRpc(),
-    });
-
-  await run(0);
-  let previousSize = 1000n;
-  for (let slot = 1; slot <= 6; slot++) {
-    unavailable = true;
-    head += 150n;
-    requested.length = 0;
-    await run(slot);
-    assert.equal(progress(db)["events:8453"], 10);
-    assert.ok(requested.every(([from]) => from === 11n));
-    assert.ok(requested.length <= 3);
-    const [from, to] = requested[0]!;
-    if (slot > 1 && previousSize > 1n) assert.ok(to - from + 1n < previousSize);
-    previousSize = to - from + 1n;
-  }
-  unavailable = false;
-  head = 50_000n;
-  requested.length = 0;
-  for (
-    let slot = 7;
-    slot < 12 && progress(db)["events:8453"] !== 49_998;
-    slot++
-  )
-    await run(slot);
-  assert.equal(progress(db)["events:8453"], 49_998);
-  assert.equal(covered[0]![0], 10n);
-  assert.equal(covered.at(-1)![1], 49_998n);
-  assert.ok(
-    covered.every(([from], i) => i === 0 || from === covered[i - 1]![1] + 1n),
-  );
-  assert.ok(requested.length > 12);
-  assert.ok(requested.some(([from, to]) => to - from + 1n === 1000n));
-});
-
-test("range-limit errors shrink requests immediately and retain historical coverage", async () => {
-  const db = new TestDatabase(),
-    env = environment(db);
-  const attempts: bigint[] = [],
-    waits: number[] = [];
-  await synchronize(env, 0, {
-    rpc: () => ({
-      ...fakeRpc(),
-      logs: async (from, to) => {
-        attempts.push(to - from + 1n);
-        if (to - from + 1n > 2n)
-          throw new Error("eth_getLogs block range limit exceeded");
-        return [];
-      },
-    }),
-  });
-  assert.ok(
-    attempts.includes(10n) && attempts.includes(5n) && attempts.includes(2n),
-  );
-  assert.equal(progress(db)["events:1"], 29);
-});
-
-test("the round-robin execution deadline leaves an incomplete range for the next turn", async () => {
-  const db = new TestDatabase(),
-    env = environment(db);
   let clock = 0;
-  await synchronize(env, 0, {
-    now: () => clock,
-    rpc: () => ({
-      ...fakeRpc(),
-      logs: async () => {
-        clock = supportedNetworks.length * 60_000;
-        return [];
-      },
-    }),
-  });
-  assert.deepEqual(progress(db), { "events:1": 9 });
-  await synchronize(env, supportedNetworks.length * 60_000, {
-    rpc: () => fakeRpc(),
-  });
-  assert.equal(progress(db)["events:1"], 29);
+  const ranges: [bigint, bigint][] = [];
+  const run = (scheduledTime: number) =>
+    synchronize(env, scheduledTime, {
+      now: () => clock,
+      rpc: () => ({
+        ...fakeRpc(2_050n),
+        logs: async (from, to) => {
+          ranges.push([from, to]);
+          if (ranges.length === 2) clock = supportedNetworks.length * 60_000;
+          return [];
+        },
+      }),
+    });
+  await run(0);
+  assert.deepEqual(progress(db), { "events:1": 1_009 });
+  assert.deepEqual(ranges, [
+    [10n, 1_009n],
+    [1_010n, 2_009n],
+  ]);
+
+  await run(clock);
+  assert.equal(progress(db)["events:1"], 2_048);
+  assert.deepEqual(ranges.slice(2), [
+    [1_010n, 2_009n],
+    [2_010n, 2_048n],
+  ]);
 });
 
 test("other chains finish during a stalled Base lease, while another Base run yields", async () => {
@@ -321,15 +253,25 @@ test("overlapping runs for the same chain preserve checkpoints and unique events
   assert.equal(db.rows("SELECT * FROM events").length, 1);
 });
 
-test("a stale per-chain lease expires and indexing resumes automatically", async () => {
+test("an abandoned lease expires by the next turn for its chain", async () => {
   const db = new TestDatabase();
   const env = environment(db);
-  db.sqlite
-    .prepare("INSERT INTO state VALUES ('sync:lease:1', ?, ?)")
-    .run(JSON.stringify("expired-owner"), 900_000);
-  await synchronize(env, 180_000, { now: () => 180_000, rpc: () => fakeRpc() });
+  let clock = 0;
+  let finishHead!: (head: bigint) => void;
+  const head = new Promise<bigint>((resolve) => {
+    finishHead = resolve;
+  });
+  const stalled = synchronize(env, 0, {
+    now: () => clock,
+    rpc: () => ({ ...fakeRpc(), head: () => head }),
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(progress(db), {});
-  await synchronize(env, 900_000, { now: () => 900_000, rpc: () => fakeRpc() });
+  clock = supportedNetworks.length * 60_000;
+  await synchronize(env, clock, { now: () => clock, rpc: () => fakeRpc() });
+  assert.deepEqual(progress(db), { "events:1": 29 });
+  finishHead(200n);
+  await stalled;
   assert.deepEqual(progress(db), { "events:1": 29 });
   assert.equal(
     db.rows("SELECT key FROM state WHERE key LIKE 'sync:lease:%'").length,
@@ -352,34 +294,75 @@ test("inconsistent block hashes and malformed event data never advance checkpoin
   }
 });
 
-test("dense ranges reduce timestamp fanout before issuing block RPCs", async () => {
-  const db = new TestDatabase(),
-    env = environment(db);
-  env.NETWORK_CONFIG = JSON.stringify(
-    Object.fromEntries(
-      supportedNetworks.map((n) => [
-        n.chainId,
-        { startBlock: 10, confirmations: 2, chunkSize: 100 },
-      ]),
-    ),
-  );
-  let blockCalls = 0;
-  await synchronize(env, 0, {
-    sleep: async () => {},
-    rpc: (n) => ({
-      ...fakeRpc(61n),
-      logs: async (from, to) =>
-        Array.from({ length: Number(to - from + 1n) }, (_, i) =>
-          supplied(Number(from) + i, Number(from) + i, 1n, n.chainId),
-        ),
+test("a dense 1,000-block range indexes all events and reuses the end block for ticks", async () => {
+  const db = new TestDatabase();
+  const env = environment(db);
+  const blockReads: bigint[] = [];
+  const tickReads: [bigint[], bigint][] = [];
+  const ranges: [bigint, bigint][] = [];
+  await synchronize(env, 60_000, {
+    rpc: () => ({
+      ...fakeRpc(1_011n),
+      logs: async (from, to) => {
+        ranges.push([from, to]);
+        return Array.from({ length: 4_000 }, (_, i) =>
+          supplied(10 + Math.floor(i / 4), i),
+        );
+      },
       block: async (block) => {
-        blockCalls++;
+        blockReads.push(block);
+        return fakeRpc().block(block);
+      },
+      ticks: async (ids, block) => {
+        tickReads.push([ids, block]);
+        return ids.map(() => tickState());
+      },
+    }),
+  });
+  assert.deepEqual(ranges, [[10n, 1_009n]]);
+  assert.deepEqual(
+    blockReads,
+    Array.from({ length: 1_000 }, (_, i) => BigInt(10 + i)),
+  );
+  assert.deepEqual(tickReads, [[[123n], 1_009n]]);
+  assert.deepEqual(progress(db), { "events:8453": 1_009 });
+  assert.equal(db.rows("SELECT count(*) AS n FROM events")[0]!.n, 4_000);
+  assert.equal(db.requests, 5); // Lease acquisition, checkpoint read and initialization, chunk batch, lease release.
+});
+
+test("logs without affected ticks keep their timestamps and skip Multicall", async () => {
+  const db = new TestDatabase();
+  const reads: bigint[] = [];
+  const entry = {
+    ...supplied(),
+    data: "0x" as const,
+    topics: encodeEventTopics({
+      abi,
+      eventName: "PairCreated",
+      args: { pairId: 1n, token0: A, token1: B },
+    }) as Hex[],
+  };
+  await synchronize(environment(db), 60_000, {
+    rpc: () => ({
+      ...fakeRpc(31n, [entry, { ...entry, logIndex: 1 }]),
+      ticks: async () => assert.fail("No ticks affected"),
+      block: async (block) => {
+        reads.push(block);
         return fakeRpc().block(block);
       },
     }),
   });
-  assert.ok(blockCalls <= 180);
-  assert.ok(Object.values(progress(db)).every((last) => Number(last) > 9));
+  assert.deepEqual(reads, [10n]);
+  assert.deepEqual(progress(db), { "events:8453": 29 });
+  assert.deepEqual(
+    db
+      .rows("SELECT event_name, timestamp FROM events")
+      .map((row) => [row.event_name, row.timestamp]),
+    [
+      ["PairCreated", 120],
+      ["PairCreated", 120],
+    ],
+  );
 });
 
 test("first run snapshots each current head once and waits for confirmations", async () => {
@@ -482,6 +465,7 @@ test("changed ticks are deduplicated at the confirmed end block and upserted wit
     });
   await run(21n, supply, [
     supplied(10, 0, 1n, 8453, id),
+    supplied(10, 0, 1n, 8453, id),
     supplied(11, 1, 1n, 8453, id),
   ]);
   assert.deepEqual(reads, [[[id], 19n]]);
@@ -521,15 +505,15 @@ test("failed tick batches and failed D1 commits both preserve all data and retry
   const db = new TestDatabase();
   const env = environment(db);
   const ids = Array.from({ length: 65 }, (_, i) => BigInt(i + 1));
-  const entries = ids.map((id, i) => supplied(10, i, 1n, 8453, id));
+  const entries = ids.map((id, i) => supplied(1_010, i, 1n, 8453, id));
   let failRead = true;
   const reads: number[] = [];
   const run = () =>
     synchronize(env, 60_000, {
       rpc: (n) => ({
-        ...fakeRpc(21n, n.chainId === 8453 ? entries : []),
+        ...fakeRpc(1_021n, n.chainId === 8453 ? entries : []),
         ticks: async (ids, block) => {
-          assert.equal(block, 19n);
+          assert.equal(block, 1_019n);
           reads.push(ids.length);
           if (failRead && ids[0] === 33n) throw new Error("multicall reverted");
           return ids.map(() => tickState());
@@ -540,14 +524,14 @@ test("failed tick batches and failed D1 commits both preserve all data and retry
     failRead = failure === "read";
     db.failBatchAt = failRead ? undefined : 2;
     await run();
-    assert.equal(progress(db)["events:8453"], 9);
+    assert.equal(progress(db)["events:8453"], 1_009);
     assert.equal(db.rows("SELECT * FROM events").length, 0);
     assert.equal(db.rows("SELECT * FROM ticks").length, 0);
   }
   db.failBatchAt = undefined;
   await run();
   assert.deepEqual(reads, [32, 32, 1, 32, 32, 1, 32, 32, 1]);
-  assert.equal(progress(db)["events:8453"], 19);
+  assert.equal(progress(db)["events:8453"], 1_019);
   assert.equal(db.rows("SELECT * FROM events").length, 65);
   assert.equal(db.rows("SELECT * FROM ticks").length, 65);
 });

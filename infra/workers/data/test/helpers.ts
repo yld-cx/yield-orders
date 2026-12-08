@@ -64,6 +64,13 @@ class Statement {
   execute() {
     assert.ok(this.bindings.length <= 100, "D1 parameter limit");
     assert.ok(this.sql.length <= 100000, "D1 SQL length limit");
+    for (const binding of this.bindings) {
+      if (typeof binding === "string")
+        assert.ok(
+          Buffer.byteLength(binding) <= 2_000_000,
+          "D1 string size limit",
+        );
+    }
     this.database.queries++;
     const results = this.database.sqlite
       .prepare(this.sql)
@@ -163,7 +170,7 @@ export function environment(db = new TestDatabase()): Env {
       Object.fromEntries(
         supportedNetworks.map((n) => [
           n.chainId,
-          { startBlock: 10, confirmations: 2, chunkSize: 10 },
+          { startBlock: 10, confirmations: 2 },
         ]),
       ),
     ),

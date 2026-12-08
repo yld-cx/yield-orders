@@ -2,9 +2,9 @@
 
 Cloudflare Worker + D1 for token metadata, prices, protocol events, and active ticks on [supported networks](../../../protocol/ethereum/README.md#deployments). Requires Node.js 24+.
 
-Indexing runs on the `triggers.crons` schedule in `wrangler.jsonc` and rotates through the chains in the deployment manifest, one chain per invocation. Each run uses a per-chain lease and shares a 50-subrequest budget across RPC and D1, with capacity reserved for persistence, retention and lease release.
+Indexing runs every minute and rotates through the chains in the deployment manifest, one chain per invocation. Each run uses a per-chain lease and a 50-subrequest budget that counts RPC fallback attempts and D1 calls.
 
-A fresh database starts at each chain's first observed head unless `startBlock` is set. Each chunk saves events, changed ticks, and its checkpoint together. Failed log requests can retry with smaller ranges, and later runs resume from the saved checkpoint. Each turn deletes one batch of expired events for the selected chain.
+A fresh database starts at each chain's first observed head unless `startBlock` is set. Each run reads the head once and indexes consecutive 1,000-block ranges up to the confirmed target, with a shorter final range when needed. Each D1 batch saves events, changed tick states at the range's ending block, and the checkpoint together. The next run resumes from the last committed checkpoint after a failure or execution limit. Each turn deletes one batch of expired events for the selected chain.
 
 ## Local
 
@@ -46,7 +46,7 @@ Deployment provisions or reuses the `yld-data` database, applies migrations, the
 Optional settings in `wrangler.jsonc`:
 
 - `RPC_URLS`: a nonempty ordered array of HTTPS RPC URLs per network name (`ethereum`, `base`, `robinhood`) or chain ID. A chain-ID entry takes precedence if both keys are present. Public primary and fallback URLs are already provided.
-- `NETWORK_CONFIG`: optional per-chain `startBlock` for historical indexing, set before the first run.
+- `NETWORK_CONFIG`: optional per-chain `startBlock` for historical indexing and `confirmations` for the confirmed target block. Set `startBlock` before the first run.
 - `EVENT_RETENTION_MONTHS`: defaults to `2`; set `0` to retain all history.
 - `CORS_ORIGINS`: allowed frontend origins.
 

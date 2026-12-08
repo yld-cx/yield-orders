@@ -325,7 +325,7 @@ test("optional private endpoint precedes public endpoints and falls back in orde
   );
 });
 
-test("all log endpoints can fail for a cron and public fallback later resumes from the saved block", async (t) => {
+test("log fallback failure stops at the last committed range and resumes at the same size", async (t) => {
   const db = new TestDatabase();
   const privateUrl =
     "https://user:password@private.test/path-secret?key=query-secret";
@@ -341,23 +341,18 @@ test("all log endpoints can fail for a cron and public fallback later resumes fr
     async (input: RequestInfo | URL, init?: RequestInit) => {
       const host = new URL(String(input)).hostname;
       const [{ method, params }] = JSON.parse(String(init?.body));
-      if (method === "eth_blockNumber") return reply(init, "0x1f");
+      if (method === "eth_blockNumber") return reply(init, toHex(2_041));
       assert.equal(method, "eth_getLogs");
-      attempts.push([
-        host,
-        BigInt(params[0].fromBlock),
-        BigInt(params[0].toBlock),
-      ]);
-      if (host === "private.test") {
+      const from = BigInt(params[0].fromBlock);
+      attempts.push([host, from, BigInt(params[0].toBlock)]);
+      if (unavailable && from === 1_010n) {
         throw new TypeError("Provider echoed path-secret and a bare-secret", {
           cause: Object.assign(new Error("query-secret"), {
             code: "ECONNRESET",
           }),
         });
       }
-      return unavailable
-        ? new Response("query-secret and bare-secret", { status: 503 })
-        : reply(init, []);
+      return reply(init, []);
     },
   );
   const env = {
@@ -371,37 +366,58 @@ test("all log endpoints can fail for a cron and public fallback later resumes fr
         db.rows("SELECT meta FROM state WHERE key = 'events:8453'")[0]!.meta,
       ),
     );
-  const options = { sleep: async () => {} };
-  await synchronize(env, 60_000, options);
-  assert.equal(saved().lastBlock, 9);
-  assert.equal(saved().chunkSize, 2);
+  await synchronize(env, 60_000);
+  assert.equal(saved().lastBlock, 1_009);
+  assert.equal(saved().chunkSize, undefined);
   assert.deepEqual(attempts, [
-    ["private.test", 10n, 19n],
-    ["secondary.test", 10n, 19n],
-    ["private.test", 10n, 19n],
-    ["secondary.test", 10n, 19n],
-    ["private.test", 10n, 14n],
-    ["secondary.test", 10n, 14n],
+    ["private.test", 10n, 1_009n],
+    ["private.test", 1_010n, 2_009n],
+    ["secondary.test", 1_010n, 2_009n],
   ]);
-  const diagnostic = logs.find((entry) => entry.hostname === "private.test");
+  const diagnostic = logs.find((entry) => entry.type === "sync_error");
   assert.ok(diagnostic);
   assert.deepEqual(
     [
       diagnostic.network,
+      diagnostic.phase,
       diagnostic.method,
       diagnostic.fromBlock,
       diagnostic.toBlock,
-      diagnostic.chunkSize,
-      diagnostic.attempt,
-      diagnostic.checkpoint,
-      diagnostic.lagBlocks,
     ],
-    ["base", "eth_getLogs", "10", "19", 10, 1, "9", "20"],
+    ["base", "logs", "eth_getLogs", "1010", "2009"],
   );
   assert.equal(diagnostic.name, "HttpRequestError");
   assert.equal(diagnostic.message, "RPC HTTP request failed");
   assert.equal((diagnostic.cause as { name: string }).name, "TypeError");
   assert.match(JSON.stringify(diagnostic), /ECONNRESET/);
+  const summary = logs.find((entry) => entry.type === "sync_result");
+  assert.ok(summary);
+  assert.deepEqual(
+    {
+      startingCheckpoint: summary.startingCheckpoint,
+      checkpoint: summary.checkpoint,
+      safeBlock: summary.safeBlock,
+      chunks: summary.chunks,
+      indexedEvents: summary.indexedEvents,
+      synchronizedTicks: summary.synchronizedTicks,
+      rpcRequests: summary.rpcRequests,
+      processedBlocks: summary.processedBlocks,
+      lagBlocks: summary.lagBlocks,
+      status: summary.status,
+    },
+    {
+      startingCheckpoint: "9",
+      checkpoint: "1009",
+      safeBlock: "2039",
+      chunks: 1,
+      indexedEvents: 0,
+      synchronizedTicks: 0,
+      rpcRequests: 4,
+      processedBlocks: "1000",
+      lagBlocks: "1030",
+      status: "failed",
+    },
+  );
   for (const secret of [
     privateUrl,
     "path-secret",
@@ -413,13 +429,12 @@ test("all log endpoints can fail for a cron and public fallback later resumes fr
 
   unavailable = false;
   attempts.length = 0;
-  await synchronize(env, 240_000, options);
-  assert.equal(saved().lastBlock, 29);
-  const covered = attempts.filter(([host]) => host === "secondary.test");
-  assert.deepEqual(covered[0], ["secondary.test", 10n, 11n]);
-  assert.ok(
-    covered.every(([, from], i) => i === 0 || from === covered[i - 1]![2] + 1n),
-  );
+  await synchronize(env, 240_000);
+  assert.equal(saved().lastBlock, 2_039);
+  assert.deepEqual(attempts, [
+    ["private.test", 1_010n, 2_009n],
+    ["private.test", 2_010n, 2_039n],
+  ]);
 });
 
 test("getTick uses one multicall at the confirmed block and rejects any reverted read", async (t) => {
@@ -505,8 +520,8 @@ for (const scenario of ["healthy", "transient failure", "outage"] as const) {
 test("the Free-plan budget counts fallback fetches and resumes an unfinished chunk next turn", async (t) => {
   const db = new TestDatabase();
   const start = 8200;
-  const eventBlock = start + 190;
-  const end = eventBlock + 9;
+  const eventBlock = start + 19_000;
+  const end = eventBlock + 999;
   const log = {
     ...supplied(eventBlock),
     blockNumber: toHex(eventBlock),
@@ -581,7 +596,7 @@ test("the Free-plan budget counts fallback fetches and resumes an unfinished chu
     EVENT_RETENTION_MONTHS: "2",
     RPC_URLS: JSON.stringify({ base: [primary, secondary] }),
     NETWORK_CONFIG: JSON.stringify({
-      [base.chainId]: { startBlock: start, confirmations: 2, chunkSize: 10 },
+      [base.chainId]: { startBlock: start, confirmations: 2 },
     }),
   };
   const checkpoint = () =>
@@ -589,8 +604,8 @@ test("the Free-plan budget counts fallback fetches and resumes an unfinished chu
       "SELECT json_extract(meta, '$.lastBlock') AS block FROM state WHERE key = 'events:8453'",
     )[0]?.block;
   await synchronize(env, 60_000, { now: () => 60_000 });
-  assert.deepEqual(tickAttempts, [primary, secondary]);
-  assert.equal(httpRequests, 24);
+  assert.deepEqual(tickAttempts, [primary, secondary, primary]);
+  assert.equal(httpRequests, 25);
   assert.equal(db.requests, 24); // Includes cleanup and lease release.
   assert.equal(checkpoint(), eventBlock - 1);
   assert.equal(db.rows("SELECT id FROM events").length, 0);
@@ -603,7 +618,7 @@ test("the Free-plan budget counts fallback fetches and resumes an unfinished chu
   unavailable = false;
   await synchronize(env, 240_000, { now: () => 240_000 });
   assert.deepEqual(ranges, [
-    ...Array.from({ length: 20 }, (_, i) => start + i * 10),
+    ...Array.from({ length: 20 }, (_, i) => start + i * 1_000),
     eventBlock,
   ]);
   assert.equal(checkpoint(), end);
@@ -738,7 +753,7 @@ async function verifyTickSync(
     ...environment(db),
     RPC_URLS: JSON.stringify({ base: [primary, secondary] }),
     NETWORK_CONFIG: JSON.stringify({
-      [base.chainId]: { startBlock: start, confirmations: 2, chunkSize: 10 },
+      [base.chainId]: { startBlock: start, confirmations: 2 },
     }),
   };
   await synchronize(env, 60_000);

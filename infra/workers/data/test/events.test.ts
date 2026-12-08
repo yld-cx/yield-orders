@@ -193,7 +193,7 @@ test("each required protocol log resolves the named tickId, regardless of indexe
   }
 });
 
-test("empty ranges advance the checkpoint without discarding prior events", async () => {
+test("event upserts are idempotent and empty ranges only write the checkpoint", async () => {
   const db = new TestDatabase();
   const n = indexingNetwork(
     environment(db),
@@ -201,10 +201,23 @@ test("empty ranges advance the checkpoint without discarding prior events", asyn
   );
   const initial = await checkpoint(db.db, n, 100);
   const event = decodeLog(8453, supplied(), 120n)!;
-  const saved = (await persistChunk(db.db, 8453, initial, 20n, [event], 100))!;
+  insertRow(db, event);
+  const saved = (await persistChunk(
+    db.db,
+    8453,
+    initial,
+    20n,
+    [event, event],
+    100,
+  ))!;
+  const queries = db.queries;
   const next = (await persistChunk(db.db, 8453, saved, 21n, [], 101))!;
+  assert.equal(db.queries - queries, 1);
   assert.equal(lastBlock(next), 21n);
-  assert.equal(db.rows("SELECT id FROM events")[0]!.id, event.id);
+  assert.deepEqual(
+    db.rows("SELECT id FROM events").map((row) => row.id),
+    [event.id],
+  );
 });
 
 test("superseded revisions cannot write events or tick rows", async () => {

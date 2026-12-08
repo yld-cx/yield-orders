@@ -49,8 +49,6 @@ export type Network = SupportedNetwork & {
   startBlock?: bigint;
   confirmations: number;
   rpcUrls: readonly string[];
-  rangeLimit: number;
-  chunkSize: number;
 };
 
 export function networkFor(value: string | null): SupportedNetwork {
@@ -68,19 +66,17 @@ export function indexingNetwork(env: Env, n: SupportedNetwork): Network {
     Record<string, unknown>
   >;
   const c = configs[String(n.chainId)] ?? {};
-  const number = (key: string, fallback: number, min = 0, max = 100_000) =>
-    c[key] === undefined ? fallback : integer(String(c[key]), key, min, max);
   const startBlock =
     c.startBlock === undefined
       ? undefined
       : BigInt(integer(String(c.startBlock), "startBlock"));
-  const rangeLimit = number("rangeLimit", 1000, 1, 2000);
   return {
     ...n,
     rpcUrls: rpcUrls(env, n.name, n.chainId),
     startBlock,
-    confirmations: number("confirmations", n.confirmations, 1),
-    rangeLimit,
-    chunkSize: Math.min(number("chunkSize", rangeLimit, 1, 2000), rangeLimit),
+    confirmations:
+      c.confirmations === undefined
+        ? n.confirmations
+        : integer(String(c.confirmations), "confirmations", 1, 100_000),
   };
 }
