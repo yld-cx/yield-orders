@@ -74,7 +74,7 @@ export const MULTIPLY_TEXT = {
     customFunding: (symbol: string) => `Custom ${symbol} funding`,
     multiplier: "Multiplier",
     multiples: (value: number) => `${value}×`,
-    maximum: (value: number) => `${value}× MAX`,
+    maximum: (value: number) => `~ ${value}× MAX`,
     capacityDescription: "Estimated from discovered rental liquidity.",
     pumpCapacityDescription:
       "Estimated from available rentals and the collateral the swap can buy at the reference price.",

@@ -25,7 +25,10 @@ import { resolverAbi } from "@yld-cx/sdk/ethereum";
 import { safeDeployment } from "@yld-cx/sdk/safe";
 import { descriptions, Operation, resolverDeploymentFor } from "@yld-cx/skills";
 import { base, mainnet, robinhood } from "viem/chains";
-import { entryPoint07Address, getUserOperationHash } from "viem/account-abstraction";
+import {
+  entryPoint07Address,
+  getUserOperationHash,
+} from "viem/account-abstraction";
 import { createSigner, readSigner } from "../src/credentials.ts";
 import { createWorker } from "../src/index.ts";
 import { validatePlan, type AgentBundler } from "../src/execution.ts";
@@ -53,14 +56,17 @@ const walletClient =
     });
 
 test("official modern and legacy MCP clients discover and use the public tools", async () => {
-  const skillUrl = "https://github.com/yld-cx/yield-orders/blob/main/skills/SKILL.md";
+  const skillUrl =
+    "https://github.com/yld-cx/yield-orders/blob/main/skills/SKILL.md";
   const fetch = handlerFetch(createWorker());
   for (const connect of [modernClient, legacyClient]) {
     const client = await connect(fetch);
     try {
       const instructions = client.getInstructions() ?? "";
       assert.ok(instructions.includes("https://yld.cx"));
-      assert.ok(instructions.includes("https://github.com/yld-cx/yield-orders"));
+      assert.ok(
+        instructions.includes("https://github.com/yld-cx/yield-orders"),
+      );
       assert.ok(instructions.includes(skillUrl));
       const { tools } = await client.listTools();
       assert.deepEqual(
@@ -125,7 +131,10 @@ test("signer credentials are randomized, authenticated, and rejected under a dif
   const b = await createSigner(testKey, base.id);
   assert.match(a.secret, /^v1\.[A-Za-z0-9_-]{80}$/);
   assert.notEqual(a.secret, b.secret);
-  assert.equal((await readSigner(testKey, a.secret, base.id)).address, a.address);
+  assert.equal(
+    (await readSigner(testKey, a.secret, base.id)).address,
+    a.address,
+  );
   for (const credential of [
     a.secret.slice(0, -1),
     "v2." + a.secret.slice(3),
@@ -146,7 +155,10 @@ test("signer credentials are randomized, authenticated, and rejected under a dif
     btoa("a".repeat(31)),
     btoa("a".repeat(33)),
   ])
-    await assert.rejects(() => createSigner(key, base.id), /encryption unavailable/);
+    await assert.rejects(
+      () => createSigner(key, base.id),
+      /encryption unavailable/,
+    );
 });
 
 test("Agent Wallet URLs set the tool network and reject credentials from another chain", async () => {
@@ -162,18 +174,28 @@ test("Agent Wallet URLs set the tool network and reject credentials from another
     const signer = await newSigner(fetch, slug);
     owners.clear();
     owners.add(signer.address.toLowerCase());
-    assert.equal((await readSigner(testKey, signer.secret, chain.id)).address, signer.address);
-    const wrongChain = await fetch(`https://mcp.yld.cx/base/${account}/${signer.secret}`, {
-      method: "POST",
-    });
+    assert.equal(
+      (await readSigner(testKey, signer.secret, chain.id)).address,
+      signer.address,
+    );
+    const wrongChain = await fetch(
+      `https://mcp.yld.cx/base/${account}/${signer.secret}`,
+      {
+        method: "POST",
+      },
+    );
     assert.equal(wrongChain.status, 401);
-    const client = await modernClient(fetch, `/${slug}/${account}/${signer.secret}`);
+    const client = await modernClient(
+      fetch,
+      `/${slug}/${account}/${signer.secret}`,
+    );
     try {
       const { tools } = await client.listTools();
       const execute = tools.find(({ name }) => name === "execute");
       assert.ok(execute);
       assert.deepEqual(
-        (execute.inputSchema.properties?.chain as { default?: string })?.default,
+        (execute.inputSchema.properties?.chain as { default?: string })
+          ?.default,
         slug,
       );
       const response = await client.callTool({
@@ -181,7 +203,10 @@ test("Agent Wallet URLs set the tool network and reject credentials from another
         arguments: { chain: "base", operation: "settle", positionId: "1" },
       });
       assert.equal(response.isError, true);
-      assert.match(JSON.stringify(response.structuredContent), /This Agent Wallet is connected to/);
+      assert.match(
+        JSON.stringify(response.structuredContent),
+        /This Agent Wallet is connected to/,
+      );
     } finally {
       await client.close();
     }
@@ -207,15 +232,24 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
   const rpc = {
     ...read,
     getBlock: async () => ({ number: 20_000_000n, timestamp }),
-    estimateFeesPerGas: async () => ({ maxFeePerGas: 2n, maxPriorityFeePerGas: 1n }),
-    async multicall(input: { contracts: readonly { functionName: string; address: Address }[] }) {
-      if (input.contracts[0].functionName === "getEthBalance") return [funds, 0n, nonce];
+    estimateFeesPerGas: async () => ({
+      maxFeePerGas: 2n,
+      maxPriorityFeePerGas: 1n,
+    }),
+    async multicall(input: {
+      contracts: readonly { functionName: string; address: Address }[];
+    }) {
+      if (input.contracts[0].functionName === "getEthBalance")
+        return [funds, 0n, nonce];
       if (input.contracts[0].address?.toLowerCase() === weth)
         return [10n ** 18n, 0n, [0n, 0, 0]];
       return read.multicall(input as never);
     },
     async readContract(input: Parameters<PublicClient["readContract"]>[0]) {
-      if (input.address === safeDeployment.module && input.functionName === "getOperationHash")
+      if (
+        input.address === safeDeployment.module &&
+        input.functionName === "getOperationHash"
+      )
         return zeroHash;
       const address = input.address?.toLowerCase();
       if (address === weth || address === usdc) {
@@ -226,7 +260,10 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
       return read.readContract(input);
     },
     async call(input: Parameters<PublicClient["call"]>[0]) {
-      if (input.account === entryPoint07Address && input.to?.toLowerCase() === account) {
+      if (
+        input.account === entryPoint07Address &&
+        input.to?.toLowerCase() === account
+      ) {
         simulations++;
         return { data: "0x" };
       }
@@ -244,18 +281,26 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
     }),
     async getUserOperation({ hash }: { hash: Hex }) {
       if (!submissions.has(hash))
-        throw Object.assign(new Error(), { name: "UserOperationNotFoundError" });
+        throw Object.assign(new Error(), {
+          name: "UserOperationNotFoundError",
+        });
       return { entryPoint: entryPoint07Address };
     },
     async getUserOperationReceipt() {
-      throw Object.assign(new Error(), { name: "UserOperationReceiptNotFoundError" });
+      throw Object.assign(new Error(), {
+        name: "UserOperationReceiptNotFoundError",
+      });
     },
-    async sendUserOperation(userOperation: Parameters<AgentBundler["sendUserOperation"]>[0]) {
+    async sendUserOperation(
+      userOperation: Parameters<AgentBundler["sendUserOperation"]>[0],
+    ) {
       const hash = getUserOperationHash({
         chainId: base.id,
         entryPointVersion: "0.7",
         entryPointAddress: entryPoint07Address,
-        userOperation: userOperation as Parameters<typeof getUserOperationHash>[0]["userOperation"],
+        userOperation: userOperation as Parameters<
+          typeof getUserOperationHash
+        >[0]["userOperation"],
       });
       assert.equal(submissions.has(hash), false);
       submissions.add(hash);
@@ -263,11 +308,21 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
       return hash;
     },
   } as unknown as AgentBundler;
-  t.mock.method(globalThis, "fetch", mockUniswapOnFork(
-    { simulateContract: async () => ({ result: [10_000_000n] }) } as unknown as PublicClient,
-    globalThis.fetch,
-  ));
-  const worker = createWorker({ client: () => rpc, executionClient: rpc, bundler });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    mockUniswapOnFork(
+      {
+        simulateContract: async () => ({ result: [10_000_000n] }),
+      } as unknown as PublicClient,
+      globalThis.fetch,
+    ),
+  );
+  const worker = createWorker({
+    client: () => rpc,
+    executionClient: rpc,
+    bundler,
+  });
   const env = { ...testEnv, UNISWAP_API_KEY: "local-fork" };
   const fetch = handlerFetch(worker, { ...env, EXECUTION_ENABLED: "true" });
   const signer = await newSigner(fetch);
@@ -286,22 +341,35 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
     try {
       const tool = async (name: string, args: Record<string, unknown> = {}) => {
         const response = await client.callTool({ name, arguments: args });
-        assert.equal(response.isError, undefined, JSON.stringify(response.structuredContent));
+        assert.equal(
+          response.isError,
+          undefined,
+          JSON.stringify(response.structuredContent),
+        );
         return response.structuredContent as Record<string, unknown>;
       };
       assert.equal((await tool("wallet")).broadcastingEnabled, true);
       const previousSimulations = simulations;
       const previousVerifications = verifications;
       const execution = await tool("execute", operation);
-      assert.equal(execution.status, loseResponse ? "submission_uncertain" : "submitted");
+      assert.equal(
+        execution.status,
+        loseResponse ? "submission_uncertain" : "submitted",
+      );
       assert.equal(execution.nonce, String(nonce));
       assert.equal(simulations, previousSimulations + 1);
       assert.equal(verifications, previousVerifications + 2);
       const { userOperationHash } = execution;
       assert.match(String(userOperationHash), /^0x[0-9a-f]{64}$/);
-      assert.equal((await tool("status", { userOperationHash })).status, "pending");
+      assert.equal(
+        (await tool("status", { userOperationHash })).status,
+        "pending",
+      );
       const count = submissions.size;
-      const retry = await tool("execute", { ...operation, expectedNonce: String(nonce) });
+      const retry = await tool("execute", {
+        ...operation,
+        expectedNonce: String(nonce),
+      });
       assert.equal(retry.userOperationHash, userOperationHash);
       assert.equal(submissions.size, count);
       nonce++;
@@ -310,11 +378,15 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
         arguments: { ...operation, expectedNonce: execution.nonce },
       });
       assert.equal(stale.isError, true);
-      assert.match(JSON.stringify(stale.structuredContent), /expected EntryPoint nonce changed/);
+      assert.match(
+        JSON.stringify(stale.structuredContent),
+        /expected EntryPoint nonce changed/,
+      );
       const simulation = await tool("simulate", operation);
       assert.equal(simulation.status, "simulated");
       assert.equal(
-        (simulation.userOperation as { estimatedGasCostWei: string }).estimatedGasCostWei,
+        (simulation.userOperation as { estimatedGasCostWei: string })
+          .estimatedGasCostWei,
         "684000",
       );
       assert.equal(submissions.size, count);
@@ -322,9 +394,15 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
       const unfunded = await tool("wallet");
       assert.equal(unfunded.broadcastingEnabled, true);
       assert.equal("executionEnabled" in unfunded, false);
-      const rejected = await client.callTool({ name: "execute", arguments: operation });
+      const rejected = await client.callTool({
+        name: "execute",
+        arguments: operation,
+      });
       assert.equal(rejected.isError, true);
-      assert.match(JSON.stringify(rejected.structuredContent), /Fund the Agent Wallet/);
+      assert.match(
+        JSON.stringify(rejected.structuredContent),
+        /Fund the Agent Wallet/,
+      );
       assert.equal(submissions.size, count);
       funds = 10n ** 18n;
       loseResponse = true;
@@ -335,9 +413,16 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
   const disabled = await modernClient(handlerFetch(worker, env), path);
   try {
     const wallet = await disabled.callTool({ name: "wallet", arguments: {} });
-    assert.partialDeepStrictEqual(wallet.structuredContent, { broadcastingEnabled: false });
-    const execution = await disabled.callTool({ name: "execute", arguments: operation });
-    assert.partialDeepStrictEqual(execution.structuredContent, { status: "preparation_only" });
+    assert.partialDeepStrictEqual(wallet.structuredContent, {
+      broadcastingEnabled: false,
+    });
+    const execution = await disabled.callTool({
+      name: "execute",
+      arguments: operation,
+    });
+    assert.partialDeepStrictEqual(execution.structuredContent, {
+      status: "preparation_only",
+    });
     assert.equal(submissions.size, 2);
   } finally {
     await disabled.close();
@@ -370,7 +455,9 @@ test("signer and authenticated MCP routes return no-store and fail closed", asyn
     `/${account}/${signer.secret}`,
     `/unsupported/${account}/${signer.secret}`,
   ]) {
-    const response = await fetch(`https://mcp.yld.cx${unsupported}`, { method: "POST" });
+    const response = await fetch(`https://mcp.yld.cx${unsupported}`, {
+      method: "POST",
+    });
     assert.equal(response.status, 404);
     assert.match(response.headers.get("Cache-Control")!, /no-store/);
   }
@@ -466,7 +553,9 @@ test("execution firewall rejects arbitrary transfers, unsupported targets, and u
     () => validatePlan(make(deployment, false), account, deployment, base.id),
     /validation/,
   );
-  assert.throws(() => validatePlan(make(deployment), account, deployment, base.id));
+  assert.throws(() =>
+    validatePlan(make(deployment), account, deployment, base.id),
+  );
 });
 
 test("public and authenticated data tools share queries, results and errors with Skills", async () => {
@@ -693,17 +782,24 @@ test("market execution validates recipient, approved token, exact input, minimum
   assert.ok(validatePlan(make(), account, deployment, base.id));
   const custom = make({ slippage: 0.75, minimum: 9925n, quotedMinimum: 9925n });
   assert.ok(validatePlan(custom, account, deployment, base.id, 0.75));
-  assert.throws(() => validatePlan(custom, account, deployment, base.id), /validation/);
-  assert.throws(() =>
-    validatePlan(
-      make({ minimum: 9949n, quotedMinimum: 9949n }),
-      account,
-      deployment,
-      base.id,
-    ),
-    /unsafe Universal Router swap/,
+  assert.throws(
+    () => validatePlan(custom, account, deployment, base.id),
+    /validation/,
   );
-  assert.throws(() => validatePlan(make(), account, deployment, mainnet.id), /validation/);
+  assert.throws(
+    () =>
+      validatePlan(
+        make({ minimum: 9949n, quotedMinimum: 9949n }),
+        account,
+        deployment,
+        base.id,
+      ),
+    /Unknown Universal Router swap/,
+  );
+  assert.throws(
+    () => validatePlan(make(), account, deployment, mainnet.id),
+    /validation/,
+  );
   for (const change of [
     { recipient: deployment },
     { inAmount: 1001n },
@@ -883,7 +979,10 @@ test("Resolver validation uses the network deployment and rejects a different pr
     details: {},
   });
   assert.ok(validatePlan(make(account), account, other, base.id));
-  assert.throws(() => validatePlan(make(other), account, other, base.id), /validation/);
+  assert.throws(
+    () => validatePlan(make(other), account, other, base.id),
+    /validation/,
+  );
   assert.throws(
     () => validatePlan(make(account, mainnet.id), account, other, mainnet.id),
     /validation/,

@@ -169,7 +169,7 @@ const v4Action = {
 } as const;
 const maxRouteLegs = 4;
 const openDelta = 0n;
-const invalid = () => new Error("Unsupported or unsafe Universal Router swap");
+const invalid = () => new Error("Unknown Universal Router swap");
 
 /** Canonicalize the trading API's envelope and keep the requested deadline. */
 export function capAgentSwapDeadline(

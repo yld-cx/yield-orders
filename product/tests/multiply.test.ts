@@ -516,6 +516,44 @@ describe("Multiply rental routing", () => {
     expect(estimate({ ...snapshot, flash: 3_900_000n })).toBe(4);
   });
 
+  it("limits the Dump estimate to rentals whose sale can repay the flash loan", () => {
+    const ticks = [1n, 2n].map((id) => ({
+      id,
+      pairId: 1n,
+      direction: 0 as const,
+      priceTick: Number(id),
+      durationDays: 7,
+      state: {
+        ...rental(id, "dump").tick,
+        availableSupply: id === 1n ? 2_100_000n : 29_950_000n,
+        priceX128: id * Q128,
+      },
+    }));
+    const snapshot = {
+      block: { number: 10n, timestamp: 100n },
+      flash: 100_000_000n,
+      ticks,
+    } as Awaited<ReturnType<MultiplyClient["discoverRentals"]>>;
+    const funding = 1_000_000n;
+    expect(multiplyCapacity(market, snapshot, "dump", funding)).toBe(62);
+    expect(
+      multiplyCapacity(market, snapshot, "dump", funding, undefined, Q128),
+    ).toBe(4);
+    expect(
+      multiplyCapacity(
+        market,
+        snapshot,
+        "dump",
+        funding,
+        {
+          usdcBalance: 0n,
+          tokenBalance: funding,
+        },
+        Q128,
+      ),
+    ).toBe(6);
+  });
+
   it("computes the selected capacity without swap quotes and uses seven-day liquidity across ticks", async () => {
     const raw = 1n << 128n;
     const pumpTick = (id: bigint, days: bigint, supply: bigint) => ({

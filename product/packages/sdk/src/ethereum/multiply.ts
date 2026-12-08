@@ -21,6 +21,7 @@ import {
 } from "../constants.ts";
 import {
   DEFAULT_SWAP_SLIPPAGE,
+  maximumSwapInput,
   minimumSwapOutput,
   SwapError,
   SwapTradeType,
@@ -236,8 +237,8 @@ export function multiplyCapacity(
   side: MultiplySide,
   amount: bigint,
   balances?: Pick<AccountBalances, "usdcBalance" | "tokenBalance">,
-  /** Indicative raw TOKEN per raw USDC, in Q128, for the Pump slider. */
-  pumpSwapPriceX128?: bigint,
+  /** Indicative swap output per input in raw units, in Q128, for the selected side. */
+  swapPriceX128?: bigint,
 ) {
   const ticks = activeTicks(snapshot.ticks, market, side);
   const cash = amount + (balances?.usdcBalance ?? 0n);
@@ -256,7 +257,7 @@ export function multiplyCapacity(
     const base = cash || ceil(tokenBalance * Q128, bestPrice);
     const principal = min(min(snapshot.flash, liquidity), MAX_AMOUNT - cash);
     bound =
-      pumpSwapPriceX128 === undefined
+      swapPriceX128 === undefined
         ? 1n + principal / base
         : estimatePumpMultiplier(
             ticks,
@@ -264,7 +265,7 @@ export function multiplyCapacity(
             base,
             cash,
             tokenBalance,
-            minimumSwapOutput(pumpSwapPriceX128, DEFAULT_SWAP_SLIPPAGE),
+            minimumSwapOutput(swapPriceX128, DEFAULT_SWAP_SLIPPAGE),
           );
   } else if (cash > 0n) {
     const locked = rentalCapacity(ticks, (tick) =>
@@ -275,6 +276,17 @@ export function multiplyCapacity(
     const affordable = (min(snapshot.flash, MAX_AMOUNT) * Q128) / bestPrice;
     bound = min(min(affordable, liquidity), MAX_AMOUNT) / tokenBalance;
   }
+  if (side === multiplySide.dump && swapPriceX128 !== undefined)
+    bound = min(
+      bound,
+      estimateDumpMultiplier(
+        ticks,
+        snapshot.flash,
+        cash,
+        tokenBalance,
+        swapPriceX128,
+      ),
+    );
   return Number(min(bound, BigInt(Number.MAX_SAFE_INTEGER)));
 }
 
@@ -292,6 +304,70 @@ function priceOrderedTicks(ticks: readonly Tick[]) {
       return a.state.priceX128 < b.state.priceX128 ? -1 : 1;
     return a.state.availableSupply > b.state.availableSupply ? -1 : 1;
   });
+}
+
+function estimateDumpMultiplier(
+  ticks: readonly Tick[],
+  flash: bigint,
+  cash: bigint,
+  tokenBalance: bigint,
+  swapPriceX128: bigint,
+) {
+  const salePrice = minimumSwapOutput(swapPriceX128, DEFAULT_SWAP_SLIPPAGE);
+  const repurchasePrice = maximumSwapInput(
+    swapPriceX128,
+    DEFAULT_SWAP_SLIPPAGE,
+  );
+  const collateralLimit = min(cash + flash, MAX_AMOUNT) * Q128;
+  const initialProceeds = cash * Q128 + tokenBalance * salePrice;
+  const ordered = priceOrderedTicks(ticks);
+  const units = ({ state }: Tick) =>
+    state.availableSupply * (cash > 0n ? state.priceX128 : Q128);
+  const byLiquidity = [...ordered].sort((a, b) =>
+    units(a) > units(b) ? -1 : 1,
+  );
+  const orders = [ordered, byLiquidity, ...ordered.map((tick) => [tick])];
+  let maxMultiple = 0n;
+
+  for (const order of orders) {
+    let locked = 0n;
+    let sold = 0n;
+    for (const { state } of order.slice(0, MULTIPLY_MAX_RENTALS)) {
+      const { priceX128, availableSupply } = state;
+      const supply = min(
+        availableSupply,
+        (collateralLimit - locked) / priceX128,
+      );
+      const proceeds = initialProceeds + sold * salePrice;
+      const flashShortfall = priceX128 - salePrice;
+      const roundTripSpread = repurchasePrice - salePrice;
+      const repayable =
+        roundTripSpread > 0n
+          ? max(0n, initialProceeds / roundTripSpread - sold)
+          : supply;
+      const affordable =
+        flashShortfall > 0n
+          ? max(0n, proceeds - locked) / flashShortfall
+          : supply;
+      const principal = min(supply, min(repayable, affordable));
+      const routed = sold + principal;
+      const collateral = locked + principal * priceX128;
+      // Rental value at the tick can exceed what selling the borrowed token returns.
+      if (
+        collateral <= initialProceeds + routed * salePrice &&
+        routed * roundTripSpread <= initialProceeds
+      ) {
+        const multiple =
+          cash > 0n ? collateral / (cash * Q128) : routed / tokenBalance;
+        maxMultiple = max(maxMultiple, multiple);
+      }
+
+      sold += supply;
+      locked += supply * priceX128;
+      if (locked === collateralLimit) break;
+    }
+  }
+  return maxMultiple;
 }
 
 function estimatePumpMultiplier(
