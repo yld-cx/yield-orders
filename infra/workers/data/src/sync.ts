@@ -1,10 +1,4 @@
-import {
-  createPublicClient,
-  fallback,
-  http,
-  HttpRequestError,
-  ResponseBodyTooLargeError,
-} from "viem";
+import { createPublicClient, fallback, http } from "viem";
 import { createRpcFallbackTransport, rpcErrorDetails } from "../../rpc.ts";
 import {
   abi,
@@ -25,16 +19,11 @@ import { cleanupEvents, retentionCutoff } from "./retention.ts";
 
 const CRON_INTERVAL_MS = 60_000;
 const CRON_LIMIT_MS = 15 * CRON_INTERVAL_MS;
+const CHUNK_SIZE = 1_000n;
 const FREE_SUBREQUESTS = 50;
-const MAX_EVENTS = 256;
-const MAX_EVENT_BLOCKS = 24;
+const RPC_BATCH_SIZE = 32;
 const TICK_BATCH_SIZE = 32;
-class CapacityError extends Error {
-  constructor() {
-    super("Chunk capacity exceeded");
-    this.name = "CapacityError";
-  }
-}
+const MAX_D1_VALUE_BYTES = 2_000_000;
 
 export interface Rpc {
   head(): Promise<bigint>;
@@ -59,7 +48,6 @@ export function rpcFor(
   options: {
     signal?: AbortSignal;
     beforeRequest?: () => void;
-    onFailure?: (method: string, hostname: string, error: unknown) => void;
   } = {},
 ): Rpc {
   const client = createPublicClient({
@@ -73,7 +61,12 @@ export function rpcFor(
     head: () => client.getBlockNumber({ cacheTime: 0 }),
     logs: (fromBlock, toBlock) =>
       client.getLogs({ address: n.address, fromBlock, toBlock }),
-    block: (number) => client.getBlock({ blockNumber: number }),
+    block: async (number) => {
+      const { timestamp, hash } = await client.getBlock({
+        blockNumber: number,
+      });
+      return { timestamp, hash };
+    },
     ticks: async (ids, blockNumber) =>
       (await client.multicall({
         blockNumber,
@@ -87,6 +80,12 @@ export function rpcFor(
         })),
       })) as TickState[],
   };
+}
+
+function checkpointQuery(db: D1Database, chainId: number) {
+  return db
+    .prepare("SELECT meta FROM state WHERE key = ?")
+    .bind(`events:${chainId}`);
 }
 
 export async function checkpoint(
@@ -103,36 +102,41 @@ export async function checkpoint(
     startBlock: Number(start),
     revision: crypto.randomUUID(),
   });
-  await db
-    .prepare(
-      "INSERT OR IGNORE INTO state(key, meta, timestamp) VALUES (?, ?, ?)",
-    )
-    .bind(`events:${n.chainId}`, initial, now)
-    .run();
-  const row = await db
-    .prepare("SELECT meta FROM state WHERE key = ?")
-    .bind(`events:${n.chainId}`)
-    .first<{ meta: string }>();
-  if (!row) throw new Error("Missing checkpoint");
-  const saved = JSON.parse(row.meta) as {
-    lastBlock: number;
-    startBlock?: number;
-  };
-  const lower =
-    saved.startBlock ?? (n.startBlock === undefined ? 0 : Number(n.startBlock));
-  if (
-    !Number.isSafeInteger(lower) ||
-    lower < 0 ||
-    !Number.isSafeInteger(saved.lastBlock) ||
-    saved.lastBlock < lower - 1 ||
-    (n.startBlock !== undefined && saved.lastBlock < Number(n.startBlock - 1n))
-  )
-    throw new Error("Invalid checkpoint/startBlock");
+  const [inserted, selected] = await db.batch<{ meta: string }>([
+    db
+      .prepare(
+        "INSERT OR IGNORE INTO state(key, meta, timestamp) VALUES (?, ?, ?)",
+      )
+      .bind(`events:${n.chainId}`, initial, now),
+    checkpointQuery(db, n.chainId),
+  ]);
+  const row = selected?.results[0];
+  if (!inserted?.success || !selected?.success || !row)
+    throw new Error("Missing checkpoint");
   return row.meta;
 }
 
 export function lastBlock(meta: string): bigint {
   return BigInt((JSON.parse(meta) as { lastBlock: number }).lastBlock);
+}
+
+// Keep each bound JSON value within D1's size limit, even for a dense range.
+function* rowBatches(rows: (EventRow | TickRow)[]): Generator<string> {
+  const encoder = new TextEncoder();
+  let batch: string[] = [];
+  let bytes = 2; // JSON array brackets.
+  for (const row of rows) {
+    const value = JSON.stringify(row);
+    const size = encoder.encode(value).byteLength;
+    if (batch.length && bytes + 1 + size > MAX_D1_VALUE_BYTES) {
+      yield `[${batch.join(",")}]`;
+      batch = [];
+      bytes = 2;
+    }
+    bytes += size + Number(batch.length > 0);
+    batch.push(value);
+  }
+  if (batch.length) yield `[${batch.join(",")}]`;
 }
 
 // All statements execute in one D1 transaction. Each mutation is conditional
@@ -146,414 +150,84 @@ export async function persistChunk(
   now: number,
   cutoff = 0,
   ticks: TickRow[] = [],
-  chunkSize?: number,
 ): Promise<string | null> {
   if (to <= lastBlock(expected))
     throw new Error("Invalid checkpoint advancement");
+  const saved = JSON.parse(expected);
+  delete saved.chunkSize;
   const next = json({
-    ...JSON.parse(expected),
-    ...(chunkSize === undefined ? {} : { chunkSize }),
+    ...saved,
     lastBlock: Number(to),
     revision: crypto.randomUUID(),
   });
   const key = `events:${chainId}`;
   const guard = "EXISTS (SELECT 1 FROM state WHERE key = ? AND meta = ?)";
-  const results = await db.batch([
-    db
-      .prepare(
-        `INSERT INTO events(id, chain_id, block_number, event_name, meta, timestamp)
-      SELECT json_extract(value, '$.id'), json_extract(value, '$.chain_id'), json_extract(value, '$.block_number'),
-        json_extract(value, '$.event_name'), json_extract(value, '$.meta'), json_extract(value, '$.timestamp')
-      FROM json_each(?) WHERE json_extract(value, '$.timestamp') >= ? AND ${guard}`,
-      )
-      .bind(JSON.stringify(events), cutoff, key, expected),
-    db
-      .prepare(
-        `INSERT INTO ticks(id, chain_id, meta, timestamp)
-      SELECT json_extract(value, '$.id'), json_extract(value, '$.chain_id'),
-        json_extract(value, '$.meta'), json_extract(value, '$.timestamp')
-      FROM json_each(?) WHERE ${guard}
-      ON CONFLICT(id) DO UPDATE SET meta = excluded.meta, timestamp = excluded.timestamp`,
-      )
-      .bind(JSON.stringify(ticks), key, expected),
+  const statements: D1PreparedStatement[] = [];
+  for (const rows of rowBatches(events))
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO events(id, chain_id, block_number, event_name, meta, timestamp)
+          SELECT json_extract(value, '$.id'), json_extract(value, '$.chain_id'),
+            json_extract(value, '$.block_number'), json_extract(value, '$.event_name'),
+            json_extract(value, '$.meta'), json_extract(value, '$.timestamp')
+          FROM json_each(?) WHERE json_extract(value, '$.timestamp') >= ? AND ${guard}
+          ON CONFLICT(id) DO UPDATE SET chain_id = excluded.chain_id,
+            block_number = excluded.block_number, event_name = excluded.event_name,
+            meta = excluded.meta, timestamp = excluded.timestamp`,
+        )
+        .bind(rows, cutoff, key, expected),
+    );
+  for (const rows of rowBatches(ticks))
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO ticks(id, chain_id, meta, timestamp)
+          SELECT json_extract(value, '$.id'), json_extract(value, '$.chain_id'),
+            json_extract(value, '$.meta'), json_extract(value, '$.timestamp')
+          FROM json_each(?) WHERE ${guard}
+          ON CONFLICT(id) DO UPDATE SET meta = excluded.meta, timestamp = excluded.timestamp`,
+        )
+        .bind(rows, key, expected),
+    );
+  statements.push(
     db
       .prepare(
         "UPDATE state SET meta = ?, timestamp = ? WHERE key = ? AND meta = ?",
       )
       .bind(next, now, key, expected),
-  ]);
-  if (results.length !== 3 || results.some((result) => !result.success))
-    throw new Error("Chunk write failed");
-  return results[2]?.meta.changes === 1 ? next : null;
-}
+  );
 
-function rangeError(error: unknown): boolean {
-  for (
-    let depth = 0;
-    error instanceof Error && depth < 5;
-    depth++, error = error.cause
-  ) {
-    if (
-      error instanceof CapacityError ||
-      error instanceof ResponseBodyTooLargeError ||
-      (error instanceof HttpRequestError && error.status === 413) ||
-      /block range|range limit|too many (blocks|logs|results)|response (size|too large)|query returned more than/i.test(
-        error.message,
-      )
-    )
-      return true;
-  }
-  return false;
+  const results = await db.batch(statements);
+  if (
+    results.length !== statements.length ||
+    results.some((result) => !result.success)
+  )
+    throw new Error("Chunk write failed");
+  return results.at(-1)?.meta.changes === 1 ? next : null;
 }
 
 export interface SyncDependencies {
   now?: () => number;
   rpc?: (n: Network) => Rpc;
-  sleep?: (ms: number) => Promise<void>;
 }
 
-// Drain every fallback attempt before starting another batch.
+// Bound HTTP batch sizes and drain fallback attempts before starting the next batch.
 async function readAll<T, R>(
   items: T[],
   read: (item: T) => Promise<R>,
 ): Promise<R[]> {
-  return (await Promise.allSettled(items.map(read))).map((result) => {
-    if (result.status === "rejected") throw result.reason;
-    return result.value;
-  });
-}
-
-async function syncNetwork(
-  env: Env,
-  base: SupportedNetwork,
-  options: {
-    now: () => number;
-    started: number;
-    deadline: number;
-    signal: AbortSignal;
-    cutoff?: number;
-    dependencies: SyncDependencies;
-  },
-) {
-  const { now, started, deadline, signal, cutoff, dependencies } = options;
-  const withinWindow = () => !signal.aborted && now() < deadline;
-  // Reserve two lease calls, two checkpoint calls, a retry hint and optional cleanup.
-  let remaining = FREE_SUBREQUESTS - (cutoff === undefined ? 5 : 6);
-  // Keep one D1 batch available while reading the current chunk.
-  const canRead = () => withinWindow() && remaining > 1;
-  const sleep =
-    dependencies.sleep ??
-    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const network = { network: base.name, chainId: base.chainId };
-  let endpointFailures = 0;
-  let phase = "configuration";
-  let method: string | undefined;
-  let initial: bigint | undefined;
-  let current: bigint | undefined;
-  let target: bigint | undefined;
-  let range:
-    { fromBlock: bigint; toBlock: bigint; chunkSize: number } | undefined;
-  let attempt = 1;
-  let chunks = 0;
-  let events = 0;
-  let retries = 0;
-  let status = "failed";
-  let savedSize: number | undefined;
-  let size: number | undefined;
-  let meta: string | undefined;
-  const lag = () =>
-    target !== undefined && current !== undefined
-      ? target > current
-        ? target - current
-        : 0n
-      : undefined;
-  const progress = () => ({
-    ...range,
-    attempt,
-    checkpoint: current,
-    lagBlocks: lag(),
-  });
-
-  try {
-    const n = indexingNetwork(env, base);
-    const rpc =
-      dependencies.rpc?.(n) ??
-      rpcFor(n, {
-        signal,
-        beforeRequest: () => {
-          if (!canRead())
-            throw new DOMException(
-              "Synchronization budget exhausted",
-              "AbortError",
-            );
-          remaining--;
-        },
-        onFailure: (method, hostname, error) => {
-          if (++endpointFailures <= 20)
-            log({
-              type: "sync_rpc_endpoint_error",
-              ...network,
-              method,
-              hostname,
-              ...progress(),
-              ...rpcErrorDetails(error),
-            });
-        },
-      });
-    phase = "head";
-    method = "eth_blockNumber";
-    const head = await rpc.head();
-    integer(head.toString(), "RPC head");
-    phase = "checkpoint";
-    method = undefined;
-    meta = await checkpoint(env.DB, n, Math.floor(now() / 1000), head);
-    current = initial = lastBlock(meta);
-    target = head - BigInt(n.confirmations);
-    const saved = JSON.parse(meta) as {
-      startBlock?: number;
-      chunkSize?: number;
-    };
-    const startBlock =
-      saved.startBlock === undefined
-        ? (n.startBlock ?? 0n)
-        : BigInt(saved.startBlock);
-    savedSize =
-      saved.chunkSize !== undefined &&
-      Number.isSafeInteger(saved.chunkSize) &&
-      saved.chunkSize > 0
-        ? Math.min(n.chunkSize, saved.chunkSize)
-        : n.chunkSize;
-    size = savedSize;
-    log({
-      type: "sync_start",
-      ...network,
-      checkpoint: current,
-      safeBlock: target,
-      startBlock,
-      chunkSize: size,
-      lagBlocks: lag(),
-    });
-    if (target < startBlock) {
-      status = "waiting_for_confirmations";
-      return;
+  const values: R[] = [];
+  for (let i = 0; i < items.length; i += RPC_BATCH_SIZE) {
+    const results = await Promise.allSettled(
+      items.slice(i, i + RPC_BATCH_SIZE).map(read),
+    );
+    for (const result of results) {
+      if (result.status === "rejected") throw result.reason;
+      values.push(result.value);
     }
-    if (current > target) {
-      status = "waiting_for_safe_head";
-      return;
-    }
-
-    let fullChunks = 0;
-    let transientFailures = 0;
-    status = "budget";
-    while (
-      meta !== undefined &&
-      size !== undefined &&
-      current !== undefined &&
-      current < target &&
-      canRead()
-    ) {
-      const from: bigint = current + 1n;
-      const end: bigint = from + BigInt(size) - 1n;
-      const to: bigint = end < target ? end : target;
-      const length: number = Number(to - from + 1n);
-      range = { fromBlock: from, toBlock: to, chunkSize: length };
-      phase = "logs";
-      method = "eth_getLogs";
-
-      try {
-        const entries = await rpc.logs(from, to);
-        if (length > 1 && entries.length > MAX_EVENTS)
-          throw new CapacityError();
-        const blockNumbers = new Set<bigint>();
-        for (const { blockNumber } of entries) {
-          if (blockNumber === null || blockNumber < from || blockNumber > to)
-            throw new Error("Unexpected RPC log block");
-          blockNumbers.add(blockNumber);
-        }
-        if (blockNumbers.size > MAX_EVENT_BLOCKS) throw new CapacityError();
-        if (entries.some(isTickLog)) blockNumbers.add(to);
-        phase = "block_timestamps";
-        method = "eth_getBlockByNumber";
-        const blocks = new Map(
-          await readAll(
-            [...blockNumbers],
-            async (number) => [number, await rpc.block(number)] as const,
-          ),
-        );
-        const rows: EventRow[] = [];
-        const affected = new Set<bigint>();
-        phase = "decode";
-        method = undefined;
-        for (const entry of entries) {
-          const block = blocks.get(entry.blockNumber!)!;
-          if (
-            entry.removed ||
-            entry.address.toLowerCase() !== n.address ||
-            entry.blockHash !== block.hash
-          )
-            throw new Error("Inconsistent RPC log/block");
-          const event = decodeLog(n.chainId, entry, block.timestamp);
-          if (!event) continue;
-          const tickId = affectedTick(event);
-          if (tickId !== undefined) affected.add(tickId);
-          if (cutoff === undefined || event.timestamp >= cutoff)
-            rows.push(event);
-        }
-
-        const tickRows: TickRow[] = [];
-        if (affected.size) {
-          phase = "ticks";
-          method = "eth_call";
-          const timestamp = integer(
-            blocks.get(to)!.timestamp.toString(),
-            "block timestamp",
-          );
-          const ids = [...affected];
-          const batches: bigint[][] = [];
-          for (let i = 0; i < ids.length; i += TICK_BATCH_SIZE)
-            batches.push(ids.slice(i, i + TICK_BATCH_SIZE));
-          const states = await readAll(batches, async (batch) => {
-            const result = await rpc.ticks(batch, to);
-            if (result.length !== batch.length)
-              throw new Error("Incomplete tick reads");
-            return result;
-          });
-          for (const [index, state] of states.flat().entries()) {
-            if (typeof state.availableSupply !== "bigint")
-              throw new Error("Invalid tick state");
-            const tickId = ids[index]!;
-            tickRows.push({
-              id: `${n.chainId}:${tickId}`,
-              chain_id: n.chainId,
-              meta: json({
-                ...state,
-                tickId,
-                active: state.availableSupply > 0n,
-              }),
-              timestamp,
-            });
-          }
-        }
-        if (!withinWindow()) break;
-        phase = "database";
-        method = undefined;
-        let nextSize: number = size;
-        if (length === size && size < n.chunkSize && ++fullChunks >= 4) {
-          nextSize = Math.min(size * 2, n.chunkSize);
-          fullChunks = 0;
-        }
-        remaining--;
-        const next = await persistChunk(
-          env.DB,
-          n.chainId,
-          meta,
-          to,
-          rows,
-          Math.floor(now() / 1000),
-          cutoff,
-          tickRows,
-          nextSize,
-        );
-        if (!next) {
-          meta = undefined;
-          status = "superseded";
-          break;
-        }
-        current = to;
-        meta = next;
-        savedSize = size = nextSize;
-        chunks++;
-        events += rows.length;
-        attempt = 1;
-        transientFailures = 0;
-      } catch (error) {
-        const budget = !canRead();
-        const tooLarge = method !== undefined && rangeError(error);
-        // The last provider's error can mask a temporary failure at an earlier endpoint.
-        if (!budget && !tooLarge && phase === "logs") transientFailures++;
-        if (
-          (tooLarge || (phase === "logs" && transientFailures >= 2)) &&
-          length > 1
-        )
-          size = Math.floor(length / 2);
-        const retry =
-          !budget &&
-          (tooLarge
-            ? length > 1
-            : phase === "logs" &&
-              (transientFailures === 1 ||
-                (transientFailures === 2 && length > 1)));
-        log({
-          type: retry ? "sync_chunk_retry" : "sync_chunk_error",
-          ...network,
-          phase,
-          method,
-          ...progress(),
-          nextChunkSize: size,
-          ...rpcErrorDetails(error),
-        });
-        fullChunks = 0;
-        if (!retry) {
-          status = budget ? "budget" : "failed";
-          break;
-        }
-        retries++;
-        attempt++;
-        if (!tooLarge) await sleep(150);
-      }
-    }
-    if (current === target) status = "complete";
-  } catch (error) {
-    log({
-      type: "sync_network_error",
-      ...network,
-      phase,
-      method,
-      ...rpcErrorDetails(error),
-    });
-  } finally {
-    if (meta !== undefined && size !== undefined && size !== savedSize) {
-      try {
-        // Save the smaller retry hint without advancing the checkpoint.
-        const saved = await env.DB.prepare(
-          "UPDATE state SET meta = ? WHERE key = ? AND meta = ?",
-        )
-          .bind(
-            json({
-              ...JSON.parse(meta),
-              chunkSize: size,
-              revision: crypto.randomUUID(),
-            }),
-            `events:${base.chainId}`,
-            meta,
-          )
-          .run();
-        if (!saved.success) throw new Error("Chunk size write failed");
-      } catch (error) {
-        log({
-          type: "sync_chunk_size_error",
-          ...network,
-          error: errorKind(error),
-        });
-      }
-    }
-    log({
-      type: "sync_result",
-      ...network,
-      startingCheckpoint: initial,
-      checkpoint: current,
-      safeBlock: target,
-      processedBlocks: current === undefined ? undefined : current - initial!,
-      indexedEvents: events,
-      chunkSize: size,
-      chunks,
-      retries,
-      endpointFailures,
-      elapsedMs: now() - started,
-      lagBlocks: lag(),
-      status,
-    });
   }
+  return values;
 }
 
 export function scheduledNetwork(
@@ -572,80 +246,314 @@ export async function synchronize(
 ): Promise<void> {
   const now = dependencies.now ?? Date.now;
   const started = now();
-  const n = scheduledNetwork(scheduledTime);
-  const deadline =
-    started +
-    Math.min(CRON_INTERVAL_MS * supportedNetworks.length, CRON_LIMIT_MS) -
-    5_000;
-  const retentionMonths = setting(env.EVENT_RETENTION_MONTHS, 2, 0, 24);
-  const cutoff =
-    retentionMonths === 0
-      ? undefined
-      : retentionCutoff(Math.floor(started / 1000), retentionMonths);
-  const cleanupBatchSize = setting(env.CLEANUP_BATCH_SIZE, 1000, 1, 1000);
-  const leaseKey = `sync:lease:${n.chainId}`;
+  const base = scheduledNetwork(scheduledTime);
+  const network = { network: base.name, chainId: base.chainId };
+  const leaseKey = `sync:lease:${base.chainId}`;
   const lease = json(crypto.randomUUID());
-  const acquired = await env.DB.prepare(
-    `INSERT INTO state(key, meta, timestamp) VALUES (?, ?, ?)
-     ON CONFLICT(key) DO UPDATE SET meta = excluded.meta, timestamp = excluded.timestamp
-     WHERE state.timestamp <= ?`,
-  )
-    // A scheduled invocation can live for up to 15 minutes on Cloudflare.
-    .bind(leaseKey, lease, started + CRON_LIMIT_MS, started)
-    .run();
-  if (!acquired.success) throw new Error("Unable to acquire sync lease");
-  if (!acquired.meta.changes) {
-    log({
-      type: "sync_overlap",
-      network: n.name,
-      chainId: n.chainId,
-      scheduledTime,
-    });
-    return;
-  }
+  const leaseUntil =
+    started +
+    Math.min(CRON_INTERVAL_MS * supportedNetworks.length, CRON_LIMIT_MS);
+  // Leave time for D1 to finish and release the lease before this chain's next turn.
+  const deadline = leaseUntil - 5_000;
+  const signal = AbortSignal.timeout(Math.max(1, deadline - now()));
+  const withinWindow = () => !signal.aborted && now() < deadline;
+
+  let ownsLease = false;
+  let retention: { cutoff: number; batchSize: number } | undefined;
+  let phase = "configuration";
+  let method: string | undefined;
+  let range: { fromBlock: bigint; toBlock: bigint } | undefined;
+  let initial: bigint | undefined;
+  let current: bigint | undefined;
+  let target: bigint | undefined;
+  let chunks = 0;
+  let indexedEvents = 0;
+  let synchronizedTicks = 0;
+  let rpcRequests = 0;
+  let requestLimitReached = false;
+  let status = "failed";
+  const timestamp = () => Math.floor(now() / 1000);
 
   try {
-    const signal = AbortSignal.timeout(Math.max(1, deadline - now()));
-    await syncNetwork(env, n, {
-      now,
-      started,
-      deadline,
-      signal,
-      cutoff,
-      dependencies,
-    });
-    if (cutoff !== undefined && now() < deadline) {
-      try {
-        const deletedEvents = await cleanupEvents(
-          env.DB,
-          n.chainId,
-          cutoff,
-          cleanupBatchSize,
+    const retentionMonths = setting(env.EVENT_RETENTION_MONTHS, 2, 0, 24);
+    const cleanupBatchSize = setting(env.CLEANUP_BATCH_SIZE, 1000, 1, 1000);
+    if (retentionMonths > 0) {
+      retention = {
+        cutoff: retentionCutoff(Math.floor(started / 1000), retentionMonths),
+        batchSize: cleanupBatchSize,
+      };
+    }
+    const cutoff = retention?.cutoff;
+
+    // Keep one request for lease release and, when enabled, one for retention.
+    let remaining = FREE_SUBREQUESTS - (cutoff === undefined ? 1 : 2);
+    phase = "lease";
+    remaining--;
+    const acquired = await env.DB.prepare(
+      `INSERT INTO state(key, meta, timestamp) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET meta = excluded.meta, timestamp = excluded.timestamp
+       WHERE state.timestamp <= ?`,
+    )
+      .bind(leaseKey, lease, leaseUntil, started)
+      .run();
+    if (!acquired.success) throw new Error("Unable to acquire sync lease");
+    if (!acquired.meta.changes) {
+      status = "overlap";
+      return;
+    }
+    ownsLease = true;
+
+    phase = "configuration";
+    const n = indexingNetwork(env, base);
+    const rpc =
+      dependencies.rpc?.(n) ??
+      rpcFor(n, {
+        signal,
+        beforeRequest: () => {
+          // Leave one request available for the chunk's atomic D1 batch.
+          if (remaining <= 1 || !withinWindow()) {
+            requestLimitReached = remaining <= 1;
+            throw new DOMException(
+              "Synchronization budget exhausted",
+              "AbortError",
+            );
+          }
+          remaining--;
+          rpcRequests++;
+        },
+      });
+
+    phase = "checkpoint";
+    remaining--;
+    let meta = (
+      await checkpointQuery(env.DB, n.chainId).first<{ meta: string }>()
+    )?.meta;
+    if (meta !== undefined) initial = current = lastBlock(meta);
+
+    phase = "head";
+    method = "eth_blockNumber";
+    const head = await rpc.head();
+    integer(head.toString(), "RPC head");
+    target = head - BigInt(n.confirmations);
+
+    phase = "checkpoint";
+    method = undefined;
+    if (!withinWindow()) {
+      status = "budget";
+      return;
+    }
+    // A chain without a configured start uses its first observed head.
+    if (meta === undefined) {
+      remaining--;
+      meta = await checkpoint(env.DB, n, timestamp(), head);
+      initial = current = lastBlock(meta);
+    }
+    const saved = JSON.parse(meta) as {
+      lastBlock: number;
+      startBlock?: number;
+    };
+    const start = saved.startBlock ?? Number(n.startBlock ?? 0n);
+    if (
+      !Number.isSafeInteger(start) ||
+      start < 0 ||
+      !Number.isSafeInteger(saved.lastBlock) ||
+      saved.lastBlock < start - 1 ||
+      (n.startBlock !== undefined &&
+        saved.lastBlock < Number(n.startBlock - 1n))
+    )
+      throw new Error("Invalid checkpoint/startBlock");
+    let block = BigInt(saved.lastBlock);
+    if (target < BigInt(start)) {
+      status = "waiting_for_confirmations";
+      return;
+    }
+    if (block > target) {
+      status = "waiting_for_safe_head";
+      return;
+    }
+
+    status = "budget";
+    while (block < target && remaining > 1 && withinWindow()) {
+      const from = block + 1n;
+      const end = block + CHUNK_SIZE;
+      const to = end < target ? end : target;
+      range = { fromBlock: from, toBlock: to };
+      phase = "logs";
+      method = "eth_getLogs";
+      const entries = await rpc.logs(from, to);
+      if (!withinWindow()) break;
+
+      const blockNumbers = new Set<bigint>();
+      for (const { blockNumber } of entries) {
+        if (blockNumber === null || blockNumber < from || blockNumber > to)
+          throw new Error("Unexpected RPC log block");
+        blockNumbers.add(blockNumber);
+      }
+      if (entries.some(isTickLog)) blockNumbers.add(to);
+      phase = "block_timestamps";
+      method = "eth_getBlockByNumber";
+      const blocks = new Map(
+        await readAll(
+          [...blockNumbers],
+          async (number) => [number, await rpc.block(number)] as const,
+        ),
+      );
+      if (!withinWindow()) break;
+      phase = "decode";
+      method = undefined;
+      const rows = new Map<string, EventRow>();
+      const affected = new Set<bigint>();
+      for (const entry of entries) {
+        const block = blocks.get(entry.blockNumber!)!;
+        if (
+          entry.removed ||
+          entry.address.toLowerCase() !== n.address ||
+          entry.blockHash !== block.hash
+        )
+          throw new Error("Inconsistent RPC log/block");
+        const event = decodeLog(n.chainId, entry, block.timestamp);
+        if (!event) continue;
+        const tickId = affectedTick(event);
+        if (tickId !== undefined) affected.add(tickId);
+        if (cutoff === undefined || event.timestamp >= cutoff)
+          rows.set(event.id, event);
+      }
+
+      const ticks: TickRow[] = [];
+      if (affected.size) {
+        if (!withinWindow()) break;
+        phase = "ticks";
+        method = "eth_call";
+        const at = integer(
+          blocks.get(to)!.timestamp.toString(),
+          "block timestamp",
         );
-        log({
-          type: "events_cleanup",
-          network: n.name,
-          chainId: n.chainId,
-          cutoff,
-          deletedEvents,
-          status: deletedEvents < cleanupBatchSize ? "complete" : "partial",
+        const ids = [...affected];
+        const batches: bigint[][] = [];
+        for (let i = 0; i < ids.length; i += TICK_BATCH_SIZE)
+          batches.push(ids.slice(i, i + TICK_BATCH_SIZE));
+        const states = await readAll(batches, async (batch) => {
+          const result = await rpc.ticks(batch, to);
+          if (result.length !== batch.length)
+            throw new Error("Incomplete tick reads");
+          return result;
         });
+        for (const [index, state] of states.flat().entries()) {
+          if (typeof state.availableSupply !== "bigint")
+            throw new Error("Invalid tick state");
+          const tickId = ids[index]!;
+          ticks.push({
+            id: `${n.chainId}:${tickId}`,
+            chain_id: n.chainId,
+            meta: json({
+              ...state,
+              tickId,
+              active: state.availableSupply > 0n,
+            }),
+            timestamp: at,
+          });
+        }
+      }
+
+      if (!withinWindow()) break;
+      phase = "database";
+      method = undefined;
+      remaining--;
+      const next = await persistChunk(
+        env.DB,
+        n.chainId,
+        meta,
+        to,
+        [...rows.values()],
+        timestamp(),
+        cutoff,
+        ticks,
+      );
+      if (!next) {
+        status = "superseded";
+        break;
+      }
+      meta = next;
+      current = block = to;
+      chunks++;
+      indexedEvents += rows.size;
+      synchronizedTicks += ticks.length;
+    }
+    if (block === target) status = "complete";
+  } catch (error) {
+    status =
+      method && (requestLimitReached || !withinWindow()) ? "budget" : "failed";
+    log({
+      type: "sync_error",
+      ...network,
+      ...range,
+      phase,
+      method,
+      ...(method ? rpcErrorDetails(error) : { name: errorKind(error) }),
+    });
+  } finally {
+    if (ownsLease) {
+      if (retention && withinWindow()) {
+        const { cutoff, batchSize } = retention;
+        try {
+          const deletedEvents = await cleanupEvents(
+            env.DB,
+            base.chainId,
+            cutoff,
+            batchSize,
+          );
+          log({
+            type: "events_cleanup",
+            ...network,
+            cutoff,
+            deletedEvents,
+            status: deletedEvents < batchSize ? "complete" : "partial",
+          });
+        } catch (error) {
+          log({
+            type: "events_cleanup_error",
+            ...network,
+            cutoff,
+            error: errorKind(error),
+          });
+        }
+      }
+      try {
+        const released = await env.DB.prepare(
+          "DELETE FROM state WHERE key = ? AND meta = ?",
+        )
+          .bind(leaseKey, lease)
+          .run();
+        if (!released.success) throw new Error("Unable to release sync lease");
       } catch (error) {
+        status = "failed";
         log({
-          type: "events_cleanup_error",
-          network: n.name,
-          chainId: n.chainId,
-          cutoff,
-          error: errorKind(error),
+          type: "sync_error",
+          ...network,
+          phase: "lease_release",
+          name: errorKind(error),
         });
       }
     }
-  } finally {
-    const released = await env.DB.prepare(
-      "DELETE FROM state WHERE key = ? AND meta = ?",
-    )
-      .bind(leaseKey, lease)
-      .run();
-    if (!released.success) throw new Error("Unable to release sync lease");
+    log({
+      type: "sync_result",
+      ...network,
+      startingCheckpoint: initial ?? null,
+      checkpoint: current ?? null,
+      safeBlock: target ?? null,
+      processedBlocks: current === undefined ? 0n : current - initial!,
+      lagBlocks:
+        current === undefined || target === undefined
+          ? null
+          : target > current
+            ? target - current
+            : 0n,
+      chunks,
+      indexedEvents,
+      synchronizedTicks,
+      rpcRequests,
+      elapsedMs: now() - started,
+      status,
+    });
   }
 }
