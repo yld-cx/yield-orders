@@ -19,7 +19,6 @@ import { cleanupEvents, retentionCutoff } from "./retention.ts";
 
 const CRON_INTERVAL_MS = 60_000;
 const CRON_LIMIT_MS = 15 * CRON_INTERVAL_MS;
-const CHUNK_SIZE = 1_000n;
 const FREE_SUBREQUESTS = 50;
 const RPC_BATCH_SIZE = 32;
 const TICK_BATCH_SIZE = 32;
@@ -275,6 +274,15 @@ export async function synchronize(
   const timestamp = () => Math.floor(now() / 1000);
 
   try {
+    const chunkSize = BigInt(
+      setting(env.SYNC_CHUNK_SIZE, 5000, 1, Number.MAX_SAFE_INTEGER),
+    );
+    const chunkDelayMs = setting(
+      env.SYNC_CHUNK_DELAY_MS,
+      1000,
+      0,
+      Number.MAX_SAFE_INTEGER,
+    );
     const retentionMonths = setting(env.EVENT_RETENTION_MONTHS, 2, 0, 24);
     const cleanupBatchSize = setting(env.CLEANUP_BATCH_SIZE, 1000, 1, 1000);
     if (retentionMonths > 0) {
@@ -374,8 +382,13 @@ export async function synchronize(
 
     status = "budget";
     while (block < target && remaining > 1 && withinWindow()) {
+      if (chunks > 0 && chunkDelayMs > 0) {
+        if (chunkDelayMs >= deadline - now()) break;
+        await new Promise<void>((resolve) => setTimeout(resolve, chunkDelayMs));
+        if (!withinWindow()) break;
+      }
       const from = block + 1n;
-      const end = block + CHUNK_SIZE;
+      const end = block + chunkSize;
       const to = end < target ? end : target;
       range = { fromBlock: from, toBlock: to };
       phase = "logs";

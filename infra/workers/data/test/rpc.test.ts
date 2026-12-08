@@ -357,6 +357,8 @@ test("log fallback failure stops at the last committed range and resumes at the 
   );
   const env = {
     ...environment(db),
+    SYNC_CHUNK_SIZE: "1000",
+    SYNC_CHUNK_DELAY_MS: "0",
     RPC_URLS: JSON.stringify({ base: [secondary] }),
     PRIVATE_RPC_BASE: privateUrl,
   };
@@ -593,6 +595,8 @@ test("the Free-plan budget counts fallback fetches and resumes an unfinished chu
   );
   const env = {
     ...environment(db),
+    SYNC_CHUNK_SIZE: "1000",
+    SYNC_CHUNK_DELAY_MS: "0",
     EVENT_RETENTION_MONTHS: "2",
     RPC_URLS: JSON.stringify({ base: [primary, secondary] }),
     NETWORK_CONFIG: JSON.stringify({

@@ -4,7 +4,7 @@ Cloudflare Worker + D1 for token metadata, prices, protocol events, and active t
 
 Indexing runs every minute and rotates through the chains in the deployment manifest, one chain per invocation. Each run uses a per-chain lease and a 50-subrequest budget that counts RPC fallback attempts and D1 calls.
 
-A fresh database starts at each chain's first observed head unless `startBlock` is set. Each run reads the head once and indexes consecutive 1,000-block ranges up to the confirmed target, with a shorter final range when needed. Each D1 batch saves events, changed tick states at the range's ending block, and the checkpoint together. The next run resumes from the last committed checkpoint after a failure or execution limit. Each turn deletes one batch of expired events for the selected chain.
+A fresh database starts at each chain's first observed head unless `startBlock` is set. Each run reads the head once and indexes consecutive ranges through the confirmed target, up to `SYNC_CHUNK_SIZE` blocks per range. Each D1 batch saves events, changed tick states at the range's ending block, and the checkpoint together. The Worker waits `SYNC_CHUNK_DELAY_MS` milliseconds before the next chunk when the request budget allows another chunk and the delay fits before the execution deadline. The next run resumes from the last committed checkpoint after a failure or execution limit. Each turn deletes one batch of expired events for the selected chain.
 
 ## Local
 
@@ -43,10 +43,12 @@ npm run deploy
 
 Deployment provisions or reuses the `yld-data` database, applies migrations, then activates the configured schedule. Keep the Worker/database names unchanged to reuse existing resources.
 
-Optional settings in `wrangler.jsonc`:
+Set these optional variables in [`wrangler.jsonc`](wrangler.jsonc) under `vars`.
 
 - `RPC_URLS`: a nonempty ordered array of HTTPS RPC URLs per network name (`ethereum`, `base`, `robinhood`) or chain ID. A chain-ID entry takes precedence if both keys are present. Public primary and fallback URLs are already provided.
 - `NETWORK_CONFIG`: optional per-chain `startBlock` for historical indexing and `confirmations` for the confirmed target block. Set `startBlock` before the first run.
+- `SYNC_CHUNK_SIZE` sets the maximum number of blocks per sync chunk. Use a positive integer.
+- `SYNC_CHUNK_DELAY_MS` sets the delay in milliseconds between sync chunks. Set `0` to disable the delay.
 - `EVENT_RETENTION_MONTHS`: defaults to `2`; set `0` to retain all history.
 - `CORS_ORIGINS`: allowed frontend origins.
 

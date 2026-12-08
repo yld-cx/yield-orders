@@ -127,77 +127,158 @@ test("invalid configuration on one chain does not disable configured chains", as
   assert.deepEqual(progress(db), { "events:1": 29, "events:4663": 29 });
 });
 
-test("one head read drives fixed chunks and a final partial chunk from a legacy checkpoint", async () => {
-  const db = new TestDatabase();
-  const env = {
-    ...environment(db),
-    NETWORK_CONFIG: JSON.stringify({
-      8453: { startBlock: 10, confirmations: 2, chunkSize: 1, rangeLimit: 1 },
-    }),
-  };
-  db.sqlite
-    .prepare("INSERT INTO state VALUES ('events:8453', ?, 0)")
-    .run(JSON.stringify({ startBlock: 10, lastBlock: 19, chunkSize: 1 }));
-  const ranges: [bigint, bigint][] = [];
-  let headReads = 0;
-  await synchronize(env, 60_000, {
-    rpc: () => ({
-      ...fakeRpc(),
-      head: async () => {
-        headReads++;
-        return 2_054n;
-      },
-      logs: async (from, to) => {
-        ranges.push([from, to]);
-        assert.equal(progress(db)["events:8453"], Number(from - 1n));
-        return [];
-      },
-      block: async () => assert.fail("Empty ranges have no timestamp reads"),
-      ticks: async () => assert.fail("Empty ranges have no tick reads"),
-    }),
-  });
-  assert.equal(headReads, 1);
-  assert.deepEqual(ranges, [
-    [20n, 1_019n],
-    [1_020n, 2_019n],
-    [2_020n, 2_052n],
-  ]);
-  assert.equal(progress(db)["events:8453"], 2_052);
-  const saved = JSON.parse(String(db.rows("SELECT meta FROM state")[0]!.meta));
-  assert.equal(saved.startBlock, 10);
-  assert.equal(saved.chunkSize, undefined);
-});
-
-test("the execution deadline preserves the last commit and resumes the unfinished range", async () => {
-  const db = new TestDatabase();
-  const env = environment(db);
-  let clock = 0;
-  const ranges: [bigint, bigint][] = [];
-  const run = (scheduledTime: number) =>
-    synchronize(env, scheduledTime, {
-      now: () => clock,
+test(
+  "the default range and delay apply between commits from a legacy checkpoint",
+  { timeout: 1_000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const db = new TestDatabase();
+    const env = {
+      ...environment(db),
+      NETWORK_CONFIG: JSON.stringify({
+        8453: { startBlock: 10, confirmations: 2, chunkSize: 1, rangeLimit: 1 },
+      }),
+    };
+    db.sqlite
+      .prepare("INSERT INTO state VALUES ('events:8453', ?, 0)")
+      .run(JSON.stringify({ startBlock: 10, lastBlock: 19, chunkSize: 1 }));
+    const ranges: [bigint, bigint][] = [];
+    let headReads = 0;
+    const run = synchronize(env, 60_000, {
       rpc: () => ({
-        ...fakeRpc(2_050n),
+        ...fakeRpc(),
+        head: async () => {
+          headReads++;
+          return 10_054n;
+        },
         logs: async (from, to) => {
           ranges.push([from, to]);
-          if (ranges.length === 2) clock = supportedNetworks.length * 60_000;
+          assert.equal(progress(db)["events:8453"], Number(from - 1n));
           return [];
         },
+        block: async () => assert.fail("Empty ranges have no timestamp reads"),
+        ticks: async () => assert.fail("Empty ranges have no tick reads"),
       }),
     });
-  await run(0);
-  assert.deepEqual(progress(db), { "events:1": 1_009 });
-  assert.deepEqual(ranges, [
-    [10n, 1_009n],
-    [1_010n, 2_009n],
-  ]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(ranges, [[20n, 5_019n]]);
+    t.mock.timers.tick(999);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(ranges.length, 1);
+    t.mock.timers.tick(1);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(ranges.length, 2);
+    t.mock.timers.tick(1_000);
+    await run;
+    assert.equal(headReads, 1);
+    assert.deepEqual(ranges, [
+      [20n, 5_019n],
+      [5_020n, 10_019n],
+      [10_020n, 10_052n],
+    ]);
+    assert.equal(progress(db)["events:8453"], 10_052);
+    const saved = JSON.parse(
+      String(db.rows("SELECT meta FROM state")[0]!.meta),
+    );
+    assert.equal(saved.startBlock, 10);
+    assert.equal(saved.chunkSize, undefined);
+  },
+);
 
-  await run(clock);
-  assert.equal(progress(db)["events:1"], 2_048);
-  assert.deepEqual(ranges.slice(2), [
-    [1_010n, 2_009n],
-    [2_010n, 2_048n],
-  ]);
+test(
+  "a zero delay allows configured ranges to resume from the last commit after the deadline",
+  { timeout: 1_000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const db = new TestDatabase();
+    const env = {
+      ...environment(db),
+      SYNC_CHUNK_SIZE: "1000",
+      SYNC_CHUNK_DELAY_MS: "0",
+    };
+    let clock = 0;
+    const ranges: [bigint, bigint][] = [];
+    const run = (scheduledTime: number) =>
+      synchronize(env, scheduledTime, {
+        now: () => clock,
+        rpc: () => ({
+          ...fakeRpc(2_050n),
+          logs: async (from, to) => {
+            ranges.push([from, to]);
+            if (ranges.length === 2) clock = supportedNetworks.length * 60_000;
+            return [];
+          },
+        }),
+      });
+    await run(0);
+    assert.deepEqual(progress(db), { "events:1": 1_009 });
+    assert.deepEqual(ranges, [
+      [10n, 1_009n],
+      [1_010n, 2_009n],
+    ]);
+
+    await run(clock);
+    assert.equal(progress(db)["events:1"], 2_048);
+    assert.deepEqual(ranges.slice(2), [
+      [1_010n, 2_009n],
+      [2_010n, 2_048n],
+    ]);
+  },
+);
+
+test(
+  "the worker resumes next turn when the configured delay will not fit",
+  { timeout: 1_000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const db = new TestDatabase();
+    const env = {
+      ...environment(db),
+      SYNC_CHUNK_SIZE: "10",
+      SYNC_CHUNK_DELAY_MS: "900000",
+    };
+    const ranges: [bigint, bigint][] = [];
+    const run = (scheduledTime: number) =>
+      synchronize(env, scheduledTime, {
+        rpc: () => ({
+          ...fakeRpc(31n),
+          logs: async (from, to) => {
+            ranges.push([from, to]);
+            return [];
+          },
+        }),
+      });
+
+    await run(0);
+    assert.deepEqual(ranges, [[10n, 19n]]);
+    assert.deepEqual(progress(db), { "events:1": 19 });
+    await run(supportedNetworks.length * 60_000);
+    assert.deepEqual(ranges, [
+      [10n, 19n],
+      [20n, 29n],
+    ]);
+    assert.deepEqual(progress(db), { "events:1": 29 });
+  },
+);
+
+test("invalid chunk settings fail before any database or RPC requests", async () => {
+  for (const settings of [
+    { SYNC_CHUNK_SIZE: "0" },
+    { SYNC_CHUNK_SIZE: "9007199254740992" },
+    { SYNC_CHUNK_DELAY_MS: "-1" },
+    { SYNC_CHUNK_DELAY_MS: "1.5" },
+  ]) {
+    const db = new TestDatabase();
+    let rpcCalls = 0;
+    await synchronize({ ...environment(db), ...settings }, 0, {
+      rpc: () => {
+        rpcCalls++;
+        return fakeRpc();
+      },
+    });
+    assert.equal(db.requests, 0);
+    assert.equal(rpcCalls, 0);
+  }
 });
 
 test("other chains finish during a stalled Base lease, while another Base run yields", async () => {
@@ -503,7 +584,11 @@ test("changed ticks are deduplicated at the confirmed end block and upserted wit
 
 test("failed tick batches and failed D1 commits both preserve all data and retry the same blocks", async () => {
   const db = new TestDatabase();
-  const env = environment(db);
+  const env = {
+    ...environment(db),
+    SYNC_CHUNK_SIZE: "1000",
+    SYNC_CHUNK_DELAY_MS: "0",
+  };
   const ids = Array.from({ length: 65 }, (_, i) => BigInt(i + 1));
   const entries = ids.map((id, i) => supplied(1_010, i, 1n, 8453, id));
   let failRead = true;

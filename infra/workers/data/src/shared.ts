@@ -6,6 +6,8 @@ export interface Env extends RpcEnv {
   DB: D1Database;
   CORS_ORIGINS?: string;
   NETWORK_CONFIG?: string;
+  SYNC_CHUNK_SIZE?: string;
+  SYNC_CHUNK_DELAY_MS?: string;
   EVENT_RETENTION_MONTHS?: string;
   CLEANUP_BATCH_SIZE?: string;
   TOKEN_UPSTREAM_PER_MINUTE?: string;
