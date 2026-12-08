@@ -37,6 +37,7 @@ const pairId = pairIdFor(weth, usdc);
 const pumpTick = tickIdFor(pairId, 1, 12_800, 7);
 const dumpTick = tickIdFor(pairId, 0, 12_800, 7);
 const tickPrice = priceAtTick(12_800);
+const dumpTickPrice = (4n * Q128) / 10n;
 const tickSelector = toFunctionSelector("getTick(uint256)");
 const executor = multiplyNetwork(8453).multiply;
 
@@ -399,8 +400,8 @@ for (const pairExists of [true, false]) {
             asset: pump ? usdc : weth,
             quote: pump ? weth : usdc,
             durationDays: 7n,
-            priceX128: tickPrice,
-            availableSupply: pump ? pumpSupply : 30_000_000n,
+            priceX128: pump ? tickPrice : dumpTickPrice,
+            availableSupply: pump ? pumpSupply : 200_000_000n,
             workingSupply: 0n,
             exitWorking: 0n,
             activeWorking: 0n,
@@ -410,10 +411,11 @@ for (const pairExists of [true, false]) {
         });
       }
       if (functionName === "quoteUse") {
+        const price = args[0] === pumpTick ? tickPrice : dumpTickPrice;
         return encodeFunctionResult({
           abi: protocolAbi,
           functionName,
-          result: [(args[1] * tickPrice + Q128 - 1n) / Q128, 1n],
+          result: [(args[1] * price + Q128 - 1n) / Q128, 1n],
         });
       }
       if (functionName !== "getPair")
@@ -600,7 +602,13 @@ for (const pairExists of [true, false]) {
       } finally {
         releaseObsoleteQuote();
       }
-      await expect.poll(() => swapInputs.at(-1)).toBe(weth.toLowerCase());
+      await expect(link).toBeVisible();
+      expect(
+        swapAmounts.filter(
+          (_, index) => swapInputs[index] === weth.toLowerCase(),
+        ),
+      ).toEqual(["62500000"]);
+      await expect(slider).toHaveAttribute("max", "4");
       expect(tickBatches).toEqual([100, 100, 57, 100, 100, 57]);
       expect(firstTicks[3]).toBe(tickIdFor(pairId, 0, -1100, 7));
     }

@@ -31,9 +31,9 @@ type PreparedOpening =
   | { mode: typeof MULTIPLY_MODE.simulation; play: MultiplyPlay }
   | { mode: typeof MULTIPLY_MODE.onchain; plan: MultiplyOpen };
 
-function pumpReferencePrice(
+function swapReferencePrice(
   market: NonNullable<ReturnType<typeof useMarket>["market"]>,
-  quoteToken: Address,
+  tokenIn: Address,
   reference?: MarketReference,
 ) {
   const { token0, token1 } = market;
@@ -46,7 +46,7 @@ function pumpReferencePrice(
   if (numerator === 0n) return;
   const quotePerBase = numerator * 10n ** BigInt(token1.decimals);
   const base = denominator * 10n ** BigInt(token0.decimals);
-  return token0.address.toLowerCase() === quoteToken.toLowerCase()
+  return token0.address.toLowerCase() === tokenIn.toLowerCase()
     ? (quotePerBase * Q128) / base
     : (base * Q128) / quotePerBase;
 }
@@ -141,25 +141,33 @@ export function useMultiplyOpening({
     refetchIntervalInBackground: false,
     retry: false,
   });
-  const pumpSwapPriceX128 =
-    side === multiplySide.pump && metadata
-      ? pumpReferencePrice(metadata, market.quoteToken, reference)
-      : undefined;
-  const availableMultiplier = useMemo(
-    () =>
-      liquidity.data
-        ? multiplyCapacity(
-            market,
-            liquidity.data,
-            side,
-            amount,
-            positionRead,
-            pumpSwapPriceX128,
-          )
-        : 0,
-    [market, liquidity.data, side, amount, positionRead, pumpSwapPriceX128],
-  );
-  const maxMultiplier = Math.max(MULTIPLY_MIN_MULTIPLIER, availableMultiplier);
+  const swapPriceX128 =
+    metadata &&
+    swapReferencePrice(
+      metadata,
+      side === multiplySide.pump ? market.quoteToken : market.token,
+      reference,
+    );
+  const estimatedMultiplier = useMemo(() => {
+    if (!liquidity.data) return 0;
+    if (swapPriceX128 !== undefined) {
+      const estimate = multiplyCapacity(
+        market,
+        liquidity.data,
+        side,
+        amount,
+        positionRead,
+        swapPriceX128,
+      );
+      if (estimate >= MULTIPLY_MIN_MULTIPLIER) return estimate;
+    }
+    // Let a live quote check the minimum when the reference is missing or conservative.
+    return Math.min(
+      MULTIPLY_MIN_MULTIPLIER,
+      multiplyCapacity(market, liquidity.data, side, amount, positionRead),
+    );
+  }, [market, liquidity.data, side, amount, positionRead, swapPriceX128]);
+  const maxMultiplier = Math.max(MULTIPLY_MIN_MULTIPLIER, estimatedMultiplier);
   const capacityReady =
     pairMissing ||
     (!!liquidity.data &&
@@ -201,7 +209,7 @@ export function useMultiplyOpening({
       (!!discovery &&
         pairExists &&
         (pricePending || (!liquidity.data && liquidity.isPending))));
-  const hasCapacity = !!liquidity.data && availableMultiplier >= multiplier;
+  const hasCapacity = !!liquidity.data && estimatedMultiplier >= multiplier;
   const preparation = useQuery({
     queryKey: queryKeys.multiplyOpening(
       market,
@@ -248,7 +256,7 @@ export function useMultiplyOpening({
         ? MULTIPLY_LIQUIDITY_STATUS.missing
         : liquidity.isError || marketRead.error
           ? MULTIPLY_LIQUIDITY_STATUS.unknown
-          : availableMultiplier >= MULTIPLY_MIN_MULTIPLIER
+          : estimatedMultiplier >= MULTIPLY_MIN_MULTIPLIER
             ? MULTIPLY_LIQUIDITY_STATUS.available
             : undefined;
   const targetSize =
@@ -258,7 +266,7 @@ export function useMultiplyOpening({
   return {
     multiplier,
     maxMultiplier,
-    hasPumpReference: pumpSwapPriceX128 !== undefined,
+    hasPumpReference: side === multiplySide.pump && swapPriceX128 !== undefined,
     liquidityStatus,
     targetSize,
     prepared: preparation.data,
