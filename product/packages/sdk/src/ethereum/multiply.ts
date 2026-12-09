@@ -20,6 +20,7 @@ import {
   MAX_AMOUNT,
 } from "../constants.ts";
 import {
+  CLASSIC_ROUTING,
   DEFAULT_SWAP_SLIPPAGE,
   maximumSwapInput,
   minimumSwapOutput,
@@ -29,12 +30,7 @@ import {
   type SwapPriceResult,
   type SwapQuoteResult,
 } from "../uniswap/types.ts";
-import { swapNetwork, permit2Abi } from "../uniswap/config.ts";
-import {
-  capAgentSwapDeadline,
-  validateExactOutputSwap,
-  validateAgentSwap,
-} from "../uniswap/swap-calls.ts";
+import { swapNetwork, permit2Abi, ROUTE_VERSION } from "../uniswap/config.ts";
 import {
   assertSafeExecution,
   assertSafeExecutionResult,
@@ -1098,20 +1094,46 @@ export class MultiplyClient {
       ...(tradeType ? { tradeType } : {}),
       ...(recipient ? { recipient } : {}),
     } as const;
-    const quote = capAgentSwapDeadline(
-      await this.quoteSwap(input, signal),
-      input.deadline,
-    );
-    const spendingLimit = tradeType
-      ? validateExactOutputSwap(quote, input)
-      : amount;
-    if (!tradeType) validateAgentSwap(quote, input, 1n);
-    return {
-      input,
-      quote,
-      minimum: BigInt(quote.minimumAmountOut),
-      spendingLimit,
-    };
+    const quote = await this.quoteSwap(input, signal);
+    const { transaction } = quote;
+    const network = swapNetwork(input.chainId);
+    if (
+      !network ||
+      quote.chainId !== input.chainId ||
+      quote.routing !== CLASSIC_ROUTING ||
+      quote.routeVersion !== ROUTE_VERSION ||
+      !(quote.expiresAt > Date.now()) ||
+      !isAddressEqual(quote.swapper, account) ||
+      !isAddressEqual(quote.tokenIn, tokenIn) ||
+      !isAddressEqual(quote.tokenOut, tokenOut) ||
+      transaction.chainId !== input.chainId ||
+      transaction.value !== "0" ||
+      !isAddressEqual(transaction.to, network.router)
+    )
+      throw new Error("Swap changed or expired. Request a fresh quote.");
+
+    const estimatedInput = BigInt(quote.amountIn);
+    const estimatedOutput = BigInt(quote.estimatedAmountOut);
+    const minimum = BigInt(quote.minimumAmountOut);
+    const spendingLimit = BigInt(quote.maximumAmountIn ?? quote.amountIn);
+    if (
+      estimatedInput <= 0n ||
+      spendingLimit >= 2n ** 160n ||
+      minimum <= 0n ||
+      minimum > estimatedOutput ||
+      (tradeType
+        ? quote.maximumAmountIn === undefined ||
+          estimatedOutput !== amount ||
+          minimum !== amount ||
+          spendingLimit < estimatedInput ||
+          spendingLimit > maximumSwapInput(estimatedInput, input.slippage)
+        : quote.maximumAmountIn !== undefined ||
+          estimatedInput !== amount ||
+          minimum < minimumSwapOutput(estimatedOutput, input.slippage))
+    )
+      throw new Error("Swap quote amounts or slippage changed");
+
+    return { input, quote, minimum, spendingLimit };
   }
 
   private price(
