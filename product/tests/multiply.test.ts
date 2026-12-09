@@ -611,9 +611,18 @@ describe("Multiply rental routing", () => {
       ),
     ).toBe(9);
     expect(mockSwap).not.toHaveBeenCalled();
+    const trackingSuffix = `756e6978${"ab".repeat(18)}`;
+    mockSwap.mockImplementationOnce(async (input) => {
+      const quote = swapFixture(input);
+      quote.transaction.data = `${quote.transaction.data}${trackingSuffix}`;
+      return quote;
+    });
     const quote = await client.quoteOpeningRoute(
       { ...input, side: "pump", multiplier: 20 },
       snapshot,
+    );
+    expect(quote.route?.quote.transaction.data.endsWith(trackingSuffix)).toBe(
+      true,
     );
     expect(quote.allocations.map(({ tick }) => tick.id).sort()).toEqual([
       1n,
@@ -621,6 +630,17 @@ describe("Multiply rental routing", () => {
     ]);
     expect(quote.flashAmount).toBe(19_000_000n);
     expect(quote.size).toBe(20_000_000n);
+
+    mockSwap.mockImplementationOnce(async (input) => ({
+      ...swapFixture(input),
+      minimumAmountOut: "1",
+    }));
+    await expect(
+      client.quoteOpeningRoute(
+        { ...input, side: "pump", multiplier: 20 },
+        snapshot,
+      ),
+    ).rejects.toThrow("Swap quote amounts or slippage changed");
 
     const fundedSdk = {
       ...sdk,
