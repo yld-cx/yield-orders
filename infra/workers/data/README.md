@@ -64,7 +64,7 @@ Connect `yld-cx/yield-orders` through Cloudflare Workers & Pages → GitHub. Cho
 | Preview builds | Disabled                                                                                                               |
 | Root directory | `infra/workers/data`                                                                                                   |
 | Watch paths    | `infra/workers/data/*`, `infra/workers/rpc.ts`, `product/packages/sdk/src/ethereum/rpc.ts`, `skills/src/data-query.ts` |
-| Build command  | `npm run check`                                                                                                        |
+| Build command  | `npm run setup`                                                                                                        |
 | Deploy command | `npm run deploy`                                                                                                       |
 | Node version   | 24 (`.node-version`)                                                                                                   |
 

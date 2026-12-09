@@ -7,6 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "setup": "npm audit --audit-level=high && npm ci",
     "dev": "wrangler dev --test-scheduled",
     "typecheck": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts test/*.test.mjs",
@@ -27,5 +28,8 @@
     "prettier": "3.9.10",
     "typescript": "6.0.3",
     "wrangler": "4.160.1"
+  },
+  "overrides": {
+    "ws": "8.23.1"
   }
 }
