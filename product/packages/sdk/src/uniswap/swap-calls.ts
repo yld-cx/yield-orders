@@ -171,6 +171,48 @@ const maxRouteLegs = 4;
 const openDelta = 0n;
 const invalid = () => new Error("Unknown Universal Router swap");
 
+/** Canonicalize the trading API's envelope and keep the requested deadline. */
+export function capAgentSwapDeadline(
+  quote: SwapQuoteResult,
+  deadline: number,
+): SwapQuoteResult {
+  const { transaction } = quote;
+  if (transaction.data.length > 8_194) throw invalid();
+  const { args } = decodeFunctionData({
+    abi: routerAbi,
+    data: transaction.data,
+  });
+  const canonical = encodeFunctionData({
+    abi: routerAbi,
+    functionName: "execute",
+    args,
+  });
+  const data = transaction.data.toLowerCase();
+  // The Trading API may append a 22-byte suffix tagged with ASCII "unix".
+  if (
+    !data.startsWith(canonical) ||
+    (data !== canonical &&
+      !/^756e6978[0-9a-f]{36}$/.test(data.slice(canonical.length)))
+  )
+    throw invalid();
+  const [commands, inputs, quotedDeadline] = args;
+  return {
+    ...quote,
+    transaction: {
+      ...transaction,
+      data: encodeFunctionData({
+        abi: routerAbi,
+        functionName: "execute",
+        args: [
+          commands,
+          inputs,
+          quotedDeadline < BigInt(deadline) ? quotedDeadline : BigInt(deadline),
+        ],
+      }),
+    },
+  };
+}
+
 function decodeCanonical<const Params extends readonly AbiParameter[]>(
   params: Params,
   data: Hex,
