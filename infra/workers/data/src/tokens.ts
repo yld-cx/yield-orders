@@ -15,6 +15,7 @@ import {
 import { discoverTokenImages } from "./token-images.ts";
 
 export const TOKEN_TTL = 7 * 86400;
+const FETCH_TIMEOUT = 5_000;
 const UNKNOWN_TTL = 3600;
 const FAILURE_TTL = 300;
 interface TokenMeta {
@@ -157,12 +158,14 @@ export async function getTokens(
   let upstream = "cache";
   let found: Map<string, TokenMeta> | undefined;
   if (missing.length) {
+    const signal = AbortSignal.timeout(FETCH_TIMEOUT);
     if (!network.gecko) upstream = "unsupported_network";
     else if (!(await upstreamPermit(env, now))) upstream = "rate_limited";
     else {
+      upstream = "unavailable";
       for (const provider of ["geckoterminal", "coingecko"]) {
         const fallback = provider === "coingecko";
-        if (fallback && !env.COINGECKO_API_KEY) break;
+        if (signal.aborted || (fallback && !env.COINGECKO_API_KEY)) break;
         try {
           const response = await fetcher(
             fallback
@@ -175,7 +178,7 @@ export async function getTokens(
                   ? { "x-cg-demo-api-key": env.COINGECKO_API_KEY! }
                   : {}),
               },
-              signal: AbortSignal.timeout(5000),
+              signal,
             },
           );
           if (!response.ok) {
@@ -190,7 +193,6 @@ export async function getTokens(
           upstream = "ok";
           break;
         } catch (error) {
-          upstream = "unavailable";
           log({
             type: "token_upstream_error",
             chainId: network.chainId,
@@ -201,9 +203,10 @@ export async function getTokens(
     }
     if (upstream !== "rate_limited") {
       const needsImage = missing.filter((a) => !found?.get(a)?.imageUrl);
-      const onchain = needsImage.length
-        ? await discoverTokenImages(env, network, needsImage, fetcher)
-        : undefined;
+      const onchain =
+        needsImage.length && !signal.aborted
+          ? await discoverTokenImages(env, network, needsImage, fetcher, signal)
+          : undefined;
       const retryAfter = now + (found ? UNKNOWN_TTL : FAILURE_TTL);
       const writes = missing.map((a) => {
         const id = `${network.chainId}:${a}`;

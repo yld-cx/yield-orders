@@ -10,7 +10,6 @@ const uriAbi = parseAbi([
 ]);
 const MAX_METADATA_BYTES = 64 * 1024;
 const METADATA_CONCURRENCY = 4;
-const FETCH_TIMEOUT = 2000;
 
 function exceedsRpcLimit(error: unknown): boolean {
   while (error instanceof Error) {
@@ -88,9 +87,9 @@ export async function discoverTokenImages(
   network: SupportedNetwork,
   addresses: readonly Address[],
   fetcher: typeof fetch,
+  signal: AbortSignal,
 ): Promise<Map<Address, string>> {
   const images = new Map<Address, string>();
-  const rpcSignal = AbortSignal.timeout(FETCH_TIMEOUT);
   // Free Workers allow 50 external subrequests. Reserve space for both upstream providers.
   let remainingRequests = 48;
   let loggedRpcError = false;
@@ -112,9 +111,11 @@ export async function discoverTokenImages(
       {
         batch: false,
         retryCount: 0,
-        signal: rpcSignal,
+        timeout: 0,
+        signal,
         fetchFn: fetcher,
         beforeRequest: () => {
+          signal.throwIfAborted();
           if (remainingRequests <= 0)
             throw new Error("Token image request limit");
           remainingRequests--;
@@ -131,6 +132,7 @@ export async function discoverTokenImages(
     const read = async (
       calls: typeof contracts,
     ): Promise<(string | undefined)[]> => {
+      if (signal.aborted) return calls.map(() => undefined);
       try {
         const results = await client.multicall({
           contracts: calls,
@@ -153,7 +155,7 @@ export async function discoverTokenImages(
         if (
           calls.length > 1 &&
           remainingRequests > 0 &&
-          !rpcSignal.aborted &&
+          !signal.aborted &&
           exceedsRpcLimit(error)
         ) {
           const middle = Math.floor(calls.length / 2);
@@ -167,20 +169,15 @@ export async function discoverTokenImages(
       }
     };
     const uris = await read(contracts);
-    const deadline = AbortSignal.timeout(2 * FETCH_TIMEOUT);
     const pending = new Map<string, Promise<string | undefined>>();
     const resolve = (uri: string) => {
       const key = ipfsGatewayUrl(uri)?.href;
       if (!key) return;
       let image = pending.get(key);
       if (!image) {
-        if (deadline.aborted || remainingRequests <= 0) return;
+        if (signal.aborted || remainingRequests <= 0) return;
         remainingRequests--;
-        image = fetchMetadataImage(
-          key,
-          fetcher,
-          AbortSignal.any([deadline, AbortSignal.timeout(FETCH_TIMEOUT)]),
-        ).catch(() => undefined);
+        image = fetchMetadataImage(key, fetcher, signal).catch(() => undefined);
         pending.set(key, image);
       }
       return image;

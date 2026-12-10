@@ -9,6 +9,8 @@ import {
 import { isAddress } from "viem";
 import { METADATA_ORIGIN } from "./endpoints";
 
+const FETCH_TIMEOUT = 8_000;
+
 export const TOKEN_IMAGE_ORIGINS = [
   "https://coin-images.coingecko.com",
   "https://assets.coingecko.com",
@@ -103,7 +105,7 @@ export async function fetchTokenMetadata(
         try {
           const response = await fetcher(
             `${endpoint}${referenceMetadataPath(chainId, group)}`,
-            { signal: AbortSignal.timeout(6000), cache: "no-store" },
+            { signal: AbortSignal.timeout(FETCH_TIMEOUT), cache: "no-store" },
           );
           if (!response.ok) throw new Error("Metadata unavailable");
           const body = (await response.json()) as { tokens?: unknown[] };

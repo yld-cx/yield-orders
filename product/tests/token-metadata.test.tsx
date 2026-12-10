@@ -25,6 +25,7 @@ const meta = {
   geckoTerminal: { attributes: { price_usd: "10.50", decimals: 7 } },
 };
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -38,6 +39,7 @@ describe("Worker token loading", () => {
     async ({ browser, proxy, endpoint }) => {
       vi.stubEnv("NEXT_PUBLIC_METADATA_PROXY", proxy);
       if (browser) vi.stubGlobal("window", {});
+      const timeout = vi.spyOn(AbortSignal, "timeout");
       const fetcher = vi
         .fn()
         .mockResolvedValue(Response.json({ tokens: [meta] }));
@@ -47,6 +49,7 @@ describe("Worker token loading", () => {
       expect(fetcher.mock.calls[0][0]).toBe(
         `${endpoint}/tokens?${new URLSearchParams({ addresses: a, chainId: "8453" })}`,
       );
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(8_000);
     },
   );
   it("batches at most 30 unique addresses and omits invalid input", async () => {

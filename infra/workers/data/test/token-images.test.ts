@@ -139,6 +139,113 @@ test("only missing images reach Multicall3 and IPFS metadata fetches are dedupli
   );
 });
 
+test("one five-second deadline covers both providers, Multicall3 and IPFS while retaining resolved images", async (t) => {
+  const env = {
+    ...environment(),
+    ...oneProvider,
+    COINGECKO_API_KEY: "test-demo-key",
+  };
+  await getTokens(params(B), env, async () => Response.json(gecko([B])), 100);
+  const deadline = new AbortController();
+  const timeout = t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  t.mock.method(console, "log", () => {});
+
+  const requests: string[] = [];
+  const signals = new Set<AbortSignal | null | undefined>();
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    requests.push(url.hostname === "ipfs.io" ? url.href : url.hostname);
+    signals.add(init?.signal);
+    if (url.hostname === "api.geckoterminal.com")
+      return new Response(null, { status: 503 });
+    if (url.hostname === "api.coingecko.com")
+      return Response.json(
+        gecko([A, B], { image_url: null, name: "Refreshed" }),
+      );
+    if (url.hostname === rpcHost)
+      return tokenRpcResponse(init, () => [
+        ipfsMetadata,
+        undefined,
+        emptyMetadata,
+        `ipfs://${cid}/contract.json`,
+      ]);
+    if (url.href === gatewayMetadata)
+      return Response.json({ image: ipfsImage });
+    assert.equal(url.href, gatewayEmptyMetadata);
+    return new Promise<Response>((_, reject) => {
+      deadline.signal.addEventListener(
+        "abort",
+        () => reject(deadline.signal.reason),
+        { once: true },
+      );
+      setImmediate(() =>
+        deadline.abort(new DOMException("Timed out", "TimeoutError")),
+      );
+    });
+  };
+  const query = params([A, B].join(","));
+  const now = 100 + TOKEN_TTL;
+  const result = await getTokens(query, env, fetcher, now);
+  assert.deepEqual(
+    timeout.mock.calls.map((call) => call.arguments),
+    [[5_000]],
+  );
+  assert.deepEqual([...signals], [deadline.signal]);
+  assert.deepEqual(requests, [
+    "api.geckoterminal.com",
+    "api.coingecko.com",
+    rpcHost,
+    gatewayMetadata,
+    gatewayEmptyMetadata,
+  ]);
+  assert.equal(result.upstream, "ok");
+  assert.deepEqual(
+    result.tokens.map((token) => [token.name, token.imageUrl]),
+    [
+      ["Refreshed", ipfsImage],
+      ["Refreshed", "https://example.com/token.png"],
+    ],
+  );
+  assert.deepEqual(await getTokens(query, env, fetcher, now + 1), {
+    ...result,
+    upstream: "cache",
+  });
+});
+
+test("a deadline during GeckoTerminal or Multicall3 prevents later provider requests", async (t) => {
+  for (const stage of ["GeckoTerminal", "Multicall3"]) {
+    await t.test(stage, async (t) => {
+      const env = { ...environment(), COINGECKO_API_KEY: "test-demo-key" };
+      await getTokens(params(), env, async () => Response.json(gecko()), 100);
+      const deadline = new AbortController();
+      t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+      t.mock.method(console, "log", () => {});
+      const requests: string[] = [];
+      const fetcher: typeof fetch = async (input, init) => {
+        const { hostname } = new URL(String(input));
+        requests.push(hostname);
+        if (stage === "Multicall3" && hostname === "api.geckoterminal.com")
+          return Response.json(gecko([A], { image_url: null }));
+        deadline.abort(new DOMException("Timed out", "TimeoutError"));
+        init?.signal?.throwIfAborted();
+        throw new Error("Missing deadline signal");
+      };
+      const result = await getTokens(params(), env, fetcher, 100 + TOKEN_TTL);
+      assert.deepEqual(
+        requests,
+        stage === "GeckoTerminal"
+          ? ["api.geckoterminal.com"]
+          : ["api.geckoterminal.com", rpcHost],
+      );
+      assert.equal(
+        result.upstream,
+        stage === "GeckoTerminal" ? "unavailable" : "ok",
+      );
+      assert.equal(result.tokens[0]?.imageUrl, "https://example.com/token.png");
+    });
+  }
+});
+
 test("a provider payload limit splits the RPC batch and retains the results", async () => {
   const env = { ...environment(), ...oneProvider };
   const sizes: number[] = [];

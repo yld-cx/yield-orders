@@ -203,7 +203,7 @@ test("GeckoTerminal failures fall back to authenticated CoinGecko and cache norm
       };
       const result = await getTokens(params(`${A},${B}`), env, fetcher, 100);
       assert.equal(signals.length, 2);
-      assert.notEqual(signals[0], signals[1]);
+      assert.equal(signals[0], signals[1]);
       assert.equal(result.upstream, "ok");
       assert.deepEqual(
         result.tokens,
