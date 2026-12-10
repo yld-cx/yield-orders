@@ -108,6 +108,7 @@ describe("market social previews and SEO", () => {
     "http://127.0.0.1/a",
     "https://localhost/a",
     "https://evil.example/a",
+    "https://ipfs.io/ipfs/logo.png",
     "https://coin-images.coingecko.com@127.0.0.1/a",
     "https://coin-images.coingecko.com:8443/a",
   ])("rejects unsafe image URL %s before fetching", async (imageUrl) => {

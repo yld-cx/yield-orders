@@ -9,6 +9,7 @@ import {
   socialImageNetworkStyle,
   socialImageWordmarkStyle,
 } from "@/lib/social-preview";
+import { IPFS_GATEWAY_ORIGIN } from "@/packages/sdk/src/token-image";
 import { tokenImageUrl } from "@/lib/token-metadata";
 
 export async function tokenLogoData(
@@ -17,7 +18,7 @@ export async function tokenLogoData(
   const fallback = async () =>
     `data:image/svg+xml;base64,${(await readFile(path.join(process.cwd(), "public/token.svg"))).toString("base64")}`;
   const url = tokenImageUrl(token.imageUrl);
-  if (!url) return fallback();
+  if (!url || new URL(url).origin === IPFS_GATEWAY_ORIGIN) return fallback();
   try {
     const response = await fetch(url, {
       redirect: "error",

@@ -1,5 +1,4 @@
-import { createPublicClient, fallback, http } from "viem";
-import { createRpcFallbackTransport, rpcErrorDetails } from "../../rpc.ts";
+import { rpcErrorDetails } from "../../rpc.ts";
 import {
   abi,
   affectedTick,
@@ -10,6 +9,7 @@ import {
 } from "./events.ts";
 import {
   indexingNetwork,
+  rpcClientFor,
   supportedNetworks,
   type Network,
   type SupportedNetwork,
@@ -49,12 +49,9 @@ export function rpcFor(
     beforeRequest?: () => void;
   } = {},
 ): Rpc {
-  const client = createPublicClient({
-    chain: n.chain,
-    transport: createRpcFallbackTransport({ http, fallback }, n.rpcUrls, {
-      ...options,
-      noRetryMethods: ["eth_getLogs"],
-    }),
+  const client = rpcClientFor(n, {
+    ...options,
+    noRetryMethods: ["eth_getLogs"],
   });
   return {
     head: () => client.getBlockNumber({ cacheTime: 0 }),

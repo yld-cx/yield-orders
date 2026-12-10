@@ -8,7 +8,7 @@ import {
   fallbackToken,
   loadTokenMetadata,
   selectorTokens,
-  tokenImageUrl,
+  tokenImageUri,
   type TokenMetadata,
 } from "@/lib/token-metadata";
 
@@ -23,6 +23,7 @@ export function tokenMetadataOptions(network: NetworkSlug, address: string) {
       return token.status !== "available" && previous?.status === "available"
         ? {
             ...previous,
+            imageUrl: token.imageUrl ?? previous.imageUrl,
             stale: true,
             retryAfter: Math.floor(Date.now() / 1000) + 300,
           }
@@ -67,7 +68,7 @@ export function useTokenDiscovery(network: NetworkSlug, enabled = true) {
         ...fallbackToken(id, token.address),
         symbol: token.symbol,
         name: token.name,
-        imageUrl: tokenImageUrl(token.imageUrl),
+        imageUrl: tokenImageUri(token.imageUrl),
       }));
     },
     staleTime: 86400_000,

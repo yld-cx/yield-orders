@@ -8,6 +8,11 @@ import {
   type Env,
 } from "./shared.ts";
 import { networkFor } from "./networks.ts";
+import {
+  httpsContentUrl,
+  validTokenImageUri,
+} from "../../../../product/packages/sdk/src/token-image.ts";
+import { discoverTokenImages } from "./token-images.ts";
 
 export const TOKEN_TTL = 7 * 86400;
 const UNKNOWN_TTL = 3600;
@@ -96,7 +101,7 @@ export function normalizeUpstream(
     }
     const name = textField(a.name, 256),
       symbol = textField(a.symbol, 64);
-    const imageUrl = textField(a.image_url, 2048);
+    const imageUrl = a.image_url;
     result.set(normalized, {
       chainId,
       address: normalized,
@@ -105,7 +110,12 @@ export function normalizeUpstream(
       fetchedAt: now,
       name,
       symbol,
-      imageUrl: imageUrl?.startsWith("https://") ? imageUrl : undefined,
+      imageUrl:
+        typeof imageUrl === "string" &&
+        imageUrl.startsWith("https://") &&
+        httpsContentUrl(imageUrl)
+          ? imageUrl
+          : undefined,
       coingeckoCoinId: textField(a.coingecko_coin_id, 256),
       geckoTerminal: item as Record<string, unknown>,
     });
@@ -145,11 +155,11 @@ export async function getTokens(
     );
   });
   let upstream = "cache";
+  let found: Map<string, TokenMeta> | undefined;
   if (missing.length) {
     if (!network.gecko) upstream = "unsupported_network";
     else if (!(await upstreamPermit(env, now))) upstream = "rate_limited";
     else {
-      let found: Map<string, TokenMeta> | undefined;
       for (const provider of ["geckoterminal", "coingecko"]) {
         const fallback = provider === "coingecko";
         if (fallback && !env.COINGECKO_API_KEY) break;
@@ -188,37 +198,48 @@ export async function getTokens(
           });
         }
       }
-      const writes: D1PreparedStatement[] = [];
-      for (const a of missing) {
+    }
+    if (upstream !== "rate_limited") {
+      const needsImage = missing.filter((a) => !found?.get(a)?.imageUrl);
+      const onchain = needsImage.length
+        ? await discoverTokenImages(env, network, needsImage, fetcher)
+        : undefined;
+      const retryAfter = now + (found ? UNKNOWN_TTL : FAILURE_TTL);
+      const writes = missing.map((a) => {
         const id = `${network.chainId}:${a}`;
         const previous = tokens.get(id);
+        const fresh = found?.get(a);
+        const newImage = fresh?.imageUrl ?? onchain?.get(a);
+        const imageUrl = newImage ?? validTokenImageUri(previous?.imageUrl);
         // Missing data never destroys a previously known token, even on partial 200 responses.
-        const meta: TokenMeta =
-          found?.get(a) ??
-          (previous?.status === "available"
-            ? {
-                ...previous,
-                retryAfter: now + (found ? UNKNOWN_TTL : FAILURE_TTL),
-              }
-            : {
-                chainId: network.chainId,
-                address: a,
-                source: "geckoterminal",
-                status: found ? "unknown" : "unavailable",
-                fetchedAt: now,
-                retryAfter: now + (found ? UNKNOWN_TTL : FAILURE_TTL),
-              });
+        const meta: TokenMeta = {
+          ...(fresh ??
+            (previous?.status === "available"
+              ? { ...previous, retryAfter }
+              : {
+                  chainId: network.chainId,
+                  address: a,
+                  source: "geckoterminal",
+                  status: found ? "unknown" : "unavailable",
+                  fetchedAt: now,
+                  retryAfter,
+                })),
+          imageUrl,
+        };
         tokens.set(id, meta);
-        writes.push(
-          env.DB.prepare(
-            `INSERT INTO tokens(id, meta, timestamp) VALUES (?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET meta = excluded.meta, timestamp = excluded.timestamp
+        return env.DB.prepare(
+          // A refresh without a new image must also preserve a concurrent update to that image.
+          `INSERT INTO tokens(id, meta, timestamp) VALUES (?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            meta = CASE WHEN ? AND json_type(tokens.meta, '$.imageUrl') = 'text'
+              THEN json_set(excluded.meta, '$.imageUrl', json_extract(tokens.meta, '$.imageUrl'))
+              ELSE excluded.meta END,
+            timestamp = excluded.timestamp
           WHERE excluded.timestamp >= tokens.timestamp
             AND json_extract(excluded.meta, '$.fetchedAt') >= json_extract(tokens.meta, '$.fetchedAt')
             AND NOT (json_extract(tokens.meta, '$.status') = 'available' AND json_extract(excluded.meta, '$.status') != 'available')`,
-          ).bind(id, JSON.stringify(meta), now),
-        );
-      }
+        ).bind(id, JSON.stringify(meta), now, newImage ? 0 : 1);
+      });
       // Each token has its own row/upsert. A single round trip, at most 30 statements.
       await env.DB.batch(writes);
     }
@@ -233,9 +254,12 @@ export async function getTokens(
         source: "geckoterminal",
         fetchedAt: 0,
       };
+      const { imageUrl: image, ...fields } = output;
+      const imageUrl = validTokenImageUri(image);
       return {
         id,
-        ...output,
+        ...fields,
+        ...(imageUrl ? { imageUrl } : {}),
         stale:
           meta?.status === "available" && now - meta.fetchedAt >= TOKEN_TTL,
       };

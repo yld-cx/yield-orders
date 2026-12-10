@@ -109,6 +109,9 @@ test("canonical redirect, server metadata and OG without wallet or RPC", async (
   expect(await page.text()).toContain(`https://yld.cx/market/base/${key}/og`);
   const csp = page.headers()["content-security-policy"];
   expect(csp).toContain("nonce-");
+  const imageSources = csp.split("; ").find((d) => d.startsWith("img-src "))!;
+  expect(imageSources.split(" ")).toContain("https://ipfs.io");
+  expect(imageSources.split(" ")).not.toContain("https:");
   const scripts = csp.split("; ").find((d) => d.startsWith("script-src"))!;
   expect(scripts).not.toContain("unsafe-inline");
   expect(csp).toContain("style-src 'self' 'unsafe-inline'");

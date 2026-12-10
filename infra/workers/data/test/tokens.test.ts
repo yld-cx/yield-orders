@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.ts";
 import {
-  getTokens,
+  getTokens as readTokens,
   normalizeUpstream,
   TOKEN_TTL,
   tokenRequest,
@@ -15,7 +15,9 @@ import {
   environment,
   fetchJson,
   gecko,
+  tokenRpcResponse,
 } from "./helpers.ts";
+import type { Env } from "../src/shared.ts";
 
 const params = (addresses = A) =>
   new URLSearchParams({ chainId: "8453", addresses });
@@ -38,6 +40,22 @@ const providerFailures: Record<string, typeof fetch> = {
     errors: [{ detail: "unavailable" }],
   }),
 };
+
+function withRevertedMetadata(fetcher: typeof fetch): typeof fetch {
+  return async (input, init) =>
+    new URL(String(input)).hostname.endsWith(".rpc.test")
+      ? tokenRpcResponse(init)
+      : fetcher(input, init);
+}
+
+function getTokens(
+  params: URLSearchParams,
+  env: Env,
+  fetcher: typeof fetch,
+  now?: number,
+) {
+  return readTokens(params, env, withRevertedMetadata(fetcher), now);
+}
 
 test("fresh token responses from D1 and both providers are cacheable with CORS", async (t) => {
   const env = { ...environment(), COINGECKO_API_KEY: "test-demo-key" };
@@ -78,7 +96,8 @@ test("fresh token responses from D1 and both providers are cacheable with CORS",
 test("partial, unknown, and unavailable HTTP 200 results use no-store", async (t) => {
   const env = environment();
   t.mock.method(console, "log", () => {});
-  const fetcher = t.mock.method(globalThis, "fetch", fetchJson(gecko()));
+  const fetcher = t.mock.fn(fetchJson(gecko()));
+  t.mock.method(globalThis, "fetch", withRevertedMetadata(fetcher));
   const partial = await worker.fetch(requestTokens(`${A},${B}`), env);
   assert.equal(partial.status, 200);
   assert.equal(partial.headers.get("cache-control"), "no-store");
@@ -97,11 +116,8 @@ test("failed refreshes use no-store during the refresh and D1 retry backoff", as
   await getTokens(params(), env, fetchJson(gecko()), 100);
   t.mock.method(Date, "now", () => (100 + TOKEN_TTL) * 1000);
   t.mock.method(console, "log", () => {});
-  const fetcher = t.mock.method(
-    globalThis,
-    "fetch",
-    providerFailures["HTTP 200 with errors"]!,
-  );
+  const fetcher = t.mock.fn(providerFailures["HTTP 200 with errors"]!);
+  t.mock.method(globalThis, "fetch", withRevertedMetadata(fetcher));
 
   for (const upstream of ["unavailable", "cache"]) {
     const response = await worker.fetch(requestTokens(), env);

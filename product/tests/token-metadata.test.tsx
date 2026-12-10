@@ -10,9 +10,12 @@ import {
 } from "@/lib/token-metadata";
 import { tokenMetadataOptions } from "@/hooks/use-token-metadata";
 import { TokenIcon, tokenIconFallback } from "@/components/markets/token-icon";
+import { contentSecurityPolicy } from "@/lib/csp";
 const network = "eip155:8453";
 const a = "0x1111111111111111111111111111111111111111";
 const b = "0x2222222222222222222222222222222222222222";
+const cid = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3fud2h3zzgktwvyz2npajnorq";
+const ipfsImage = `ipfs://${cid}/logo.png`;
 const meta = {
   chainId: 8453,
   address: a,
@@ -184,6 +187,42 @@ describe("token selection and images", () => {
     );
     expect(fallback).toContain('src="/token.svg"');
     expect(fallback).toContain('width="24" height="24"');
+  });
+  it("preserves IPFS metadata for unlisted tokens and renders the gateway URL directly", () => {
+    const token = compactToken(
+      { ...meta, status: "unknown", imageUrl: ipfsImage },
+      network,
+    )!;
+    expect(token.imageUrl).toBe(ipfsImage);
+    const [selected] = selectorTokens([{ network, address: a }], [], [token]);
+    expect(selected.imageUrl).toBe(ipfsImage);
+    const markup = renderToStaticMarkup(<TokenIcon token={selected} />);
+    expect(markup).toContain(`src="https://ipfs.io/ipfs/${cid}/logo.png"`);
+    expect(markup).not.toContain("/_next/image");
+    const imgSrc = contentSecurityPolicy("test", [])
+      .split("; ")
+      .find((directive) => directive.startsWith("img-src "));
+    expect(imgSrc?.split(" ")).toEqual([
+      "img-src",
+      "'self'",
+      "data:",
+      "blob:",
+      "https://coin-images.coingecko.com",
+      "https://assets.coingecko.com",
+      "https://assets.geckoterminal.com",
+      "https://ipfs.io",
+    ]);
+  });
+  it.each([
+    "javascript:alert(1)",
+    "ipfs://invalid-cid/logo.png",
+    `ipfs://${cid}/../logo.png`,
+    "https://127.0.0.1/logo.png",
+    "https://images.example.com/logo.png",
+  ])("renders the placeholder for invalid image URI %s", (imageUrl) => {
+    expect(
+      renderToStaticMarkup(<TokenIcon token={{ symbol: "ONE", imageUrl }} />),
+    ).toContain('src="/token.svg"');
   });
   it("stops retrying when the fallback also fails", () => {
     let source = "https://coin-images.coingecko.com/token.png";

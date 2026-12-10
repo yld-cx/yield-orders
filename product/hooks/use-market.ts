@@ -37,10 +37,10 @@ function resolveToken(onchain: Token, remote?: TokenMetadata): Token {
               ? onchain.symbol
               : remote.symbol,
           name: remote.name === "Token" ? onchain.name : remote.name,
-          imageUrl: remote.imageUrl,
           priceUsd: remote.priceUsd,
         }
       : {}),
+    imageUrl: remote?.imageUrl ?? onchain.imageUrl,
     listed: !!registry.getToken(onchain.network, onchain.address),
   };
 }

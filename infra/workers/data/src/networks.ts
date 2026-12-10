@@ -1,7 +1,11 @@
 import manifest from "@yld-cx/ethereum-protocol/deployments/config.json" with { type: "json" };
 import { mainnet, base, robinhood } from "viem/chains";
-import type { Chain } from "viem";
-import { rpcUrls, type NetworkName } from "../../rpc.ts";
+import { createPublicClient, fallback, http, type Chain } from "viem";
+import {
+  createRpcFallbackTransport,
+  rpcUrls,
+  type NetworkName,
+} from "../../rpc.ts";
 import { address, integer, type Env, HttpError } from "./shared.ts";
 
 // Operational defaults only. Chain IDs and contract addresses come from the package.
@@ -50,6 +54,20 @@ export type Network = SupportedNetwork & {
   confirmations: number;
   rpcUrls: readonly string[];
 };
+
+export function rpcClientFor(
+  network: Pick<Network, "chain" | "rpcUrls">,
+  options: Parameters<typeof createRpcFallbackTransport>[2],
+) {
+  return createPublicClient({
+    chain: network.chain,
+    transport: createRpcFallbackTransport(
+      { http, fallback },
+      network.rpcUrls,
+      options,
+    ),
+  });
+}
 
 export function networkFor(value: string | null): SupportedNetwork {
   if (value === null) throw new HttpError(400, "chainId is required");
