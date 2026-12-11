@@ -7,7 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "setup": "npm audit --audit-level=high && npm ci",
+    "setup": "npm audit --audit-level=high && npm ci --prefix ../../../product && npm ci --prefix ../../../skills && npm run build --prefix ../../../skills && npm ci",
     "dev": "wrangler dev --test-scheduled",
     "typecheck": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts test/*.test.mjs",
@@ -20,14 +20,16 @@
   },
   "dependencies": {
     "@yld-cx/ethereum-protocol": "0.4.1",
+    "@yld-cx/sdk": "file:../../../product/packages/sdk",
+    "@yld-cx/skills": "file:../../../skills",
     "viem": "2.57.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261110.1",
+    "@cloudflare/workers-types": "5.20261129.1",
     "@types/node": "^24.0.0",
     "prettier": "3.9.10",
     "typescript": "6.0.3",
-    "wrangler": "4.160.1"
+    "wrangler": "4.170.0"
   },
   "overrides": {
     "ws": "8.23.1"

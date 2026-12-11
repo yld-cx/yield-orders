@@ -1,8 +1,15 @@
 import { getTokens } from "./tokens.ts";
+import { getTokenImage } from "./token-images.ts";
 import { getEvents } from "./events.ts";
 import { canonicalTicks, getTicks, tickQuery } from "./ticks.ts";
 import { synchronize } from "./sync.ts";
-import { errorKind, HttpError, log, type Env } from "./shared.ts";
+import {
+  errorKind,
+  HttpError,
+  log,
+  validateParams,
+  type Env,
+} from "./shared.ts";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -34,6 +41,10 @@ export default {
     }
     try {
       const url = new URL(request.url);
+      if (url.pathname.startsWith("/image/")) {
+        validateParams(url.searchParams, []);
+        return await getTokenImage(url.pathname.slice("/image/".length), env);
+      }
       if (url.pathname === "/tokens") {
         const result = await getTokens(url.searchParams, env);
         // Preserve usable stale data and represent unavailable entries explicitly.

@@ -23,6 +23,7 @@ export function tokenMetadataOptions(network: NetworkSlug, address: string) {
       return token.status !== "available" && previous?.status === "available"
         ? {
             ...previous,
+            imageUrl: token.imageUrl ?? previous.imageUrl,
             stale: true,
             retryAfter: Math.floor(Date.now() / 1000) + 300,
           }

@@ -4,7 +4,7 @@ import { masterCopyCall, safeRpc, testMain } from "../fixtures/safe-rpc";
 import { readFileSync } from "node:fs";
 import { test, expect, type Page, type Route } from "@playwright/test";
 import yieldList from "../../public/yieldlist.json" with { type: "json" };
-import { tokenFixture } from "./token-fixtures";
+import { tokenFixture, tokenPng } from "./token-fixtures";
 import {
   decodePlayStrategy,
   PLAY_STRATEGIES,
@@ -4805,70 +4805,97 @@ test("Multiply shows a ticker skeleton until token metadata is ready", async ({
   }
 });
 
-test("home keeps complete row skeletons until metadata and images are ready", async ({
-  page,
-}) => {
-  let releaseMetadata!: () => void;
-  let releaseImage!: () => void;
-  const metadataReady = new Promise<void>((resolve) => {
-    releaseMetadata = resolve;
-  });
-  const imageReady = new Promise<void>((resolve) => {
-    releaseImage = resolve;
-  });
-  const imageUrl = "https://coin-images.coingecko.com/test-token.png";
-  const [imageAddress] = configuredPairs[0].split(":");
-  await page.route(metadataRoute, async (route) => {
-    await metadataReady;
-    const params = new URL(route.request().url()).searchParams;
-    await route.fulfill({
-      json: {
-        tokens: params
-          .get("addresses")!
-          .split(",")
-          .map((address) => ({
-            chainId: Number(params.get("chainId")),
-            address,
-            status: "available",
-            ...tokenFixture(address),
-            imageUrl: address === imageAddress ? imageUrl : undefined,
-          })),
-      },
+for (const fails of [false, true]) {
+  test(`home keeps complete row skeletons until metadata and ${fails ? "failed CDN" : "CDN"} images are ready`, async ({
+    page,
+  }) => {
+    let releaseMetadata!: () => void;
+    let releaseImage!: () => void;
+    let notifyImageRequested!: () => void;
+    const metadataReady = new Promise<void>((resolve) => {
+      releaseMetadata = resolve;
     });
-  });
-  await page.route(imageUrl, async (route) => {
-    await imageReady;
-    await route.fulfill({
-      contentType: "image/svg+xml",
-      body: '<svg xmlns="http://www.w3.org/2000/svg" width="34" height="34"><circle cx="17" cy="17" r="17" fill="gold"/></svg>',
+    const imageReady = new Promise<void>((resolve) => {
+      releaseImage = resolve;
     });
+    const imageRequested = new Promise<void>((resolve) => {
+      notifyImageRequested = resolve;
+    });
+    const [imageAddress] = configuredPairs[0].split(":");
+    const imageUrl = `https://md.yld.cx/image/8453:${imageAddress}`;
+    const cdnUrl = `https://cdn.yld.cx/8453:${imageAddress}.png`;
+    await page.route(metadataRoute, async (route) => {
+      await metadataReady;
+      const params = new URL(route.request().url()).searchParams;
+      await route.fulfill({
+        json: {
+          tokens: params
+            .get("addresses")!
+            .split(",")
+            .map((address) => ({
+              chainId: Number(params.get("chainId")),
+              address,
+              status: "available",
+              ...tokenFixture(address),
+              imageUrl: address === imageAddress ? imageUrl : undefined,
+            })),
+        },
+      });
+    });
+    // Playwright routes skip redirected requests. Intercept both hops in Chromium.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Fetch.enable", {
+      patterns: [{ urlPattern: imageUrl }, { urlPattern: cdnUrl }],
+    });
+    cdp.on("Fetch.requestPaused", async ({ request, requestId }) => {
+      if (request.url === imageUrl) {
+        await cdp.send("Fetch.fulfillRequest", {
+          requestId,
+          responseCode: 301,
+          responseHeaders: [{ name: "Location", value: cdnUrl }],
+        });
+      } else {
+        notifyImageRequested();
+        await imageReady;
+        await cdp.send("Fetch.fulfillRequest", {
+          requestId,
+          responseCode: fails ? 404 : 200,
+          responseHeaders: [{ name: "Content-Type", value: "image/png" }],
+          body: fails ? "" : tokenPng,
+        });
+      }
+    });
+    try {
+      await page.goto("/");
+      const row = page.locator(
+        `tr[data-market-key="eip155:8453/${configuredPairs[0]}"]`,
+      );
+      const link = page.locator(`a[href="/market/base/${configuredPairs[0]}"]`);
+      await expect(row).toBeAttached();
+      await expect(link).toHaveCount(0);
+      await expect(row.locator("img")).toHaveCount(0);
+      await expect(row.locator('[data-slot="skeleton"]')).toHaveCount(6);
+      const before = await row.boundingBox();
+      releaseMetadata();
+      await imageRequested;
+      await expect(link).toHaveCount(0);
+      await expect(row.locator('[data-slot="skeleton"]')).toHaveCount(6);
+      expect(await row.boundingBox()).toEqual(before);
+      releaseImage();
+      await expect(link).toBeVisible();
+      const image = link
+        .locator(`img[src="${fails ? "/token.svg" : imageUrl}"]`)
+        .first();
+      await expect(image).toHaveCSS("opacity", "1");
+      await expect(link.locator('img[src="/token.svg"]')).toHaveCount(
+        fails ? 2 : 1,
+      );
+      await expect(row.locator('[data-slot="skeleton"]')).toHaveCount(0);
+      expect(await row.boundingBox()).toEqual(before);
+    } finally {
+      releaseMetadata();
+      releaseImage();
+      await cdp.detach();
+    }
   });
-  try {
-    await page.goto("/");
-    const row = page.locator(
-      `tr[data-market-key="eip155:8453/${configuredPairs[0]}"]`,
-    );
-    const link = page.locator(`a[href="/market/base/${configuredPairs[0]}"]`);
-    await expect(row).toBeAttached();
-    await expect(link).toHaveCount(0);
-    await expect(row.locator("img")).toHaveCount(0);
-    await expect(row.locator('[data-slot="skeleton"]')).toHaveCount(6);
-    const before = await row.boundingBox();
-    const imageRequested = page.waitForRequest(imageUrl);
-    releaseMetadata();
-    await imageRequested;
-    await expect(link).toHaveCount(0);
-    await expect(row.locator('[data-slot="skeleton"]')).toHaveCount(6);
-    expect(await row.boundingBox()).toEqual(before);
-    releaseImage();
-    await expect(link).toBeVisible();
-    const image = link.locator(`img[src="${imageUrl}"]`);
-    await expect(image).toHaveCSS("opacity", "1");
-    await expect(link.locator('img[src="/token.svg"]')).toHaveCount(1);
-    await expect(row.locator('[data-slot="skeleton"]')).toHaveCount(0);
-    expect(await row.boundingBox()).toEqual(before);
-  } finally {
-    releaseMetadata();
-    releaseImage();
-  }
-});
+}

@@ -78,7 +78,8 @@ test("fresh token responses from D1 and both providers are cacheable with CORS",
 test("partial, unknown, and unavailable HTTP 200 results use no-store", async (t) => {
   const env = environment();
   t.mock.method(console, "log", () => {});
-  const fetcher = t.mock.method(globalThis, "fetch", fetchJson(gecko()));
+  const fetcher = t.mock.fn(fetchJson(gecko()));
+  t.mock.method(globalThis, "fetch", fetcher);
   const partial = await worker.fetch(requestTokens(`${A},${B}`), env);
   assert.equal(partial.status, 200);
   assert.equal(partial.headers.get("cache-control"), "no-store");
@@ -97,11 +98,8 @@ test("failed refreshes use no-store during the refresh and D1 retry backoff", as
   await getTokens(params(), env, fetchJson(gecko()), 100);
   t.mock.method(Date, "now", () => (100 + TOKEN_TTL) * 1000);
   t.mock.method(console, "log", () => {});
-  const fetcher = t.mock.method(
-    globalThis,
-    "fetch",
-    providerFailures["HTTP 200 with errors"]!,
-  );
+  const fetcher = t.mock.fn(providerFailures["HTTP 200 with errors"]!);
+  t.mock.method(globalThis, "fetch", fetcher);
 
   for (const upstream of ["unavailable", "cache"]) {
     const response = await worker.fetch(requestTokens(), env);
@@ -187,13 +185,14 @@ test("GeckoTerminal failures fall back to authenticated CoinGecko and cache norm
       };
       const result = await getTokens(params(`${A},${B}`), env, fetcher, 100);
       assert.equal(signals.length, 2);
-      assert.notEqual(signals[0], signals[1]);
+      assert.equal(signals[0], signals[1]);
       assert.equal(result.upstream, "ok");
       assert.deepEqual(
         result.tokens,
         [...normalizeUpstream(payload, 8453, 100).values()].map((meta) => ({
           id: `8453:${meta.address}`,
           ...meta,
+          imageUrl: `https://md.yld.cx/image/8453:${meta.address}`,
           stale: false,
         })),
       );
@@ -239,6 +238,7 @@ test("both providers failing preserves stale snapshots and the existing failure 
         id: `8453:${B}`,
         chainId: 8453,
         address: B,
+        imageUrl: `https://md.yld.cx/image/8453:${B}`,
         source: "geckoterminal",
         status: "unavailable",
         fetchedAt: expiredAt,
@@ -378,6 +378,36 @@ test("unknown tokens and partial responses receive negative caching", async () =
     3700,
   );
   assert.equal(recovered.tokens[0]!.status, "available");
+});
+
+test("/tokens returns deterministic image endpoints and stores only original URLs without image requests", async () => {
+  const db = new TestDatabase();
+  const env = environment(db);
+  const requests: string[] = [];
+  const first = await getTokens(
+    params(`${A.toUpperCase().replace("0X", "0x")},${B},${C}`),
+    env,
+    async (input) => {
+      requests.push(new URL(String(input)).hostname);
+      return Response.json({
+        data: [...gecko([A]).data, ...gecko([B], { image_url: null }).data],
+      });
+    },
+    100,
+  );
+  assert.deepEqual(requests, ["api.geckoterminal.com"]);
+  assert.deepEqual(
+    first.tokens.map((token) => token.imageUrl),
+    [A, B, C].map((token) => `https://md.yld.cx/image/8453:${token}`),
+  );
+  assert.deepEqual(
+    db
+      .rows(
+        "SELECT json_extract(meta, '$.imageUrl') AS image FROM tokens ORDER BY id",
+      )
+      .map((row) => row.image),
+    ["https://example.com/token.png", null, null],
+  );
 });
 
 test("failed seven-day refresh preserves the complete stale snapshot and suppresses retries", async () => {

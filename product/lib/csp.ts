@@ -1,5 +1,14 @@
-import { MCP_ORIGIN, METADATA_ORIGIN } from "./endpoints";
-import { TOKEN_IMAGE_ORIGINS } from "./token-metadata";
+import {
+  MCP_ORIGIN,
+  METADATA_ORIGIN,
+  TOKEN_CDN_ORIGIN,
+} from "@yld-cx/sdk/endpoints";
+
+export const TOKEN_IMAGE_ORIGINS: readonly string[] = [
+  METADATA_ORIGIN,
+  TOKEN_CDN_ORIGIN,
+];
+
 const walletConnections = [
   "https://rpc.walletconnect.com",
   "https://relay.walletconnect.com",

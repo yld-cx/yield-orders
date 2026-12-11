@@ -1,30 +1,18 @@
 import type { NetworkId, TokenReference } from "@yld-cx/sdk";
+import { METADATA_ORIGIN } from "@yld-cx/sdk/endpoints";
 import { getNetwork } from "@yld-cx/sdk/ethereum";
 import { metadataUsdPrice, referenceMetadataPath } from "@yld-cx/sdk/uniswap";
+import { httpsContentUrl } from "@yld-cx/sdk/token-image";
 import { isAddress } from "viem";
-import { METADATA_ORIGIN } from "./endpoints";
+import { TOKEN_IMAGE_ORIGINS } from "./csp";
 
-// GeckoTerminal token logos are served by these image CDNs. Keep server fetches
-// and browser CSP aligned; untrusted hosts always use the universal fallback.
-export const TOKEN_IMAGE_ORIGINS = [
-  "https://coin-images.coingecko.com",
-  "https://assets.coingecko.com",
-  "https://assets.geckoterminal.com",
-];
+const FETCH_TIMEOUT = 8_000;
+
 export function tokenImageUrl(value: unknown): string | undefined {
-  if (typeof value !== "string" || value.length > 2048) return;
-  try {
-    const url = new URL(value);
-    if (
-      TOKEN_IMAGE_ORIGINS.includes(url.origin) &&
-      !url.username &&
-      !url.password
-    )
-      return url.href;
-  } catch {
-    /* Missing or invalid image. */
-  }
+  const url = httpsContentUrl(value);
+  if (url && TOKEN_IMAGE_ORIGINS.includes(url.origin)) return url.href;
 }
+
 export interface TokenMetadata extends TokenReference {
   symbol: string;
   name: string;
@@ -104,7 +92,7 @@ export async function fetchTokenMetadata(
         try {
           const response = await fetcher(
             `${endpoint}${referenceMetadataPath(chainId, group)}`,
-            { signal: AbortSignal.timeout(6000), cache: "no-store" },
+            { signal: AbortSignal.timeout(FETCH_TIMEOUT), cache: "no-store" },
           );
           if (!response.ok) throw new Error("Metadata unavailable");
           const body = (await response.json()) as { tokens?: unknown[] };
@@ -180,21 +168,23 @@ export function selectorTokens(
 ): TokenMetadata[] {
   const result = new Map<string, TokenMetadata>();
   for (const token of [
-    ...configured.map(
-      (ref) =>
-        metadata.find(
-          (t) =>
-            t.network === ref.network &&
-            t.address.toLowerCase() === ref.address.toLowerCase() &&
-            t.status === "available",
-        ) ??
+    ...configured.map((ref) => {
+      const matches = (t: TokenMetadata) =>
+        t.network === ref.network &&
+        t.address.toLowerCase() === ref.address.toLowerCase();
+      const current = metadata.find(
+        (t) => t.status === "available" && matches(t),
+      );
+      if (current) return current;
+      const token =
         discovered.find(
           (t) =>
             t.network === ref.network &&
             t.address === ref.address.toLowerCase(),
-        ) ??
-        fallbackToken(ref.network, ref.address),
-    ),
+        ) ?? fallbackToken(ref.network, ref.address);
+      const imageUrl = metadata.find(matches)?.imageUrl;
+      return imageUrl ? { ...token, imageUrl } : token;
+    }),
     ...discovered,
   ]) {
     const key = `${token.network}/${token.address.toLowerCase()}`;

@@ -21,6 +21,8 @@ export function TokenIcon({
     [src],
   );
   return (
+    // Load token images directly from their origin.
+    // eslint-disable-next-line @next/next/no-img-element
     <img
       key={src}
       ref={imageRef}

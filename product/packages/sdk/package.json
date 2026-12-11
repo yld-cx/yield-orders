@@ -8,6 +8,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./endpoints": {
+      "types": "./dist/endpoints.d.ts",
+      "default": "./dist/endpoints.js"
+    },
     "./ethereum": {
       "types": "./dist/ethereum/index.d.ts",
       "default": "./dist/ethereum/index.js"
@@ -23,6 +27,10 @@
     "./safe": {
       "types": "./dist/safe/index.d.ts",
       "default": "./dist/safe/index.js"
+    },
+    "./token-image": {
+      "types": "./dist/token-image.d.ts",
+      "default": "./dist/token-image.js"
     },
     "./uniswap": {
       "types": "./dist/uniswap/index.d.ts",

@@ -154,3 +154,17 @@ test("deployment config accepts JSONC comments and trailing commas without damag
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("the data worker keeps Workers Cache and binds the CDN bucket and Images", () => {
+  const config = readConfig(
+    fileURLToPath(new URL("../wrangler.jsonc", import.meta.url)),
+  );
+  assert.deepEqual(config.cache, { enabled: true });
+  assert.deepEqual(config.r2_buckets, [
+    { binding: "CDN", bucket_name: "yld-cdn" },
+  ]);
+  assert.deepEqual(config.images, {
+    binding: "IMAGES",
+    url_transformations: { enabled: false },
+  });
+});

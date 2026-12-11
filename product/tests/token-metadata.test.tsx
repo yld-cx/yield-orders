@@ -10,9 +10,12 @@ import {
 } from "@/lib/token-metadata";
 import { tokenMetadataOptions } from "@/hooks/use-token-metadata";
 import { TokenIcon, tokenIconFallback } from "@/components/markets/token-icon";
+import { contentSecurityPolicy } from "@/lib/csp";
 const network = "eip155:8453";
 const a = "0x1111111111111111111111111111111111111111";
 const b = "0x2222222222222222222222222222222222222222";
+const imageEndpoint = `https://md.yld.cx/image/8453:${a}`;
+const cdnImage = `https://cdn.yld.cx/8453:${a}.png`;
 const meta = {
   chainId: 8453,
   address: a,
@@ -22,6 +25,7 @@ const meta = {
   geckoTerminal: { attributes: { price_usd: "10.50", decimals: 7 } },
 };
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -35,6 +39,7 @@ describe("Worker token loading", () => {
     async ({ browser, proxy, endpoint }) => {
       vi.stubEnv("NEXT_PUBLIC_METADATA_PROXY", proxy);
       if (browser) vi.stubGlobal("window", {});
+      const timeout = vi.spyOn(AbortSignal, "timeout");
       const fetcher = vi
         .fn()
         .mockResolvedValue(Response.json({ tokens: [meta] }));
@@ -44,6 +49,7 @@ describe("Worker token loading", () => {
       expect(fetcher.mock.calls[0][0]).toBe(
         `${endpoint}/tokens?${new URLSearchParams({ addresses: a, chainId: "8453" })}`,
       );
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(8_000);
     },
   );
   it("batches at most 30 unique addresses and omits invalid input", async () => {
@@ -173,7 +179,7 @@ describe("token selection and images", () => {
     expect(tokens.every((t) => !("decimals" in t))).toBe(true);
   });
   it("renders remote metadata images and the universal fallback with unchanged dimensions", () => {
-    const imageUrl = "https://coin-images.coingecko.com/token.png";
+    const imageUrl = cdnImage;
     expect(
       renderToStaticMarkup(
         <TokenIcon token={{ symbol: "ONE", imageUrl }} size={24} />,
@@ -185,8 +191,43 @@ describe("token selection and images", () => {
     expect(fallback).toContain('src="/token.svg"');
     expect(fallback).toContain('width="24" height="24"');
   });
+  it("preserves Worker image endpoints for unlisted tokens and allows only the Worker and CDN origins", () => {
+    const token = compactToken(
+      { ...meta, status: "unknown", imageUrl: imageEndpoint },
+      network,
+    )!;
+    expect(token.imageUrl).toBe(imageEndpoint);
+    const [selected] = selectorTokens([{ network, address: a }], [], [token]);
+    expect(selected.imageUrl).toBe(imageEndpoint);
+    const markup = renderToStaticMarkup(<TokenIcon token={selected} />);
+    expect(markup).toContain(`src="${imageEndpoint}"`);
+    expect(markup).not.toContain("/_next/image");
+    const imgSrc = contentSecurityPolicy("test", [])
+      .split("; ")
+      .find((directive) => directive.startsWith("img-src "));
+    expect(imgSrc?.split(" ")).toEqual([
+      "img-src",
+      "'self'",
+      "data:",
+      "blob:",
+      "https://md.yld.cx",
+      "https://cdn.yld.cx",
+    ]);
+  });
+  it.each([
+    "javascript:alert(1)",
+    "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3fud2h3zzgktwvyz2npajnorq/logo.png",
+    "https://ipfs.io/ipfs/test/logo.png",
+    "https://coin-images.coingecko.com/logo.png",
+    "https://127.0.0.1/logo.png",
+    "https://images.example.com/logo.png",
+  ])("renders the placeholder for invalid image URI %s", (imageUrl) => {
+    expect(
+      renderToStaticMarkup(<TokenIcon token={{ symbol: "ONE", imageUrl }} />),
+    ).toContain('src="/token.svg"');
+  });
   it("stops retrying when the fallback also fails", () => {
-    let source = "https://coin-images.coingecko.com/token.png";
+    let source = imageEndpoint;
     const set = vi.fn((value: string) => {
       source = value;
     });

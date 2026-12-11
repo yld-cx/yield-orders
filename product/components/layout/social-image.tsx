@@ -1,65 +1,56 @@
 /* eslint-disable @next/next/no-img-element -- ImageResponse renders embedded image data, not a browser page. */
-import type { Token } from "@yld-cx/sdk";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import sharp from "sharp";
+import { isAddress } from "viem";
 import {
   socialImageColors,
   socialImageFrame,
   socialImageNetworkStyle,
   socialImageWordmarkStyle,
 } from "@/lib/social-preview";
-import { tokenImageUrl } from "@/lib/token-metadata";
+import {
+  readTokenPng,
+  TOKEN_IMAGE_MAX_BYTES,
+  tokenImageCdnUrl,
+  tokenImageEndpoint,
+  tokenImageId,
+} from "@yld-cx/sdk/token-image";
+
+const FETCH_TIMEOUT = 8_000;
 
 export async function tokenLogoData(
-  token: Pick<Token, "imageUrl">,
+  chainId: number,
+  address: string,
 ): Promise<string> {
   const fallback = async () =>
     `data:image/svg+xml;base64,${(await readFile(path.join(process.cwd(), "public/token.svg"))).toString("base64")}`;
-  const url = tokenImageUrl(token.imageUrl);
-  if (!url) return fallback();
+  if (
+    !Number.isSafeInteger(chainId) ||
+    chainId < 1 ||
+    !isAddress(address, { strict: false })
+  )
+    return fallback();
   try {
-    const response = await fetch(url, {
-      redirect: "error",
-      signal: AbortSignal.timeout(3000),
+    const id = tokenImageId(chainId, address);
+    const cdn = tokenImageCdnUrl(id);
+    const signal = AbortSignal.timeout(FETCH_TIMEOUT);
+    const redirect = await fetch(tokenImageEndpoint(id), {
+      redirect: "manual",
+      signal,
       cache: "no-store",
     });
-    if (
-      !response.ok ||
-      !/^image\/(png|jpeg|webp|gif|avif|svg\+xml)(;|$)/i.test(
-        response.headers.get("content-type") ?? "",
-      )
-    ) {
-      await response.body?.cancel();
-      throw new Error("Invalid image");
-    }
-    const limit = 2 * 1024 * 1024;
-    if (Number(response.headers.get("content-length")) > limit) {
-      await response.body?.cancel();
-      throw new Error("Image too large");
-    }
-    const reader = response.body?.getReader();
-    if (!reader) throw new Error("Missing image");
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > limit) throw new Error("Image too large");
-        chunks.push(value);
-      }
-    } finally {
-      await reader.cancel();
-    }
-    const bytes = Buffer.concat(chunks);
-    // Rasterize all remote formats and bound decoded pixels before embedding.
-    const png = await sharp(bytes, { limitInputPixels: 16_000_000 })
-      .resize(140, 140, { fit: "inside", withoutEnlargement: true })
-      .png()
-      .toBuffer();
-    return `data:image/png;base64,${png.toString("base64")}`;
+    await redirect.body?.cancel();
+    if (redirect.status !== 301 || redirect.headers.get("location") !== cdn)
+      return fallback();
+
+    signal.throwIfAborted();
+    const response = await fetch(cdn, {
+      redirect: "error",
+      signal,
+      cache: "no-store",
+    });
+    const png = await readTokenPng(response, TOKEN_IMAGE_MAX_BYTES);
+    return `data:image/png;base64,${Buffer.from(png).toString("base64")}`;
   } catch {
     return fallback();
   }

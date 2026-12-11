@@ -58,7 +58,7 @@ describe("token discovery API", () => {
           address,
           symbol: "ONE",
           name: "Token One",
-          imageUrl: meta.imageUrl,
+          imageUrl: `https://md.yld.cx/image/${chainId}:${address}`,
           coingeckoCoinId: meta.coingeckoCoinId,
         },
       ]);

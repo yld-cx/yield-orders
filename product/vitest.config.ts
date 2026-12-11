@@ -11,6 +11,9 @@ export default defineConfig({
         new URL("./packages/ui/src", import.meta.url),
       ),
       "@": fileURLToPath(new URL(".", import.meta.url)),
+      "@yld-cx/sdk/endpoints": fileURLToPath(
+        new URL("./packages/sdk/src/endpoints.ts", import.meta.url),
+      ),
       "@yld-cx/sdk/ethereum/rpc": fileURLToPath(
         new URL("./packages/sdk/src/ethereum/rpc.ts", import.meta.url),
       ),
@@ -19,6 +22,9 @@ export default defineConfig({
       ),
       "@yld-cx/sdk/safe": fileURLToPath(
         new URL("./packages/sdk/src/safe/index.ts", import.meta.url),
+      ),
+      "@yld-cx/sdk/token-image": fileURLToPath(
+        new URL("./packages/sdk/src/token-image.ts", import.meta.url),
       ),
       "@yld-cx/sdk/registry": fileURLToPath(
         new URL("./packages/sdk/src/registry/index.ts", import.meta.url),

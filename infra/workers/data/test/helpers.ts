@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { URL as NodeURL } from "node:url";
-import { encodeAbiParameters, encodeEventTopics, type Hex } from "viem";
+import {
+  decodeFunctionData,
+  encodeAbiParameters,
+  encodeEventTopics,
+  encodeFunctionResult,
+  multicall3Abi,
+  type Hex,
+} from "viem";
 import { abi, type EventRow, type RpcLog } from "../src/events.ts";
 import { supportedNetworks } from "../src/networks.ts";
 import type { Env } from "../src/shared.ts";
@@ -154,9 +161,17 @@ export function insertRow(db: TestDatabase, row: EventRow) {
     );
 }
 export function environment(db = new TestDatabase()): Env {
+  const unexpectedImageOperation = () => {
+    throw new Error("Unexpected image binding operation");
+  };
   // These fixtures use synthetic 1970 block times; retention is exercised separately.
   return {
     DB: db.db,
+    CDN: {
+      head: unexpectedImageOperation,
+      put: unexpectedImageOperation,
+    } as unknown as R2Bucket,
+    IMAGES: { input: unexpectedImageOperation } as unknown as ImagesBinding,
     EVENT_RETENTION_MONTHS: "0",
     RPC_URLS: JSON.stringify(
       Object.fromEntries(
@@ -232,4 +247,44 @@ export function fetchJson(value: unknown): typeof fetch {
     new Response(JSON.stringify(value), {
       headers: { "content-type": "application/json" },
     })) as typeof fetch;
+}
+
+export function tokenRpcResponse(
+  init: RequestInit | undefined,
+  results: (
+    calls: readonly { target: string; allowFailure: boolean; callData: Hex }[],
+  ) => readonly (string | undefined)[] | Response = (calls) =>
+    calls.map(() => undefined),
+) {
+  const { id, method, params } = JSON.parse(String(init?.body));
+  assert.equal(method, "eth_call");
+  assert.equal(
+    params[0].to.toLowerCase(),
+    "0xca11bde05977b3631167028862be2a173976ca11",
+  );
+  const decoded = decodeFunctionData({
+    abi: multicall3Abi,
+    data: params[0].data as Hex,
+  });
+  assert.equal(decoded.functionName, "aggregate3");
+  if (decoded.functionName !== "aggregate3")
+    throw new Error("Expected aggregate3");
+  const values = results(decoded.args[0]);
+  if (values instanceof Response) return values;
+  assert.equal(values.length, decoded.args[0].length);
+  return Response.json({
+    jsonrpc: "2.0",
+    id,
+    result: encodeFunctionResult({
+      abi: multicall3Abi,
+      functionName: "aggregate3",
+      result: values.map((uri) => ({
+        success: uri !== undefined,
+        returnData:
+          uri === undefined
+            ? "0x"
+            : encodeAbiParameters([{ type: "string" }], [uri]),
+      })),
+    }),
+  });
 }

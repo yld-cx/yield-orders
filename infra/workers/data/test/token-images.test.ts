@@ -1,0 +1,477 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { toFunctionSelector } from "viem";
+import { ipfsGatewayUrl } from "@yld-cx/sdk/token-image";
+import worker from "../src/index.ts";
+import { getTokens } from "../src/tokens.ts";
+import {
+  A,
+  B,
+  C,
+  environment,
+  gecko,
+  TestDatabase,
+  tokenRpcResponse,
+} from "./helpers.ts";
+
+const CID = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3fud2h3zzgktwvyz2npajnorq";
+const GECKO = "https://coin-images.coingecko.com/token.png";
+const IPFS = `https://ipfs.io/ipfs/${CID}`;
+const RPC = "https://primary.rpc.test/";
+const requestImage = (id = `8453:${A}`) =>
+  new Request(`https://md.yld.cx/image/${id}`);
+const key = `8453:${A}.png`;
+const redirectUrl = `https://cdn.yld.cx/${key}`;
+const png = Uint8Array.from(
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWP4f53hPwgzwBgAZ7QLVeblol4AAAAASUVORK5CYII=",
+    "base64",
+  ),
+);
+const raw = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+const pngResponse = () =>
+  new Response(png, { headers: { "content-type": "image/png" } });
+const original = () =>
+  new Response(raw, { headers: { "content-type": "image/jpeg" } });
+
+function fixture(output = async () => pngResponse()) {
+  const db = new TestDatabase();
+  const objects = new Map<string, Uint8Array>();
+  const heads: string[] = [];
+  const puts: string[] = [];
+  const inputs: Uint8Array[] = [];
+  const bucket = {
+    async head(key: string) {
+      heads.push(key);
+      return objects.has(key) ? { key } : null;
+    },
+    async put(key: string, value: Uint8Array, options: R2PutOptions) {
+      puts.push(key);
+      assert.equal((options.onlyIf as Headers).get("if-none-match"), "*");
+      assert.deepEqual(options.httpMetadata, {
+        contentType: "image/png",
+        cacheControl: "public, max-age=86400",
+      });
+      assert.equal(options.storageClass, "Standard");
+      if (objects.has(key)) return null;
+      objects.set(key, value);
+      return { key };
+    },
+  };
+  const env = {
+    ...environment(db),
+    RPC_URLS: JSON.stringify({ base: [RPC] }),
+    CDN: bucket as unknown as R2Bucket,
+    IMAGES: {
+      input(stream: ReadableStream<Uint8Array>) {
+        return {
+          transform(options: ImageTransform) {
+            assert.deepEqual(options, {
+              width: 140,
+              height: 140,
+              fit: "scale-down",
+            });
+            return {
+              async output(options: ImageOutputOptions) {
+                assert.deepEqual(options, { format: "image/png", anim: false });
+                inputs.push(
+                  new Uint8Array(await new Response(stream).arrayBuffer()),
+                );
+                const response = await output();
+                return { response: () => response };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as ImagesBinding,
+  };
+  const seed = (imageUrl: string | null) =>
+    getTokens(
+      new URLSearchParams({ chainId: "8453", addresses: A }),
+      env,
+      async () => Response.json(gecko([A], { image_url: imageUrl })),
+      100,
+    );
+  return { db, env, objects, bucket, heads, puts, inputs, seed };
+}
+
+function assertRedirect(response: Response) {
+  assert.equal(response.status, 301);
+  assert.equal(response.headers.get("location"), redirectUrl);
+  assert.equal(response.headers.get("cache-control"), "public, max-age=86400");
+}
+
+test("an existing normalized R2 key redirects with a single HEAD and skips D1, fetch and transformation", async (t) => {
+  const { db, env, objects, heads, puts, inputs } = fixture();
+  objects.set(key, png);
+  const external = t.mock.method(globalThis, "fetch", () => {
+    throw new Error("Unexpected fetch");
+  });
+  assertRedirect(
+    await worker.fetch(requestImage(`8453:0x${A.slice(2).toUpperCase()}`), env),
+  );
+  assert.deepEqual(heads, [key]);
+  assert.equal(db.requests, 0);
+  assert.equal(external.mock.callCount(), 0);
+  assert.deepEqual(puts, []);
+  assert.deepEqual(inputs, []);
+});
+
+test("rejects invalid IDs and unexpected query parameters before calling bindings or sending requests", async (t) => {
+  const { db, env, heads } = fixture();
+  const external = t.mock.method(globalThis, "fetch", () => {
+    throw new Error("Unexpected fetch");
+  });
+  for (const id of [
+    "",
+    "8453",
+    `8453:${A}:extra`,
+    `999:${A}`,
+    `08453:${A}`,
+    "8453:0x01",
+    `8453:${A}?url=x`,
+  ])
+    assert.equal((await worker.fetch(requestImage(id), env)).status, 400);
+  assert.deepEqual(heads, []);
+  assert.equal(db.requests, 0);
+  assert.equal(external.mock.callCount(), 0);
+});
+
+test("an R2 miss uses the preserved Gecko source and stores only transformed PNG before redirecting", async (t) => {
+  const { env, heads, puts, objects, inputs, seed } = fixture();
+  const metadata = await seed(GECKO);
+  assert.equal(
+    metadata.tokens[0]?.imageUrl,
+    `https://md.yld.cx/image/8453:${A}`,
+  );
+  const fetcher = t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: string, init?: RequestInit) => {
+      assert.equal(url, GECKO);
+      assert.equal(init?.redirect, "error");
+      assert.ok(init?.signal);
+      return original();
+    },
+  );
+  assertRedirect(await worker.fetch(requestImage(), env));
+  assert.deepEqual(heads, [key]);
+  assert.deepEqual(puts, [key]);
+  assert.deepEqual(inputs, [raw]);
+  assert.deepEqual(objects.get(key), png);
+  assert.equal(fetcher.mock.callCount(), 1);
+});
+
+test("onchain discovery uses one RPC for both methods, prefers tokenURI and uses the same deadline for image and metadata downloads", async (t) => {
+  const { env } = fixture();
+  const signals = new Set<AbortSignal | null | undefined>();
+  const urls: string[] = [];
+  const timeout = t.mock.method(AbortSignal, "timeout");
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: string, init?: RequestInit) => {
+      urls.push(url);
+      signals.add(init?.signal);
+      if (url === RPC)
+        return tokenRpcResponse(init, (calls) => {
+          assert.deepEqual(
+            calls.map((call) => [
+              call.target.toLowerCase(),
+              call.allowFailure,
+              call.callData,
+            ]),
+            [
+              [A, true, toFunctionSelector("tokenURI()")],
+              [A, true, toFunctionSelector("contractURI()")],
+            ],
+          );
+          return [`ipfs://${CID}/token.json`, `ipfs://${CID}/contract.json`];
+        });
+      assert.equal(init?.redirect, "error");
+      if (url === `${IPFS}/token.json`)
+        return Response.json({ image: `ipfs://${CID}/image.png` });
+      assert.equal(url, `${IPFS}/image.png`);
+      return new Response(raw, {
+        headers: { "content-type": "application/octet-stream" },
+      });
+    },
+  );
+  assertRedirect(await worker.fetch(requestImage(), env));
+  assert.deepEqual(urls, [RPC, `${IPFS}/token.json`, `${IPFS}/image.png`]);
+  assert.equal(signals.size, 1);
+  assert.ok([...signals][0]);
+  assert.deepEqual(
+    timeout.mock.calls.map((call) => call.arguments),
+    [[5_000]],
+  );
+});
+
+test("unapproved Gecko and non-IPFS onchain URLs are skipped before trying contractURI", async (t) => {
+  const { env, seed } = fixture();
+  await seed("https://unsafe.example/logo.png");
+  const fetcher = t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: string, init?: RequestInit) => {
+      if (url === RPC)
+        return tokenRpcResponse(init, () => [
+          `https://ipfs.io/ipfs/${CID}/token.json`,
+          `ipfs://${CID}/contract.json`,
+        ]);
+      if (url === `${IPFS}/contract.json`)
+        return Response.json({ image: `ipfs://${CID}/image.png` });
+      assert.equal(url, `${IPFS}/image.png`);
+      return original();
+    },
+  );
+  assertRedirect(await worker.fetch(requestImage(), env));
+  assert.deepEqual(
+    fetcher.mock.calls.map((call) => call.arguments[0]),
+    [RPC, `${IPFS}/contract.json`, `${IPFS}/image.png`],
+  );
+});
+
+test("missing tokenURI images fall back to contractURI without fetching untrusted image origins", async (t) => {
+  const { env } = fixture();
+  const fetcher = t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: string, init?: RequestInit) => {
+      if (url === RPC)
+        return tokenRpcResponse(init, () => [
+          `ipfs://${CID}/token.json`,
+          `ipfs://${CID}/contract.json`,
+        ]);
+      if (url === `${IPFS}/token.json`) return Response.json({ image: GECKO });
+      if (url === `${IPFS}/contract.json`)
+        return Response.json({ image: `ipfs://${CID}/image.png` });
+      assert.equal(url, `${IPFS}/image.png`);
+      return original();
+    },
+  );
+  assertRedirect(await worker.fetch(requestImage(), env));
+  assert.deepEqual(
+    fetcher.mock.calls.map((call) => call.arguments[0]),
+    [RPC, `${IPFS}/token.json`, `${IPFS}/contract.json`, `${IPFS}/image.png`],
+  );
+});
+
+test("concurrent conditional writes preserve the first optimized image and both requests redirect", async (t) => {
+  const { env, seed, bucket, objects, puts } = fixture();
+  await seed(GECKO);
+  t.mock.method(globalThis, "fetch", async () => original());
+  const write = bucket.put;
+  let entered = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let created = 0;
+  t.mock.method(bucket, "put", async (...args: Parameters<typeof write>) => {
+    if (++entered === 2) release();
+    await gate;
+    const result = await write(...args);
+    if (result) created++;
+    return result;
+  });
+  const results = await Promise.all([
+    worker.fetch(requestImage(), env),
+    worker.fetch(requestImage(), env),
+  ]);
+  for (const result of results) assertRedirect(result);
+  assert.deepEqual(puts, [key, key]);
+  assert.equal(created, 1);
+  assert.deepEqual(objects.get(key), png);
+});
+
+test("confirmed missing images can be cached and the global limit only applies to R2 misses", async (t) => {
+  const { db, env, objects } = fixture();
+  env.IMAGE_PROCESSING_PER_MINUTE = "1";
+  t.mock.method(Date, "now", () => 120_000);
+  const fetcher = t.mock.method(
+    globalThis,
+    "fetch",
+    async (_url: string, init?: RequestInit) => tokenRpcResponse(init),
+  );
+  const missing = await worker.fetch(requestImage(), env);
+  assert.equal(missing.status, 404);
+  assert.equal(missing.headers.get("cache-control"), "public, max-age=300");
+  const limited = await worker.fetch(requestImage(`8453:${B}`), env);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("cache-control"), "no-store");
+  assert.equal(limited.headers.get("retry-after"), "60");
+  const next = db.requests;
+  objects.set(key, png);
+  assertRedirect(await worker.fetch(requestImage(), env));
+  assert.equal(db.requests, next);
+  assert.equal(fetcher.mock.callCount(), 1);
+});
+
+test("download, binding and storage failures do not redirect or populate the response cache", async (t) => {
+  for (const failure of [
+    "redirect",
+    "timeout",
+    "rate limited",
+    "oversized header",
+    "oversized stream",
+    "transform error",
+    "oversized output",
+    "invalid PNG",
+    "oversized dimensions",
+    "store error",
+    "missing after conflict",
+  ]) {
+    await t.test(failure, async (t) => {
+      const { env, bucket, objects, seed } = fixture(async () => {
+        if (failure === "transform error") throw new Error("Transform failed");
+        if (failure === "oversized output")
+          return new Response(new Uint8Array(256 * 1024 + 1), {
+            headers: { "content-type": "image/png" },
+          });
+        if (failure === "invalid PNG")
+          return new Response(raw, {
+            headers: { "content-type": "image/png" },
+          });
+        if (failure === "oversized dimensions") {
+          const large = png.slice();
+          new DataView(large.buffer).setUint32(16, 141);
+          return new Response(large, {
+            headers: { "content-type": "image/png" },
+          });
+        }
+        return pngResponse();
+      });
+      await seed(GECKO);
+      t.mock.method(console, "log", () => {});
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (_url: string, init?: RequestInit) => {
+          assert.equal(init?.redirect, "error");
+          switch (failure) {
+            case "redirect":
+              return new Response(null, {
+                status: 301,
+                headers: { location: "https://unsafe.example/" },
+              });
+            case "timeout":
+              throw new DOMException("Timed out", "TimeoutError");
+            case "rate limited":
+              return new Response(null, { status: 429 });
+            case "oversized header":
+              return new Response(raw, {
+                headers: {
+                  "content-type": "image/png",
+                  "content-length": "3000000",
+                },
+              });
+            case "oversized stream":
+              return new Response(new Uint8Array(2 * 1024 * 1024 + 1), {
+                headers: { "content-type": "image/png" },
+              });
+            default:
+              return original();
+          }
+        },
+      );
+      if (failure === "store error")
+        t.mock.method(bucket, "put", async () => {
+          throw new Error("Storage failed");
+        });
+      if (failure === "missing after conflict")
+        t.mock.method(bucket, "put", async () => null);
+      const response = await worker.fetch(requestImage(), env);
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get("location"), null);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal(objects.size, 0);
+    });
+  }
+});
+
+test("transient onchain and IPFS metadata failures are not negatively cached", async (t) => {
+  for (const failure of ["RPC", "IPFS", "oversized metadata"]) {
+    await t.test(failure, async (t) => {
+      const { env, inputs, puts } = fixture();
+      t.mock.method(console, "log", () => {});
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, init?: RequestInit) => {
+          if (url === RPC)
+            return failure === "RPC"
+              ? new Response(null, { status: 503 })
+              : tokenRpcResponse(init, () => [
+                  `ipfs://${CID}/token.json`,
+                  undefined,
+                ]);
+          assert.equal(url, `${IPFS}/token.json`);
+          return failure === "IPFS"
+            ? new Response(null, { status: 502 })
+            : new Response(" ".repeat(64 * 1024 + 1));
+        },
+      );
+      const response = await worker.fetch(requestImage(`8453:${C}`), env);
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.deepEqual(inputs, []);
+      assert.deepEqual(puts, []);
+    });
+  }
+});
+
+test("R2 and Images binding operations each have a separate timeout", async (t) => {
+  for (const stage of ["head", "transform", "put"] as const) {
+    await t.test(stage, async (t) => {
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      const pending = () => {
+        markStarted();
+        return new Promise<never>(() => {});
+      };
+      const { env, bucket, seed, objects } = fixture(
+        stage === "transform" ? pending : undefined,
+      );
+      await seed(GECKO);
+      t.mock.method(console, "log", () => {});
+      t.mock.method(globalThis, "fetch", async () => original());
+      if (stage !== "transform") t.mock.method(bucket, stage, pending);
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const request = worker.fetch(requestImage(), env);
+      await started;
+      t.mock.timers.tick(3_000);
+      const response = await request;
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal(response.headers.get("location"), null);
+      assert.equal(objects.size, 0);
+    });
+  }
+});
+
+test("the IPFS normalizer validates complete CIDs and keeps paths on the fixed gateway", () => {
+  const v0 = "QmT5NvUtoM5nWFfrQdVrFtvGfKFmG7AHE8P34isapyhCxX";
+  const base58v1 = "zb2rhe5P4gXftAwvA4eXQ5HJwsER2owDyS9sKaQRRVQPn93bA";
+  for (const cid of [v0, CID, base58v1, CID.toUpperCase()])
+    assert.equal(
+      ipfsGatewayUrl(`ipfs://${cid}/assets/my%20logo.png`)?.href,
+      `https://ipfs.io/ipfs/${cid}/assets/my%20logo.png`,
+    );
+  for (const invalid of [
+    "bafyjunkhash",
+    CID.slice(0, -2),
+    `${CID.slice(0, -1)}z`,
+  ])
+    assert.equal(ipfsGatewayUrl(`ipfs://${invalid}/token.json`), undefined);
+  for (const path of [
+    "/%2e%2e/image.png",
+    "/a%2fb.png",
+    "/token.json?format=car",
+    "/token.json#image",
+  ])
+    assert.equal(ipfsGatewayUrl(`ipfs://${CID}${path}`), undefined);
+});
