@@ -160,6 +160,8 @@ test("the data worker keeps Workers Cache and binds the CDN bucket and Images", 
     fileURLToPath(new URL("../wrangler.jsonc", import.meta.url)),
   );
   assert.deepEqual(config.cache, { enabled: true });
+  assert.equal(config.compatibility_date, "2026-10-20");
+  assert.deepEqual(config.compatibility_flags, ["fetch_redirect_error"]);
   assert.deepEqual(config.r2_buckets, [
     { binding: "CDN", bucket_name: "yld-cdn" },
   ]);
