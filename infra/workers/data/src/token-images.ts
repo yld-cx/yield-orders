@@ -1,6 +1,6 @@
 import { parseAbi, type Address } from "viem";
 import { GECKO_IMAGE_ORIGINS } from "@yld-cx/sdk/endpoints";
-import { rpcUrls } from "../../rpc.ts";
+import { rpcErrorDetails, rpcUrls } from "../../rpc.ts";
 import {
   httpsContentUrl,
   ipfsGatewayUrl,
@@ -15,7 +15,9 @@ import {
 import { networkFor, rpcClientFor, type SupportedNetwork } from "./networks.ts";
 import {
   address,
+  errorKind,
   HttpError,
+  log,
   setting,
   takeMinutePermit,
   type Env,
@@ -30,6 +32,64 @@ const MAX_PNG_BYTES = 256 * 1024;
 const FETCH_TIMEOUT = 5_000;
 const BINDING_TIMEOUT = 3_000;
 const IMAGE_CACHE = "public, max-age=86400";
+
+type ImageStage =
+  | "r2_head"
+  | "processing_budget"
+  | "d1_metadata"
+  | "multicall"
+  | "ipfs_metadata"
+  | "image_download"
+  | "image_transform"
+  | "r2_put"
+  | "r2_verify";
+
+const imageErrorMessages = new Map([
+  ["Error", "Image processing operation failed"],
+  ["TypeError", "Fetch failed or received invalid data"],
+  ["RangeError", "Image processing value is outside the permitted range"],
+  ["TimeoutError", "Image processing operation timed out"],
+  ["AbortError", "Image processing operation aborted"],
+  ["SyntaxError", "Invalid metadata JSON"],
+  ["ContractFunctionExecutionError", "Multicall3 execution failed"],
+  ["ImagesError", "Images binding failed"],
+  ["R2Error", "R2 operation failed"],
+]);
+
+const safeImageMessages = new Set([
+  "Image binding timed out",
+  "IPFS metadata unavailable",
+  "Invalid configuration value",
+  "Invalid Multicall response",
+  "Invalid RPC URLs",
+  "Invalid source image response",
+  'Received a redirect response with redirect mode set to "error".',
+  "Response exceeds the size limit",
+  "Missing response body",
+  "Expected a PNG response",
+  "Invalid PNG header",
+  "Invalid PNG data",
+  "Image was not stored",
+]);
+
+function logImageError(tokenId: string, stage: ImageStage, error: unknown) {
+  const name = errorKind(error);
+  const summary = imageErrorMessages.get(name);
+  const detail = error instanceof Error ? error.message : "";
+  // Forward only known messages. External errors can contain bare credentials.
+  let message = summary ?? "Image processing operation failed";
+  if (safeImageMessages.has(detail)) message = detail;
+  else if (name === "TypeError" && detail.startsWith("Invalid redirect value"))
+    message = "Runtime rejected the fetch redirect mode";
+  else if (stage === "multicall") message = rpcErrorDetails(error).message;
+  log({
+    type: "token_image_error",
+    tokenId,
+    stage,
+    error: summary ? name : "UnknownError",
+    message,
+  });
+}
 
 async function withinBindingTimeout<T>(operation: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -96,6 +156,7 @@ async function discoverTokenImage(
   token: Address,
   fetcher: typeof fetch,
   signal: AbortSignal,
+  onMetadataStart: () => void,
 ): Promise<URL | undefined> {
   const client = rpcClientFor(
     {
@@ -130,6 +191,7 @@ async function discoverTokenImage(
   )
     throw first.error;
 
+  onMetadataStart();
   const seen = new Set<string>();
   let failure: unknown;
   for (const result of results) {
@@ -186,52 +248,72 @@ export async function getTokenImage(
   const id = tokenImageId(network.chainId, token);
   const key = tokenImageKey(id);
 
-  if (await withinBindingTimeout(env.CDN.head(key))) return redirectToImage(id);
+  let stage: ImageStage = "r2_head";
+  try {
+    if (await withinBindingTimeout(env.CDN.head(key)))
+      return redirectToImage(id);
 
-  const cap = setting(env.IMAGE_PROCESSING_PER_MINUTE, 20, 1, 25);
-  if (!(await takeMinutePermit(env.DB, "images:processing-budget", cap, now))) {
-    return new Response(null, {
-      status: 429,
-      headers: { "cache-control": "no-store", "retry-after": "60" },
-    });
-  }
+    stage = "processing_budget";
+    const cap = setting(env.IMAGE_PROCESSING_PER_MINUTE, 20, 1, 25);
+    if (
+      !(await takeMinutePermit(env.DB, "images:processing-budget", cap, now))
+    ) {
+      return new Response(null, {
+        status: 429,
+        headers: { "cache-control": "no-store", "retry-after": "60" },
+      });
+    }
 
-  const row = await env.DB.prepare("SELECT meta FROM tokens WHERE id = ?")
-    .bind(id)
-    .first<{ meta: string }>();
-  const gecko = httpsContentUrl(row && JSON.parse(row.meta)?.imageUrl);
-  const signal = AbortSignal.timeout(FETCH_TIMEOUT);
-  const source =
-    gecko && GECKO_IMAGE_ORIGINS.includes(gecko.origin)
-      ? gecko
-      : await discoverTokenImage(env, network, token, fetcher, signal);
-  if (!source) return imageMissing();
+    stage = "d1_metadata";
+    const row = await env.DB.prepare("SELECT meta FROM tokens WHERE id = ?")
+      .bind(id)
+      .first<{ meta: string }>();
+    const gecko = httpsContentUrl(row && JSON.parse(row.meta)?.imageUrl);
+    const signal = AbortSignal.timeout(FETCH_TIMEOUT);
+    stage = "multicall";
+    const source =
+      gecko && GECKO_IMAGE_ORIGINS.includes(gecko.origin)
+        ? gecko
+        : await discoverTokenImage(env, network, token, fetcher, signal, () => {
+            stage = "ipfs_metadata";
+          });
+    if (!source) return imageMissing();
 
-  signal.throwIfAborted();
-  const response = await fetcher(source.href, { redirect: "error", signal });
-  if (response.status === 404 || response.status === 410) {
-    await response.body?.cancel();
-    return imageMissing();
+    stage = "image_download";
+    signal.throwIfAborted();
+    const response = await fetcher(source.href, { redirect: "error", signal });
+    if (response.status === 404 || response.status === 410) {
+      await response.body?.cancel();
+      return imageMissing();
+    }
+    if (
+      !response.ok ||
+      !/^(?:image\/[\w.+-]+|application\/octet-stream)(?:;|$)/i.test(
+        response.headers.get("content-type") ?? "",
+      )
+    ) {
+      await response.body?.cancel();
+      throw new Error("Invalid source image response");
+    }
+    const original = await readBoundedBody(response, TOKEN_IMAGE_MAX_BYTES);
+    stage = "image_transform";
+    const png = await withinBindingTimeout(transformImage(env, original));
+    stage = "r2_put";
+    const stored = await withinBindingTimeout(
+      env.CDN.put(key, png, {
+        onlyIf: new Headers({ "if-none-match": "*" }),
+        httpMetadata: { contentType: "image/png", cacheControl: IMAGE_CACHE },
+        storageClass: "Standard",
+      }),
+    );
+    if (!stored) {
+      stage = "r2_verify";
+      if (!(await withinBindingTimeout(env.CDN.head(key))))
+        throw new Error("Image was not stored");
+    }
+    return redirectToImage(id);
+  } catch (error) {
+    logImageError(id, stage, error);
+    throw error;
   }
-  if (
-    !response.ok ||
-    !/^(?:image\/[\w.+-]+|application\/octet-stream)(?:;|$)/i.test(
-      response.headers.get("content-type") ?? "",
-    )
-  ) {
-    await response.body?.cancel();
-    throw new Error("Invalid source image response");
-  }
-  const original = await readBoundedBody(response, TOKEN_IMAGE_MAX_BYTES);
-  const png = await withinBindingTimeout(transformImage(env, original));
-  const stored = await withinBindingTimeout(
-    env.CDN.put(key, png, {
-      onlyIf: new Headers({ "if-none-match": "*" }),
-      httpMetadata: { contentType: "image/png", cacheControl: IMAGE_CACHE },
-      storageClass: "Standard",
-    }),
-  );
-  if (!stored && !(await withinBindingTimeout(env.CDN.head(key))))
-    throw new Error("Image was not stored");
-  return redirectToImage(id);
 }

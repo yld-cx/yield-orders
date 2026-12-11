@@ -395,14 +395,22 @@ test("transient onchain and IPFS metadata failures are not negatively cached", a
   for (const failure of ["RPC", "IPFS", "oversized metadata"]) {
     await t.test(failure, async (t) => {
       const { env, inputs, puts } = fixture();
-      t.mock.method(console, "log", () => {});
+      const logs = t.mock.method(console, "log", () => {});
       t.mock.method(
         globalThis,
         "fetch",
         async (url: string, init?: RequestInit) => {
           if (url === RPC)
             return failure === "RPC"
-              ? new Response(null, { status: 503 })
+              ? Response.json({
+                  jsonrpc: "2.0",
+                  id: JSON.parse(String(init?.body)).id,
+                  error: {
+                    code: -32603,
+                    message:
+                      "Provider https://test-user:test-password@private.rpc.test/?key=test-rpc-key rejected the request",
+                  },
+                })
               : tokenRpcResponse(init, () => [
                   `ipfs://${CID}/token.json`,
                   undefined,
@@ -416,10 +424,60 @@ test("transient onchain and IPFS metadata failures are not negatively cached", a
       const response = await worker.fetch(requestImage(`8453:${C}`), env);
       assert.equal(response.status, 503);
       assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal(logs.mock.callCount(), 1);
+      const line = String(logs.mock.calls[0]?.arguments[0]);
+      const entry = JSON.parse(line);
+      assert.equal(entry.type, "token_image_error");
+      assert.equal(entry.tokenId, `8453:${C}`);
+      assert.equal(
+        entry.stage,
+        failure === "RPC" ? "multicall" : "ipfs_metadata",
+      );
+      assert.ok(entry.error);
+      assert.ok(entry.message);
+      assert.doesNotMatch(
+        line,
+        /private\.rpc\.test|test-user|test-password|test-rpc-key/,
+      );
       assert.deepEqual(inputs, []);
       assert.deepEqual(puts, []);
     });
   }
+});
+
+test("image fetch errors log a safe message and the normalized token ID", async (t) => {
+  const { env, seed } = fixture();
+  await seed(GECKO);
+  const logs = t.mock.method(console, "log", () => {});
+  const fetcher = t.mock.method(
+    globalThis,
+    "fetch",
+    async (_url: string, init?: RequestInit) => {
+      assert.equal(init?.redirect, "error");
+      throw new TypeError(
+        "Invalid redirect value: error; apiKey=test-image-key",
+      );
+    },
+  );
+  const response = await worker.fetch(
+    requestImage(`8453:0x${A.slice(2).toUpperCase()}`),
+    env,
+  );
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(fetcher.mock.callCount(), 1);
+  assert.deepEqual(
+    logs.mock.calls.map((call) => JSON.parse(String(call.arguments[0]))),
+    [
+      {
+        type: "token_image_error",
+        tokenId: `8453:${A}`,
+        stage: "image_download",
+        error: "TypeError",
+        message: "Runtime rejected the fetch redirect mode",
+      },
+    ],
+  );
 });
 
 test("R2 and Images binding operations each have a separate timeout", async (t) => {

@@ -39,9 +39,11 @@ export default {
       headers.set("allow", "GET, OPTIONS");
       return response({ error: "Method not allowed" }, 405);
     }
+    let imageRequest = false;
     try {
       const url = new URL(request.url);
       if (url.pathname.startsWith("/image/")) {
+        imageRequest = true;
         validateParams(url.searchParams, []);
         return await getTokenImage(url.pathname.slice("/image/".length), env);
       }
@@ -88,7 +90,7 @@ export default {
     } catch (error) {
       if (error instanceof HttpError)
         return response({ error: error.message }, error.status);
-      log({ type: "http_error", error: errorKind(error) });
+      if (!imageRequest) log({ type: "http_error", error: errorKind(error) });
       return response({ error: "Data service unavailable" }, 503);
     }
   },
