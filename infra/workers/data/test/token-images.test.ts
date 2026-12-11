@@ -19,6 +19,8 @@ const GECKO = "https://coin-images.coingecko.com/token.png";
 const IPFS = `https://gateway.pinata.cloud/ipfs/${CID}`;
 const DEDICATED_ORIGIN = "https://yld.pinata.example";
 const DEDICATED_IPFS = `${DEDICATED_ORIGIN}/ipfs/${CID}`;
+const HTTPS_METADATA = "https://token-metadata.example/token.json?version=1";
+const HTTPS_IMAGE = `${DEDICATED_IPFS}/image.png?signature=private-value`;
 const GATEWAY_TOKEN = "test-gateway-secret";
 const TOKEN_HEADER = "x-pinata-gateway-token";
 const RPC = "https://primary.rpc.test/";
@@ -332,6 +334,7 @@ test("a token alone or an invalid dedicated origin only uses the public gateway"
     undefined,
     "http://yld.pinata.example",
     "https://account:password@yld.pinata.example",
+    "https://md.yld.cx./",
     `${DEDICATED_ORIGIN}/ipfs/..`,
     `${DEDICATED_ORIGIN}?secret=private-value`,
     `${DEDICATED_ORIGIN}#`,
@@ -467,7 +470,7 @@ test("IPFS misses are cacheable only when every attempted gateway confirms absen
   }
 });
 
-test("unapproved Gecko and non-IPFS onchain URLs are skipped before trying contractURI", async (t) => {
+test("unapproved Gecko and HTTP onchain URLs are skipped before trying contractURI", async (t) => {
   const { env, seed } = fixture();
   await seed("https://unsafe.example/logo.png");
   const fetcher = t.mock.method(
@@ -476,7 +479,7 @@ test("unapproved Gecko and non-IPFS onchain URLs are skipped before trying contr
     async (url: string, init?: RequestInit) => {
       if (url === RPC)
         return tokenRpcResponse(init, () => [
-          `${IPFS}/token.json`,
+          "http://metadata.example/token.json",
           `ipfs://${CID}/contract.json`,
         ]);
       if (url === `${IPFS}/contract.json`)
@@ -492,7 +495,7 @@ test("unapproved Gecko and non-IPFS onchain URLs are skipped before trying contr
   );
 });
 
-test("missing tokenURI images fall back to contractURI without fetching untrusted image origins", async (t) => {
+test("metadata without a usable image falls back to contractURI", async (t) => {
   const { env } = fixture();
   const fetcher = t.mock.method(
     globalThis,
@@ -503,7 +506,8 @@ test("missing tokenURI images fall back to contractURI without fetching untruste
           `ipfs://${CID}/token.json`,
           `ipfs://${CID}/contract.json`,
         ]);
-      if (url === `${IPFS}/token.json`) return Response.json({ image: GECKO });
+      if (url === `${IPFS}/token.json`)
+        return Response.json({ image: "http://images.example/logo.png" });
       if (url === `${IPFS}/contract.json`)
         return Response.json({ image: `ipfs://${CID}/image.png` });
       assert.equal(url, `${IPFS}/image.png`);
@@ -517,33 +521,202 @@ test("missing tokenURI images fall back to contractURI without fetching untruste
   );
 });
 
-test("a missing contractURI image stays retryable after a tokenURI gateway failure", async (t) => {
-  const { env, puts } = fixture();
-  t.mock.method(console, "log", () => {});
-  const fetcher = t.mock.method(
-    globalThis,
-    "fetch",
-    async (url: string, init?: RequestInit) => {
-      if (url === RPC)
-        return tokenRpcResponse(init, () => [
-          `ipfs://${CID}/token.json`,
-          `ipfs://${CID}/contract.json`,
-        ]);
-      if (url === `${IPFS}/token.json`)
-        return new Response(null, { status: 503 });
-      if (url === `${IPFS}/contract.json`) return metadata();
-      assert.equal(url, `${IPFS}/image.png`);
-      return new Response(null, { status: 404 });
-    },
-  );
-  const response = await worker.fetch(requestImage(), env);
-  assert.equal(response.status, 503);
-  assert.equal(response.headers.get("cache-control"), "no-store");
-  assert.deepEqual(
-    fetcher.mock.calls.map((call) => call.arguments[0]),
-    [RPC, `${IPFS}/token.json`, `${IPFS}/contract.json`, `${IPFS}/image.png`],
-  );
-  assert.deepEqual(puts, []);
+test("onchain metadata and images can use either scheme without leaking Pinata credentials", async (t) => {
+  for (const [name, uris, metadataUrl, imageUri, imageUrl] of [
+    [
+      "HTTPS tokenURI and HTTPS image",
+      [HTTPS_METADATA, `ipfs://${CID}/contract.json`],
+      HTTPS_METADATA,
+      `${HTTPS_IMAGE}#logo`,
+      HTTPS_IMAGE,
+    ],
+    [
+      "HTTPS contractURI and IPFS image",
+      [undefined, HTTPS_METADATA],
+      HTTPS_METADATA,
+      `ipfs://${CID}/image.png`,
+      `${DEDICATED_IPFS}/image.png`,
+    ],
+    [
+      "IPFS metadata and HTTPS image",
+      [`ipfs://${CID}/token.json`, undefined],
+      `${DEDICATED_IPFS}/token.json`,
+      HTTPS_IMAGE,
+      HTTPS_IMAGE,
+    ],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const { env, inputs, objects } = fixture();
+      env.PINATA_GATEWAY_URL = DEDICATED_ORIGIN;
+      env.PINATA_GATEWAY_TOKEN = GATEWAY_TOKEN;
+      let sharedSignal: AbortSignal | undefined;
+      const fetcher = t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, init?: RequestInit) => {
+          assert.equal(init?.redirect, "error");
+          const headers = new Headers(init.headers);
+          const viaPinata =
+            url === `${DEDICATED_IPFS}/token.json` ||
+            url === `${DEDICATED_IPFS}/image.png`;
+          assert.equal(
+            headers.get(TOKEN_HEADER),
+            viaPinata ? GATEWAY_TOKEN : null,
+          );
+          assert.equal(headers.get("authorization"), null);
+          assert.ok(init.signal);
+          if (url === RPC) {
+            sharedSignal = init.signal;
+            return tokenRpcResponse(init, () => [...uris]);
+          }
+          if (!viaPinata) assert.equal(init.signal, sharedSignal);
+          if (url === metadataUrl) {
+            assert.equal(headers.get("accept"), "application/json");
+            return Response.json({ image: imageUri });
+          }
+          assert.equal(url, imageUrl);
+          return original();
+        },
+      );
+      assertRedirect(await worker.fetch(requestImage(), env));
+      assert.deepEqual(
+        fetcher.mock.calls.map((call) => call.arguments[0]),
+        [RPC, metadataUrl, imageUrl],
+      );
+      assert.deepEqual(inputs, [raw]);
+      assert.deepEqual(objects.get(key), png);
+    });
+  }
+});
+
+test("metadata and image URLs with credentials or the Worker's hostname are skipped", async (t) => {
+  for (const [name, rejected] of [
+    ["credentials", "https://account:password@metadata.example/token.json"],
+    ["empty userinfo", "https://@metadata.example/token.json"],
+    ["Worker hostname", "https://md.yld.cx/token.json"],
+    [
+      "Worker hostname with a trailing dot and port",
+      "https://MD.YLD.CX.:8443/token.json",
+    ],
+  ]) {
+    await t.test(name, async (t) => {
+      const { env, inputs, puts } = fixture();
+      const fetcher = t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, init?: RequestInit) => {
+          if (url === RPC)
+            return tokenRpcResponse(init, () => [rejected, HTTPS_METADATA]);
+          assert.equal(url, HTTPS_METADATA);
+          return Response.json({ image: rejected });
+        },
+      );
+      const response = await worker.fetch(requestImage(), env);
+      assert.equal(response.status, 404);
+      assert.equal(
+        response.headers.get("cache-control"),
+        "public, max-age=300",
+      );
+      assert.deepEqual(
+        fetcher.mock.calls.map((call) => call.arguments[0]),
+        [RPC, HTTPS_METADATA],
+      );
+      assert.deepEqual(inputs, []);
+      assert.deepEqual(puts, []);
+    });
+  }
+});
+
+test("HTTPS redirects and oversized responses fail without storing or caching an image", async (t) => {
+  for (const target of ["metadata", "image_download"]) {
+    for (const failure of ["redirect", "oversized response"]) {
+      await t.test(`${target}: ${failure}`, async (t) => {
+        const { env, puts } = fixture();
+        const logs = t.mock.method(console, "log", () => {});
+        const fetcher = t.mock.method(
+          globalThis,
+          "fetch",
+          async (url: string, init?: RequestInit) => {
+            if (url === RPC)
+              return tokenRpcResponse(init, () => [HTTPS_METADATA, undefined]);
+            assert.equal(init?.redirect, "error");
+            if (target === "image_download" && url === HTTPS_METADATA)
+              return Response.json({ image: HTTPS_IMAGE });
+            assert.equal(
+              url,
+              target === "metadata" ? HTTPS_METADATA : HTTPS_IMAGE,
+            );
+            if (failure === "redirect") {
+              if (target === "metadata") return Response.redirect(HTTPS_IMAGE);
+              throw new TypeError(`Fetch failed while redirecting ${url}`);
+            }
+            return target === "metadata"
+              ? new Response(" ".repeat(64 * 1024 + 1))
+              : new Response(raw, {
+                  headers: {
+                    "content-type": "image/jpeg",
+                    "content-length": "3000000",
+                  },
+                });
+          },
+        );
+        const response = await worker.fetch(requestImage(), env);
+        assert.equal(response.status, 503);
+        assert.equal(response.headers.get("cache-control"), "no-store");
+        assert.deepEqual(
+          fetcher.mock.calls.map((call) => call.arguments[0]),
+          target === "metadata"
+            ? [RPC, HTTPS_METADATA]
+            : [RPC, HTTPS_METADATA, HTTPS_IMAGE],
+        );
+        assert.deepEqual(puts, []);
+        assert.equal(logs.mock.callCount(), 1);
+        const line = String(logs.mock.calls[0]?.arguments[0]);
+        assert.equal(JSON.parse(line).stage, target);
+        assert.doesNotMatch(line, /pinata\.example|private-value/);
+      });
+    }
+  }
+});
+
+test("contractURI fallback preserves the cache policy for tokenURI misses and errors", async (t) => {
+  for (const [uri, url, upstreamStatus, status] of [
+    [`ipfs://${CID}/token.json`, `${IPFS}/token.json`, 503, 503],
+    [HTTPS_METADATA, HTTPS_METADATA, 503, 503],
+    [HTTPS_METADATA, HTTPS_METADATA, 404, 404],
+  ] as const) {
+    await t.test(`${new URL(uri).protocol} ${upstreamStatus}`, async (t) => {
+      const { env, puts } = fixture();
+      t.mock.method(console, "log", () => {});
+      const fetcher = t.mock.method(
+        globalThis,
+        "fetch",
+        async (requestUrl: string, init?: RequestInit) => {
+          if (requestUrl === RPC)
+            return tokenRpcResponse(init, () => [
+              uri,
+              `ipfs://${CID}/contract.json`,
+            ]);
+          if (requestUrl === url)
+            return new Response(null, { status: upstreamStatus });
+          if (requestUrl === `${IPFS}/contract.json`) return metadata();
+          assert.equal(requestUrl, `${IPFS}/image.png`);
+          return new Response(null, { status: 404 });
+        },
+      );
+      const response = await worker.fetch(requestImage(), env);
+      assert.equal(response.status, status);
+      assert.equal(
+        response.headers.get("cache-control"),
+        status === 404 ? "public, max-age=300" : "no-store",
+      );
+      assert.deepEqual(
+        fetcher.mock.calls.map((call) => call.arguments[0]),
+        [RPC, url, `${IPFS}/contract.json`, `${IPFS}/image.png`],
+      );
+      assert.deepEqual(puts, []);
+    });
+  }
 });
 
 test("concurrent conditional writes preserve the first optimized image and both requests redirect", async (t) => {
