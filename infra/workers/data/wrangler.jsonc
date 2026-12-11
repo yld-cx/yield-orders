@@ -8,7 +8,10 @@
   "routes": [{ "pattern": "md.yld.cx", "custom_domain": true }],
   "cache": { "enabled": true },
   "r2_buckets": [{ "binding": "CDN", "bucket_name": "yld-cdn" }],
-  "images": { "binding": "IMAGES" },
+  "images": {
+    "binding": "IMAGES",
+    "url_transformations": { "enabled": false },
+  },
   "d1_databases": [
     {
       "binding": "DB",

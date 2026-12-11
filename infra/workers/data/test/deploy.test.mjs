@@ -163,5 +163,8 @@ test("the data worker keeps Workers Cache and binds the CDN bucket and Images", 
   assert.deepEqual(config.r2_buckets, [
     { binding: "CDN", bucket_name: "yld-cdn" },
   ]);
-  assert.deepEqual(config.images, { binding: "IMAGES" });
+  assert.deepEqual(config.images, {
+    binding: "IMAGES",
+    url_transformations: { enabled: false },
+  });
 });
