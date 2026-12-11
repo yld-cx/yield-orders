@@ -16,7 +16,11 @@ import {
 
 const CID = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3fud2h3zzgktwvyz2npajnorq";
 const GECKO = "https://coin-images.coingecko.com/token.png";
-const IPFS = `https://ipfs.io/ipfs/${CID}`;
+const IPFS = `https://gateway.pinata.cloud/ipfs/${CID}`;
+const DEDICATED_ORIGIN = "https://yld.pinata.example";
+const DEDICATED_IPFS = `${DEDICATED_ORIGIN}/ipfs/${CID}`;
+const GATEWAY_TOKEN = "test-gateway-secret";
+const TOKEN_HEADER = "x-pinata-gateway-token";
 const RPC = "https://primary.rpc.test/";
 const requestImage = (id = `8453:${A}`) =>
   new Request(`https://md.yld.cx/image/${id}`);
@@ -33,6 +37,9 @@ const pngResponse = () =>
   new Response(png, { headers: { "content-type": "image/png" } });
 const original = () =>
   new Response(raw, { headers: { "content-type": "image/jpeg" } });
+const metadata = () => Response.json({ image: `ipfs://${CID}/image.png` });
+const metadataRpc = (init?: RequestInit) =>
+  tokenRpcResponse(init, () => [`ipfs://${CID}/token.json`, undefined]);
 
 function fixture(output = async () => pngResponse()) {
   const db = new TestDatabase();
@@ -140,6 +147,8 @@ test("rejects invalid IDs and unexpected query parameters before calling binding
 
 test("an R2 miss uses the preserved Gecko source and stores only transformed PNG before redirecting", async (t) => {
   const { env, heads, puts, objects, inputs, seed } = fixture();
+  env.PINATA_GATEWAY_URL = DEDICATED_ORIGIN;
+  env.PINATA_GATEWAY_TOKEN = GATEWAY_TOKEN;
   const metadata = await seed(GECKO);
   assert.equal(
     metadata.tokens[0]?.imageUrl,
@@ -151,6 +160,7 @@ test("an R2 miss uses the preserved Gecko source and stores only transformed PNG
     async (url: string, init?: RequestInit) => {
       assert.equal(url, GECKO);
       assert.equal(init?.redirect, "error");
+      assert.equal(new Headers(init?.headers).get(TOKEN_HEADER), null);
       assert.ok(init?.signal);
       return original();
     },
@@ -190,6 +200,7 @@ test("onchain discovery uses one RPC for both methods, prefers tokenURI and uses
           return [`ipfs://${CID}/token.json`, `ipfs://${CID}/contract.json`];
         });
       assert.equal(init?.redirect, "error");
+      assert.equal(new Headers(init?.headers).get(TOKEN_HEADER), null);
       if (url === `${IPFS}/token.json`)
         return Response.json({ image: `ipfs://${CID}/image.png` });
       assert.equal(url, `${IPFS}/image.png`);
@@ -208,6 +219,254 @@ test("onchain discovery uses one RPC for both methods, prefers tokenURI and uses
   );
 });
 
+test("the dedicated gateway serves metadata and images with or without a token", async (t) => {
+  for (const token of [undefined, GATEWAY_TOKEN]) {
+    await t.test(token ? "with token" : "without token", async (t) => {
+      const { env } = fixture();
+      env.PINATA_GATEWAY_URL = `${DEDICATED_ORIGIN}/`;
+      env.PINATA_GATEWAY_TOKEN = token;
+      const fetcher = t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: string, init?: RequestInit) => {
+          const headers = new Headers(init?.headers);
+          if (url === RPC) {
+            assert.equal(headers.get(TOKEN_HEADER), null);
+            return metadataRpc(init);
+          }
+          assert.equal(init?.redirect, "error");
+          assert.equal(headers.get(TOKEN_HEADER), token ?? null);
+          if (url === `${DEDICATED_IPFS}/token.json`) {
+            assert.equal(headers.get("accept"), "application/json");
+            return metadata();
+          }
+          assert.equal(url, `${DEDICATED_IPFS}/image.png`);
+          return original();
+        },
+      );
+      assertRedirect(await worker.fetch(requestImage(), env));
+      assert.deepEqual(
+        fetcher.mock.calls.map((call) => call.arguments[0]),
+        [RPC, `${DEDICATED_IPFS}/token.json`, `${DEDICATED_IPFS}/image.png`],
+      );
+    });
+  }
+});
+
+test("dedicated gateway failures use public fallback with stage and status logging", async (t) => {
+  const { env } = fixture();
+  env.PINATA_GATEWAY_URL = DEDICATED_ORIGIN;
+  env.PINATA_GATEWAY_TOKEN = GATEWAY_TOKEN;
+  const logs = t.mock.method(console, "log", () => {});
+  const fetcher = t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: string, init?: RequestInit) => {
+      if (url === RPC) return metadataRpc(init);
+      assert.equal(init?.redirect, "error");
+      const token = new Headers(init?.headers).get(TOKEN_HEADER);
+      if (url.startsWith(DEDICATED_IPFS)) {
+        assert.equal(token, GATEWAY_TOKEN);
+        if (url.endsWith("/token.json"))
+          return new Response(null, { status: 429 });
+        return Response.redirect(
+          `https://untrusted.example/?secret=${GATEWAY_TOKEN}`,
+        );
+      }
+      assert.equal(token, null);
+      return url === `${IPFS}/token.json` ? metadata() : original();
+    },
+  );
+  assertRedirect(await worker.fetch(requestImage(), env));
+  assert.deepEqual(
+    fetcher.mock.calls.map((call) => call.arguments[0]),
+    [
+      RPC,
+      `${DEDICATED_IPFS}/token.json`,
+      `${IPFS}/token.json`,
+      `${DEDICATED_IPFS}/image.png`,
+      `${IPFS}/image.png`,
+    ],
+  );
+  const entries = logs.mock.calls.map((call) => String(call.arguments[0]));
+  assert.doesNotMatch(
+    entries.join("\n"),
+    /test-gateway-secret|pinata\.example|untrusted\.example/,
+  );
+  assert.deepEqual(
+    entries.map((line) => {
+      const { type, stage, status, gateway } = JSON.parse(line);
+      return { type, stage, status, gateway };
+    }),
+    [
+      {
+        type: "token_image_error",
+        stage: "ipfs_metadata",
+        status: 429,
+        gateway: "dedicated",
+      },
+      {
+        type: "token_image_error",
+        stage: "image_download",
+        status: 302,
+        gateway: "dedicated",
+      },
+    ],
+  );
+});
+
+test("a token alone or an invalid dedicated origin only uses the public gateway", async (t) => {
+  const logs = t.mock.method(console, "log", () => {});
+  const fetcher = t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: string, init?: RequestInit) => {
+      assert.equal(new Headers(init?.headers).get(TOKEN_HEADER), null);
+      if (url === RPC) return metadataRpc(init);
+      if (url === `${IPFS}/token.json`) return metadata();
+      assert.equal(url, `${IPFS}/image.png`);
+      return original();
+    },
+  );
+  for (const url of [
+    undefined,
+    "http://yld.pinata.example",
+    "https://account:password@yld.pinata.example",
+    `${DEDICATED_ORIGIN}/ipfs/..`,
+    `${DEDICATED_ORIGIN}?secret=private-value`,
+    `${DEDICATED_ORIGIN}#`,
+    "https://gateway.pinata.cloud./",
+    "not a URL",
+  ]) {
+    const { env } = fixture();
+    env.PINATA_GATEWAY_URL = url;
+    env.PINATA_GATEWAY_TOKEN = GATEWAY_TOKEN;
+    fetcher.mock.resetCalls();
+    logs.mock.resetCalls();
+    assertRedirect(await worker.fetch(requestImage(), env));
+    assert.deepEqual(
+      fetcher.mock.calls.map((call) => call.arguments[0]),
+      [RPC, `${IPFS}/token.json`, `${IPFS}/image.png`],
+    );
+    assert.equal(logs.mock.callCount(), url === undefined ? 0 : 1);
+    if (url !== undefined) {
+      const line = String(logs.mock.calls[0]?.arguments[0]);
+      assert.equal(JSON.parse(line).message, "Invalid IPFS gateway origin");
+      assert.doesNotMatch(
+        line,
+        /password|private-value|pinata\.(?:example|cloud)/,
+      );
+    }
+  }
+});
+
+test("a stalled dedicated response body times out within the shared fetch deadline", async (t) => {
+  const { env } = fixture();
+  env.PINATA_GATEWAY_URL = DEDICATED_ORIGIN;
+  const logs = t.mock.method(console, "log", () => {});
+  let now = 0;
+  t.mock.method(Date, "now", () => now);
+  const shared = new AbortController();
+  const dedicated = new AbortController();
+  const timeout = t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    if (ms === 5_000) return shared.signal;
+    if (ms === 500) return dedicated.signal;
+    assert.equal(ms, 250);
+    return new AbortController().signal;
+  });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: string, init?: RequestInit) => {
+      if (url === RPC) {
+        assert.equal(init?.signal, shared.signal);
+        now = 4_000;
+        return metadataRpc(init);
+      }
+      if (url === `${DEDICATED_IPFS}/token.json`) {
+        const signal = init?.signal;
+        assert.ok(signal && signal !== shared.signal);
+        return new Response(
+          new ReadableStream({
+            start(stream) {
+              signal.addEventListener(
+                "abort",
+                () => stream.error(signal.reason),
+                { once: true },
+              );
+            },
+            pull() {
+              now = 4_500;
+              dedicated.abort(
+                new DOMException(`Timed out at ${url}`, "TimeoutError"),
+              );
+            },
+          }),
+        );
+      }
+      if (url === `${IPFS}/token.json`) {
+        assert.equal(init?.signal, shared.signal);
+        assert.equal(shared.signal.aborted, false);
+        return metadata();
+      }
+      assert.equal(url, `${DEDICATED_IPFS}/image.png`);
+      return original();
+    },
+  );
+  assertRedirect(await worker.fetch(requestImage(), env));
+  assert.deepEqual(
+    timeout.mock.calls.map((call) => call.arguments[0]),
+    [5_000, 500, 250],
+  );
+  const line = String(logs.mock.calls[0]?.arguments[0]);
+  assert.equal(logs.mock.callCount(), 1);
+  const { stage, error, status } = JSON.parse(line);
+  assert.deepEqual(
+    { stage, error, status },
+    { stage: "ipfs_metadata", error: "TimeoutError", status: 200 },
+  );
+  assert.doesNotMatch(line, /pinata\.example/);
+});
+
+test("IPFS misses are cacheable only when every attempted gateway confirms absence", async (t) => {
+  for (const path of ["token.json", "image.png"]) {
+    for (const [dedicated, publicStatus, expected] of [
+      [404, 410, 404],
+      [404, 200, 301],
+      [404, 503, 503],
+      [502, 404, 503],
+    ] as const) {
+      await t.test(`${path}: ${dedicated} then ${publicStatus}`, async (t) => {
+        const { env, puts } = fixture();
+        env.PINATA_GATEWAY_URL = DEDICATED_ORIGIN;
+        t.mock.method(console, "log", () => {});
+        t.mock.method(
+          globalThis,
+          "fetch",
+          async (url: string, init?: RequestInit) => {
+            if (url === RPC) return metadataRpc(init);
+            if (url === `${DEDICATED_IPFS}/${path}`)
+              return new Response(null, { status: dedicated });
+            if (url === `${IPFS}/${path}` && publicStatus !== 200)
+              return new Response(null, { status: publicStatus });
+            return url.endsWith("/token.json") ? metadata() : original();
+          },
+        );
+        const response = await worker.fetch(requestImage(), env);
+        if (expected === 301) assertRedirect(response);
+        else {
+          assert.equal(response.status, expected);
+          assert.equal(
+            response.headers.get("cache-control"),
+            expected === 404 ? "public, max-age=300" : "no-store",
+          );
+          assert.deepEqual(puts, []);
+        }
+      });
+    }
+  }
+});
+
 test("unapproved Gecko and non-IPFS onchain URLs are skipped before trying contractURI", async (t) => {
   const { env, seed } = fixture();
   await seed("https://unsafe.example/logo.png");
@@ -217,7 +476,7 @@ test("unapproved Gecko and non-IPFS onchain URLs are skipped before trying contr
     async (url: string, init?: RequestInit) => {
       if (url === RPC)
         return tokenRpcResponse(init, () => [
-          `https://ipfs.io/ipfs/${CID}/token.json`,
+          `${IPFS}/token.json`,
           `ipfs://${CID}/contract.json`,
         ]);
       if (url === `${IPFS}/contract.json`)
@@ -256,6 +515,35 @@ test("missing tokenURI images fall back to contractURI without fetching untruste
     fetcher.mock.calls.map((call) => call.arguments[0]),
     [RPC, `${IPFS}/token.json`, `${IPFS}/contract.json`, `${IPFS}/image.png`],
   );
+});
+
+test("a missing contractURI image stays retryable after a tokenURI gateway failure", async (t) => {
+  const { env, puts } = fixture();
+  t.mock.method(console, "log", () => {});
+  const fetcher = t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: string, init?: RequestInit) => {
+      if (url === RPC)
+        return tokenRpcResponse(init, () => [
+          `ipfs://${CID}/token.json`,
+          `ipfs://${CID}/contract.json`,
+        ]);
+      if (url === `${IPFS}/token.json`)
+        return new Response(null, { status: 503 });
+      if (url === `${IPFS}/contract.json`) return metadata();
+      assert.equal(url, `${IPFS}/image.png`);
+      return new Response(null, { status: 404 });
+    },
+  );
+  const response = await worker.fetch(requestImage(), env);
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(
+    fetcher.mock.calls.map((call) => call.arguments[0]),
+    [RPC, `${IPFS}/token.json`, `${IPFS}/contract.json`, `${IPFS}/image.png`],
+  );
+  assert.deepEqual(puts, []);
 });
 
 test("concurrent conditional writes preserve the first optimized image and both requests redirect", async (t) => {
@@ -392,7 +680,7 @@ test("download, binding and storage failures do not redirect or populate the res
 });
 
 test("transient onchain and IPFS metadata failures are not negatively cached", async (t) => {
-  for (const failure of ["RPC", "IPFS", "oversized metadata"]) {
+  for (const failure of ["RPC", "IPFS", "timeout", "oversized metadata"]) {
     await t.test(failure, async (t) => {
       const { env, inputs, puts } = fixture();
       const logs = t.mock.method(console, "log", () => {});
@@ -416,6 +704,8 @@ test("transient onchain and IPFS metadata failures are not negatively cached", a
                   undefined,
                 ]);
           assert.equal(url, `${IPFS}/token.json`);
+          if (failure === "timeout")
+            throw new DOMException("Timed out", "TimeoutError");
           return failure === "IPFS"
             ? new Response(null, { status: 502 })
             : new Response(" ".repeat(64 * 1024 + 1));
@@ -435,6 +725,9 @@ test("transient onchain and IPFS metadata failures are not negatively cached", a
       );
       assert.ok(entry.error);
       assert.ok(entry.message);
+      if (failure !== "RPC") assert.equal(entry.gateway, "public");
+      if (failure === "IPFS") assert.equal(entry.status, 502);
+      if (failure === "timeout") assert.equal(entry.error, "TimeoutError");
       assert.doesNotMatch(
         line,
         /private\.rpc\.test|test-user|test-password|test-rpc-key/,
@@ -517,7 +810,7 @@ test("the IPFS normalizer validates complete CIDs and keeps paths on the fixed g
   for (const cid of [v0, CID, base58v1, CID.toUpperCase()])
     assert.equal(
       ipfsGatewayUrl(`ipfs://${cid}/assets/my%20logo.png`)?.href,
-      `https://ipfs.io/ipfs/${cid}/assets/my%20logo.png`,
+      `https://gateway.pinata.cloud/ipfs/${cid}/assets/my%20logo.png`,
     );
   for (const invalid of [
     "bafyjunkhash",

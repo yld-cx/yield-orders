@@ -1,5 +1,8 @@
 import { parseAbi, type Address } from "viem";
-import { GECKO_IMAGE_ORIGINS } from "@yld-cx/sdk/endpoints";
+import {
+  GECKO_IMAGE_ORIGINS,
+  IPFS_GATEWAY_ORIGIN,
+} from "@yld-cx/sdk/endpoints";
 import { rpcErrorDetails, rpcUrls } from "../../rpc.ts";
 import {
   httpsContentUrl,
@@ -33,13 +36,13 @@ const FETCH_TIMEOUT = 5_000;
 const BINDING_TIMEOUT = 3_000;
 const IMAGE_CACHE = "public, max-age=86400";
 
+type IpfsStage = "ipfs_metadata" | "image_download";
 type ImageStage =
+  | IpfsStage
   | "r2_head"
   | "processing_budget"
   | "d1_metadata"
   | "multicall"
-  | "ipfs_metadata"
-  | "image_download"
   | "image_transform"
   | "r2_put"
   | "r2_verify";
@@ -58,8 +61,10 @@ const imageErrorMessages = new Map([
 
 const safeImageMessages = new Set([
   "Image binding timed out",
-  "IPFS metadata unavailable",
+  "IPFS gateway unavailable",
   "Invalid configuration value",
+  "Invalid IPFS gateway origin",
+  "Invalid IPFS metadata response",
   "Invalid Multicall response",
   "Invalid RPC URLs",
   "Invalid source image response",
@@ -72,7 +77,12 @@ const safeImageMessages = new Set([
   "Image was not stored",
 ]);
 
-function logImageError(tokenId: string, stage: ImageStage, error: unknown) {
+function logImageError(
+  tokenId: string,
+  stage: ImageStage,
+  error: unknown,
+  upstream?: { gateway: "dedicated" | "public"; status?: number },
+) {
   const name = errorKind(error);
   const summary = imageErrorMessages.get(name);
   const detail = error instanceof Error ? error.message : "";
@@ -88,6 +98,7 @@ function logImageError(tokenId: string, stage: ImageStage, error: unknown) {
     stage,
     error: summary ? name : "UnknownError",
     message,
+    ...upstream,
   });
 }
 
@@ -109,26 +120,99 @@ async function withinBindingTimeout<T>(operation: Promise<T>): Promise<T> {
   }
 }
 
-async function fetchMetadataImage(
-  url: string,
+function dedicatedGateway(value: string | undefined) {
+  // Check the raw input so URL normalization cannot hide paths or credentials.
+  if (!value || !/^https:\/\/[^/?#@\\\s\u0000-\u001f\u007f]+\/?$/i.test(value))
+    return;
+  const url = httpsContentUrl(value);
+  if (
+    url &&
+    url.hostname.replace(/\.+$/, "") !== new URL(IPFS_GATEWAY_ORIGIN).hostname
+  )
+    return url.origin;
+}
+
+class IpfsGatewayError extends Error {}
+
+function ipfsFetcher(
+  env: Env,
   fetcher: typeof fetch,
+  tokenId: string,
+  deadline: number,
   signal: AbortSignal,
 ) {
-  const response = await fetcher(url, {
-    headers: { accept: "application/json" },
-    redirect: "error",
-    signal,
-  });
+  const dedicated = dedicatedGateway(env.PINATA_GATEWAY_URL);
+  if (!dedicated && env.PINATA_GATEWAY_URL !== undefined)
+    logImageError(
+      tokenId,
+      "ipfs_metadata",
+      new Error("Invalid IPFS gateway origin"),
+      {
+        gateway: "dedicated",
+      },
+    );
+  const origins = dedicated
+    ? [dedicated, IPFS_GATEWAY_ORIGIN]
+    : [IPFS_GATEWAY_ORIGIN];
+
+  return async function fetchIpfs<T>(
+    url: URL,
+    stage: IpfsStage,
+    read: (response: Response) => Promise<T | undefined>,
+  ): Promise<T | undefined> {
+    let failed = false;
+    for (const origin of origins) {
+      const gateway = origin === dedicated ? "dedicated" : "public";
+      let status: number | undefined;
+      try {
+        signal.throwIfAborted();
+        const headers = new Headers();
+        if (stage === "ipfs_metadata")
+          headers.set("accept", "application/json");
+        let attemptSignal = signal;
+        if (gateway === "dedicated") {
+          // Reserve at least half the remaining shared budget for fallback.
+          const budget = Math.floor((deadline - Date.now()) / 2);
+          if (budget < 1)
+            throw new DOMException("IPFS gateway timed out", "TimeoutError");
+          attemptSignal = AbortSignal.any([
+            signal,
+            AbortSignal.timeout(budget),
+          ]);
+          if (env.PINATA_GATEWAY_TOKEN)
+            headers.set("x-pinata-gateway-token", env.PINATA_GATEWAY_TOKEN);
+        }
+        const response = await fetcher(`${origin}${url.pathname}`, {
+          headers,
+          redirect: "error",
+          signal: attemptSignal,
+        });
+        status = response.status;
+        if (!response.ok) {
+          await response.body?.cancel();
+          attemptSignal.throwIfAborted();
+          if (status === 404 || status === 410) continue;
+          throw new Error("IPFS gateway unavailable");
+        }
+        const content = await read(response);
+        attemptSignal.throwIfAborted();
+        return content;
+      } catch (error) {
+        failed = true;
+        logImageError(tokenId, stage, error, { gateway, status });
+      }
+    }
+    // A miss from one gateway cannot confirm absence if another was unavailable.
+    if (failed) throw new IpfsGatewayError("IPFS gateway unavailable");
+  };
+}
+
+async function readMetadataImage(response: Response) {
   const type = response.headers
     .get("content-type")
     ?.split(";")[0]
     ?.trim()
     .toLowerCase();
-  if (!response.ok) {
-    await response.body?.cancel();
-    if (response.status === 404 || response.status === 410) return;
-    throw new Error("IPFS metadata unavailable");
-  }
   if (
     type &&
     !/^(?:application\/(?:json|[\w.+-]+\+json|octet-stream)|text\/plain)$/.test(
@@ -136,18 +220,30 @@ async function fetchMetadataImage(
     )
   ) {
     await response.body?.cancel();
-    return;
+    throw new Error("Invalid IPFS metadata response");
   }
   const bytes = await readBoundedBody(response, MAX_METADATA_BYTES);
-  try {
-    const metadata = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes),
-    ) as { image?: unknown } | null;
-    return ipfsGatewayUrl(metadata?.image);
-  } catch {
-    // Invalid metadata leaves the next contract method eligible.
-    return undefined;
+  const metadata = JSON.parse(
+    new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes),
+  ) as { image?: unknown } | null;
+  return ipfsGatewayUrl(metadata?.image);
+}
+
+async function readSourceImage(response: Response) {
+  if (response.status === 404 || response.status === 410) {
+    await response.body?.cancel();
+    return;
   }
+  if (
+    !response.ok ||
+    !/^(?:image\/[\w.+-]+|application\/octet-stream)(?:;|$)/i.test(
+      response.headers.get("content-type") ?? "",
+    )
+  ) {
+    await response.body?.cancel();
+    throw new Error("Invalid source image response");
+  }
+  return readBoundedBody(response, TOKEN_IMAGE_MAX_BYTES);
 }
 
 async function discoverTokenImage(
@@ -156,8 +252,9 @@ async function discoverTokenImage(
   token: Address,
   fetcher: typeof fetch,
   signal: AbortSignal,
+  fetchIpfs: ReturnType<typeof ipfsFetcher>,
   onMetadataStart: () => void,
-): Promise<URL | undefined> {
+) {
   const client = rpcClientFor(
     {
       chain: network.chain,
@@ -193,18 +290,19 @@ async function discoverTokenImage(
 
   onMetadataStart();
   const seen = new Set<string>();
-  let failure: unknown;
+  let failure: IpfsGatewayError | undefined;
   for (const result of results) {
     if (result.status !== "success") continue;
-    const url = ipfsGatewayUrl(result.result)?.href;
-    if (!url || seen.has(url)) continue;
-    seen.add(url);
+    const url = ipfsGatewayUrl(result.result);
+    if (!url || seen.has(url.href)) continue;
+    seen.add(url.href);
     try {
-      signal.throwIfAborted();
-      const image = await fetchMetadataImage(url, fetcher, signal);
-      if (image) return image;
+      const image = await fetchIpfs(url, "ipfs_metadata", readMetadataImage);
+      if (image) return { image, failure };
     } catch (error) {
+      if (!(error instanceof IpfsGatewayError)) throw error;
       failure = error;
+      if (signal.aborted) break;
     }
   }
   if (failure !== undefined) throw failure;
@@ -269,33 +367,36 @@ export async function getTokenImage(
       .bind(id)
       .first<{ meta: string }>();
     const gecko = httpsContentUrl(row && JSON.parse(row.meta)?.imageUrl);
+    const deadline = Date.now() + FETCH_TIMEOUT;
     const signal = AbortSignal.timeout(FETCH_TIMEOUT);
-    stage = "multicall";
-    const source =
-      gecko && GECKO_IMAGE_ORIGINS.includes(gecko.origin)
-        ? gecko
-        : await discoverTokenImage(env, network, token, fetcher, signal, () => {
-            stage = "ipfs_metadata";
-          });
-    if (!source) return imageMissing();
-
-    stage = "image_download";
-    signal.throwIfAborted();
-    const response = await fetcher(source.href, { redirect: "error", signal });
-    if (response.status === 404 || response.status === 410) {
-      await response.body?.cancel();
-      return imageMissing();
+    let original: Uint8Array<ArrayBuffer> | undefined;
+    if (gecko && GECKO_IMAGE_ORIGINS.includes(gecko.origin)) {
+      stage = "image_download";
+      signal.throwIfAborted();
+      original = await readSourceImage(
+        await fetcher(gecko.href, { redirect: "error", signal }),
+      );
+    } else {
+      stage = "multicall";
+      const fetchIpfs = ipfsFetcher(env, fetcher, id, deadline, signal);
+      const source = await discoverTokenImage(
+        env,
+        network,
+        token,
+        fetcher,
+        signal,
+        fetchIpfs,
+        () => {
+          stage = "ipfs_metadata";
+        },
+      );
+      if (source) {
+        stage = "image_download";
+        original = await fetchIpfs(source.image, stage, readSourceImage);
+        if (!original && source.failure) throw source.failure;
+      }
     }
-    if (
-      !response.ok ||
-      !/^(?:image\/[\w.+-]+|application\/octet-stream)(?:;|$)/i.test(
-        response.headers.get("content-type") ?? "",
-      )
-    ) {
-      await response.body?.cancel();
-      throw new Error("Invalid source image response");
-    }
-    const original = await readBoundedBody(response, TOKEN_IMAGE_MAX_BYTES);
+    if (!original) return imageMissing();
     stage = "image_transform";
     const png = await withinBindingTimeout(transformImage(env, original));
     stage = "r2_put";
@@ -313,7 +414,8 @@ export async function getTokenImage(
     }
     return redirectToImage(id);
   } catch (error) {
-    logImageError(id, stage, error);
+    // IPFS failures are logged at the gateway attempt with its response status.
+    if (!(error instanceof IpfsGatewayError)) logImageError(id, stage, error);
     throw error;
   }
 }

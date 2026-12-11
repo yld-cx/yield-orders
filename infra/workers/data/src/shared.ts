@@ -15,6 +15,8 @@ export interface Env extends RpcEnv {
   TOKEN_UPSTREAM_PER_MINUTE?: string;
   IMAGE_PROCESSING_PER_MINUTE?: string;
   COINGECKO_API_KEY?: string;
+  PINATA_GATEWAY_URL?: string;
+  PINATA_GATEWAY_TOKEN?: string;
 }
 
 export class HttpError extends Error {

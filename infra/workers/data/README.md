@@ -54,6 +54,8 @@ Set these optional variables in [`wrangler.jsonc`](wrangler.jsonc) under `vars`.
 
 Set `PRIVATE_RPC_ETHEREUM`, `PRIVATE_RPC_BASE`, or `PRIVATE_RPC_ROBINHOOD` in Cloudflare, or in `.dev.vars` locally, to try a private endpoint before public fallbacks. Each endpoint uses Viem's default timeout.
 
+IPFS metadata and images use `IPFS_GATEWAY_ORIGIN` by default, with no credentials required. To try a dedicated gateway first, set `PINATA_GATEWAY_URL` to its HTTPS origin as a Worker secret. Set `PINATA_GATEWAY_TOKEN` as a Worker secret if that gateway requires authentication.
+
 ## Integration
 
 Connect `yld-cx/yield-orders` through Cloudflare Workers & Pages → GitHub. Choose a Worker, name it `yld-data`, and configure:
