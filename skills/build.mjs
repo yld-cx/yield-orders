@@ -16,8 +16,8 @@ await Promise.all([
   build({
     ...common,
     platform: "neutral",
-    entryPoints: ["src/index.ts"],
-    outfile: "dist/index.js",
+    entryPoints: ["src/index.ts", "src/data-query.ts"],
+    outdir: "dist",
   }),
   build({
     ...common,

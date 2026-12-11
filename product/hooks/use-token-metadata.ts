@@ -8,7 +8,7 @@ import {
   fallbackToken,
   loadTokenMetadata,
   selectorTokens,
-  tokenImageUri,
+  tokenImageUrl,
   type TokenMetadata,
 } from "@/lib/token-metadata";
 
@@ -68,7 +68,7 @@ export function useTokenDiscovery(network: NetworkSlug, enabled = true) {
         ...fallbackToken(id, token.address),
         symbol: token.symbol,
         name: token.name,
-        imageUrl: tokenImageUri(token.imageUrl),
+        imageUrl: tokenImageUrl(token.imageUrl),
       }));
     },
     staleTime: 86400_000,

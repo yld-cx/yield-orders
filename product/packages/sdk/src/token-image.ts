@@ -1,4 +1,94 @@
-export const IPFS_GATEWAY_ORIGIN = "https://ipfs.io";
+import {
+  IPFS_GATEWAY_ORIGIN,
+  METADATA_ORIGIN,
+  TOKEN_CDN_ORIGIN,
+} from "./endpoints.ts";
+
+export function tokenImageId(chainId: number, address: string): string {
+  return `${chainId}:${address.toLowerCase()}`;
+}
+
+export function tokenImageEndpoint(id: string): string {
+  return `${METADATA_ORIGIN}/image/${id}`;
+}
+
+export function tokenImageKey(id: string): string {
+  return `${id}.png`;
+}
+
+export function tokenImageCdnUrl(id: string): string {
+  return `${TOKEN_CDN_ORIGIN}/${tokenImageKey(id)}`;
+}
+
+export const TOKEN_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
+export const TOKEN_IMAGE_MAX_DIMENSION = 140;
+
+export async function readBoundedBody(
+  response: Response,
+  limit: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (Number(response.headers.get("content-length")) > limit) {
+    await response.body?.cancel();
+    throw new Error("Response exceeds the size limit");
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Missing response body");
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > limit) throw new Error("Response exceeds the size limit");
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel();
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+export async function readTokenPng(response: Response, limit: number) {
+  if (!response.ok || response.headers.get("content-type") !== "image/png") {
+    await response.body?.cancel();
+    throw new Error("Expected a PNG response");
+  }
+  const bytes = await readBoundedBody(response, limit);
+  const data = new DataView(bytes.buffer);
+  if (
+    bytes.length < 45 ||
+    data.getUint32(0) !== 0x89504e47 ||
+    data.getUint32(4) !== 0x0d0a1a0a ||
+    data.getUint32(8) !== 13 ||
+    data.getUint32(12) !== 0x49484452 ||
+    [data.getUint32(16), data.getUint32(20)].some(
+      (size) => size === 0 || size > TOKEN_IMAGE_MAX_DIMENSION,
+    )
+  )
+    throw new Error("Invalid PNG header");
+
+  let hasPixels = false;
+  for (let offset = 33; offset + 12 <= bytes.length;) {
+    const length = data.getUint32(offset);
+    const kind = data.getUint32(offset + 4);
+    offset += length + 12;
+    if (offset > bytes.length || kind === 0x6163544c) break; // acTL marks animation.
+    if (kind === 0x49444154 && length) hasPixels = true; // IDAT
+    if (kind === 0x49454e44) {
+      // IEND
+      if (hasPixels && length === 0 && offset === bytes.length) return bytes;
+      break;
+    }
+  }
+  throw new Error("Invalid PNG data");
+}
 
 const MAX_URI_LENGTH = 2048;
 const unsafeUriCharacters = /[\s\u0000-\u001f\u007f\\]/;

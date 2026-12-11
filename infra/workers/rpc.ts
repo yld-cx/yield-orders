@@ -1,5 +1,3 @@
-export { createRpcFallbackTransport } from "../../product/packages/sdk/src/ethereum/rpc.ts";
-
 export interface RpcEnv {
   RPC_URLS?: string;
   PRIVATE_RPC_ETHEREUM?: string;

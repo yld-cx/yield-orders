@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dataQuery } from "../../../../skills/src/data-query.ts";
+import { dataQuery } from "@yld-cx/skills/data-query";
 import worker from "../src/index.ts";
 import { getTicks, tickQuery } from "../src/ticks.ts";
-import { TestDatabase } from "./helpers.ts";
+import { environment, TestDatabase } from "./helpers.ts";
 
 const A = "0x1111111111111111111111111111111111111111" as const;
 const Q = "0x2222222222222222222222222222222222222222" as const;
@@ -50,7 +50,7 @@ async function pageTicks(db: TestDatabase, chainIds: number[], page: number) {
   if (!chainIds.length) return [];
   const found = await getTicks(
     tickQuery(dataQuery({ chainIds, page, groupBy: "market", limit: 8 })),
-    { DB: db.db },
+    environment(db),
   );
   return found.ticks.map((row) => ({
     chainId: row.chainId,
@@ -197,7 +197,7 @@ test("/ticks canonicalizes valid queries, caches results and preserves uint256 s
     chainIds: "8453,1",
   }).toString();
   const request = (url: string | URL) =>
-    worker.fetch(new Request(url), { DB: db.db });
+    worker.fetch(new Request(url), environment(db));
   const redirect = await request(raw);
   assert.equal(redirect.status, 308);
   assert.equal(redirect.headers.get("cache-control"), "no-store");

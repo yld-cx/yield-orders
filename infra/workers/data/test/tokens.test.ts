@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.ts";
 import {
-  getTokens as readTokens,
+  getTokens,
   normalizeUpstream,
   TOKEN_TTL,
   tokenRequest,
@@ -15,9 +15,7 @@ import {
   environment,
   fetchJson,
   gecko,
-  tokenRpcResponse,
 } from "./helpers.ts";
-import type { Env } from "../src/shared.ts";
 
 const params = (addresses = A) =>
   new URLSearchParams({ chainId: "8453", addresses });
@@ -40,22 +38,6 @@ const providerFailures: Record<string, typeof fetch> = {
     errors: [{ detail: "unavailable" }],
   }),
 };
-
-function withRevertedMetadata(fetcher: typeof fetch): typeof fetch {
-  return async (input, init) =>
-    new URL(String(input)).hostname.endsWith(".rpc.test")
-      ? tokenRpcResponse(init)
-      : fetcher(input, init);
-}
-
-function getTokens(
-  params: URLSearchParams,
-  env: Env,
-  fetcher: typeof fetch,
-  now?: number,
-) {
-  return readTokens(params, env, withRevertedMetadata(fetcher), now);
-}
 
 test("fresh token responses from D1 and both providers are cacheable with CORS", async (t) => {
   const env = { ...environment(), COINGECKO_API_KEY: "test-demo-key" };
@@ -97,7 +79,7 @@ test("partial, unknown, and unavailable HTTP 200 results use no-store", async (t
   const env = environment();
   t.mock.method(console, "log", () => {});
   const fetcher = t.mock.fn(fetchJson(gecko()));
-  t.mock.method(globalThis, "fetch", withRevertedMetadata(fetcher));
+  t.mock.method(globalThis, "fetch", fetcher);
   const partial = await worker.fetch(requestTokens(`${A},${B}`), env);
   assert.equal(partial.status, 200);
   assert.equal(partial.headers.get("cache-control"), "no-store");
@@ -117,7 +99,7 @@ test("failed refreshes use no-store during the refresh and D1 retry backoff", as
   t.mock.method(Date, "now", () => (100 + TOKEN_TTL) * 1000);
   t.mock.method(console, "log", () => {});
   const fetcher = t.mock.fn(providerFailures["HTTP 200 with errors"]!);
-  t.mock.method(globalThis, "fetch", withRevertedMetadata(fetcher));
+  t.mock.method(globalThis, "fetch", fetcher);
 
   for (const upstream of ["unavailable", "cache"]) {
     const response = await worker.fetch(requestTokens(), env);
@@ -210,6 +192,7 @@ test("GeckoTerminal failures fall back to authenticated CoinGecko and cache norm
         [...normalizeUpstream(payload, 8453, 100).values()].map((meta) => ({
           id: `8453:${meta.address}`,
           ...meta,
+          imageUrl: `https://md.yld.cx/image/8453:${meta.address}`,
           stale: false,
         })),
       );
@@ -255,6 +238,7 @@ test("both providers failing preserves stale snapshots and the existing failure 
         id: `8453:${B}`,
         chainId: 8453,
         address: B,
+        imageUrl: `https://md.yld.cx/image/8453:${B}`,
         source: "geckoterminal",
         status: "unavailable",
         fetchedAt: expiredAt,
@@ -394,6 +378,36 @@ test("unknown tokens and partial responses receive negative caching", async () =
     3700,
   );
   assert.equal(recovered.tokens[0]!.status, "available");
+});
+
+test("/tokens returns deterministic image endpoints and stores only original URLs without image requests", async () => {
+  const db = new TestDatabase();
+  const env = environment(db);
+  const requests: string[] = [];
+  const first = await getTokens(
+    params(`${A.toUpperCase().replace("0X", "0x")},${B},${C}`),
+    env,
+    async (input) => {
+      requests.push(new URL(String(input)).hostname);
+      return Response.json({
+        data: [...gecko([A]).data, ...gecko([B], { image_url: null }).data],
+      });
+    },
+    100,
+  );
+  assert.deepEqual(requests, ["api.geckoterminal.com"]);
+  assert.deepEqual(
+    first.tokens.map((token) => token.imageUrl),
+    [A, B, C].map((token) => `https://md.yld.cx/image/8453:${token}`),
+  );
+  assert.deepEqual(
+    db
+      .rows(
+        "SELECT json_extract(meta, '$.imageUrl') AS image FROM tokens ORDER BY id",
+      )
+      .map((row) => row.image),
+    ["https://example.com/token.png", null, null],
+  );
 });
 
 test("failed seven-day refresh preserves the complete stale snapshot and suppresses retries", async () => {

@@ -4,15 +4,17 @@ import {
   HttpError,
   log,
   setting,
+  takeMinutePermit,
   validateParams,
   type Env,
 } from "./shared.ts";
 import { networkFor } from "./networks.ts";
 import {
   httpsContentUrl,
+  tokenImageEndpoint,
+  tokenImageId,
   validTokenImageUri,
-} from "../../../../product/packages/sdk/src/token-image.ts";
-import { discoverTokenImages } from "./token-images.ts";
+} from "@yld-cx/sdk/token-image";
 
 export const TOKEN_TTL = 7 * 86400;
 const FETCH_TIMEOUT = 5_000;
@@ -44,25 +46,6 @@ export function tokenRequest(params: URLSearchParams) {
   if (!values?.length || values.length > 30)
     throw new HttpError(400, "Provide 1–30 addresses");
   return { network, addresses: [...new Set(values.map(address))] };
-}
-
-// Global, atomic upstream budget in the existing state table. Unlike isolate counters,
-// concurrent requests from different Cloudflare locations share this bound.
-async function upstreamPermit(env: Env, now: number): Promise<boolean> {
-  const cap = setting(env.TOKEN_UPSTREAM_PER_MINUTE, 20, 1, 25);
-  const window = Math.floor(now / 60);
-  const result = await env.DB.prepare(
-    `
-    INSERT INTO state(key, meta, timestamp) VALUES ('tokens:upstream-budget', json_object('window', ?, 'count', 1), ?)
-    ON CONFLICT(key) DO UPDATE SET
-      meta = json_object('window', ?, 'count', CASE WHEN json_extract(meta, '$.window') = ? THEN json_extract(meta, '$.count') + 1 ELSE 1 END),
-      timestamp = excluded.timestamp
-    WHERE json_extract(meta, '$.window') != ? OR json_extract(meta, '$.count') < ?
-    RETURNING key`,
-  )
-    .bind(window, now, window, window, window, cap)
-    .first();
-  return result !== null;
 }
 
 function textField(value: unknown, max: number): string | undefined {
@@ -133,7 +116,7 @@ export async function getTokens(
   now = Math.floor(Date.now() / 1000),
 ) {
   const { network, addresses } = tokenRequest(params);
-  const ids = addresses.map((a) => `${network.chainId}:${a}`);
+  const ids = addresses.map((a) => tokenImageId(network.chainId, a));
   const cached = await env.DB.prepare(
     `SELECT * FROM tokens WHERE id IN (${ids.map(() => "?").join(",")})`,
   )
@@ -143,7 +126,7 @@ export async function getTokens(
     cached.results.map((row) => [row.id, JSON.parse(row.meta) as TokenMeta]),
   );
   const missing = addresses.filter((a) => {
-    const meta = tokens.get(`${network.chainId}:${a}`);
+    const meta = tokens.get(tokenImageId(network.chainId, a));
     if (meta?.retryAfter && meta.retryAfter > now) return false;
     return (
       !meta ||
@@ -160,7 +143,15 @@ export async function getTokens(
   if (missing.length) {
     const signal = AbortSignal.timeout(FETCH_TIMEOUT);
     if (!network.gecko) upstream = "unsupported_network";
-    else if (!(await upstreamPermit(env, now))) upstream = "rate_limited";
+    else if (
+      !(await takeMinutePermit(
+        env.DB,
+        "tokens:upstream-budget",
+        setting(env.TOKEN_UPSTREAM_PER_MINUTE, 20, 1, 25),
+        now,
+      ))
+    )
+      upstream = "rate_limited";
     else {
       upstream = "unavailable";
       for (const provider of ["geckoterminal", "coingecko"]) {
@@ -202,17 +193,12 @@ export async function getTokens(
       }
     }
     if (upstream !== "rate_limited") {
-      const needsImage = missing.filter((a) => !found?.get(a)?.imageUrl);
-      const onchain =
-        needsImage.length && !signal.aborted
-          ? await discoverTokenImages(env, network, needsImage, fetcher, signal)
-          : undefined;
       const retryAfter = now + (found ? UNKNOWN_TTL : FAILURE_TTL);
       const writes = missing.map((a) => {
-        const id = `${network.chainId}:${a}`;
+        const id = tokenImageId(network.chainId, a);
         const previous = tokens.get(id);
         const fresh = found?.get(a);
-        const newImage = fresh?.imageUrl ?? onchain?.get(a);
+        const newImage = fresh?.imageUrl;
         const imageUrl = newImage ?? validTokenImageUri(previous?.imageUrl);
         // Missing data never destroys a previously known token, even on partial 200 responses.
         const meta: TokenMeta = {
@@ -257,12 +243,10 @@ export async function getTokens(
         source: "geckoterminal",
         fetchedAt: 0,
       };
-      const { imageUrl: image, ...fields } = output;
-      const imageUrl = validTokenImageUri(image);
       return {
         id,
-        ...fields,
-        ...(imageUrl ? { imageUrl } : {}),
+        ...output,
+        imageUrl: tokenImageEndpoint(id),
         stale:
           meta?.status === "available" && now - meta.fetchedAt >= TOKEN_TTL,
       };

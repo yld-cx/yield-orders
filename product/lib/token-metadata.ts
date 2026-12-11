@@ -1,31 +1,18 @@
 import type { NetworkId, TokenReference } from "@yld-cx/sdk";
+import { METADATA_ORIGIN } from "@yld-cx/sdk/endpoints";
 import { getNetwork } from "@yld-cx/sdk/ethereum";
 import { metadataUsdPrice, referenceMetadataPath } from "@yld-cx/sdk/uniswap";
-import {
-  httpsContentUrl,
-  IPFS_GATEWAY_ORIGIN,
-  ipfsGatewayUrl,
-} from "@/packages/sdk/src/token-image";
+import { httpsContentUrl } from "@yld-cx/sdk/token-image";
 import { isAddress } from "viem";
-import { METADATA_ORIGIN } from "./endpoints";
+import { TOKEN_IMAGE_ORIGINS } from "./csp";
 
 const FETCH_TIMEOUT = 8_000;
 
-export const TOKEN_IMAGE_ORIGINS = [
-  "https://coin-images.coingecko.com",
-  "https://assets.coingecko.com",
-  "https://assets.geckoterminal.com",
-  IPFS_GATEWAY_ORIGIN,
-];
-
 export function tokenImageUrl(value: unknown): string | undefined {
-  const url = httpsContentUrl(value) ?? ipfsGatewayUrl(value);
+  const url = httpsContentUrl(value);
   if (url && TOKEN_IMAGE_ORIGINS.includes(url.origin)) return url.href;
 }
 
-export function tokenImageUri(value: unknown): string | undefined {
-  if (typeof value === "string" && tokenImageUrl(value)) return value;
-}
 export interface TokenMetadata extends TokenReference {
   symbol: string;
   name: string;
@@ -72,7 +59,7 @@ export function compactToken(
         : "unavailable",
     symbol: text(meta.symbol, 64) ?? fallbackToken(network, address).symbol,
     name: text(meta.name, 256) ?? "Token",
-    imageUrl: tokenImageUri(meta.imageUrl),
+    imageUrl: tokenImageUrl(meta.imageUrl),
     priceUsd: metadataUsdPrice(meta),
     fetchedAt: typeof meta.fetchedAt === "number" ? meta.fetchedAt : undefined,
     retryAfter:

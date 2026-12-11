@@ -34,7 +34,12 @@ export async function playPreview(network?: NetworkSlug, encoded?: string) {
   const values = selection && readPlayValues(selection.settings);
   const tokens =
     selection && (await playTokens(selection.market, selection.settings));
-  const logo = tokens && (await tokenLogoData(tokens.asset));
+  const logo =
+    tokens &&
+    (await tokenLogoData(
+      getNetwork(tokens.asset.network).chain.id,
+      tokens.asset.address,
+    ));
   const strategy = selection?.strategy;
   const asset = tokens?.asset.symbol.slice(0, 24) ?? "";
   const quote = tokens?.quote.symbol.slice(0, 24) ?? "";

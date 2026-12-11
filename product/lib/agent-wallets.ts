@@ -1,3 +1,4 @@
+import { MCP_ORIGIN } from "@yld-cx/sdk/endpoints";
 import {
   isDeterministicAgentWallet,
   readSafeAgentSigner,
@@ -6,7 +7,6 @@ import {
 } from "@yld-cx/sdk/safe";
 import type { NetworkSlug } from "@yld-cx/sdk/ethereum";
 import { isAddress, type Address, type PublicClient } from "viem";
-import { MCP_ORIGIN } from "./endpoints";
 
 export async function requireMainOwner(
   rpc: PublicClient,

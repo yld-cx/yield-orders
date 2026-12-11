@@ -7,6 +7,8 @@
   "compatibility_date": "2026-10-20",
   "routes": [{ "pattern": "md.yld.cx", "custom_domain": true }],
   "cache": { "enabled": true },
+  "r2_buckets": [{ "binding": "CDN", "bucket_name": "cdn" }],
+  "images": { "binding": "IMAGES" },
   "d1_databases": [
     {
       "binding": "DB",
@@ -27,6 +29,7 @@
     "EVENT_RETENTION_MONTHS": "2",
     "CLEANUP_BATCH_SIZE": "1000",
     "TOKEN_UPSTREAM_PER_MINUTE": "20",
+    "IMAGE_PROCESSING_PER_MINUTE": "20",
   },
   "secrets": {
     "required": ["COINGECKO_API_KEY"],

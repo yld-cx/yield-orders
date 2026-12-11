@@ -161,9 +161,17 @@ export function insertRow(db: TestDatabase, row: EventRow) {
     );
 }
 export function environment(db = new TestDatabase()): Env {
+  const unexpectedImageOperation = () => {
+    throw new Error("Unexpected image binding operation");
+  };
   // These fixtures use synthetic 1970 block times; retention is exercised separately.
   return {
     DB: db.db,
+    CDN: {
+      head: unexpectedImageOperation,
+      put: unexpectedImageOperation,
+    } as unknown as R2Bucket,
+    IMAGES: { input: unexpectedImageOperation } as unknown as ImagesBinding,
     EVENT_RETENTION_MONTHS: "0",
     RPC_URLS: JSON.stringify(
       Object.fromEntries(

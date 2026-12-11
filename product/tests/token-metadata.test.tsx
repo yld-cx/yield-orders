@@ -14,8 +14,8 @@ import { contentSecurityPolicy } from "@/lib/csp";
 const network = "eip155:8453";
 const a = "0x1111111111111111111111111111111111111111";
 const b = "0x2222222222222222222222222222222222222222";
-const cid = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3fud2h3zzgktwvyz2npajnorq";
-const ipfsImage = `ipfs://${cid}/logo.png`;
+const imageEndpoint = `https://md.yld.cx/image/8453:${a}`;
+const cdnImage = `https://cdn.yld.cx/8453:${a}.png`;
 const meta = {
   chainId: 8453,
   address: a,
@@ -179,7 +179,7 @@ describe("token selection and images", () => {
     expect(tokens.every((t) => !("decimals" in t))).toBe(true);
   });
   it("renders remote metadata images and the universal fallback with unchanged dimensions", () => {
-    const imageUrl = "https://coin-images.coingecko.com/token.png";
+    const imageUrl = cdnImage;
     expect(
       renderToStaticMarkup(
         <TokenIcon token={{ symbol: "ONE", imageUrl }} size={24} />,
@@ -191,16 +191,16 @@ describe("token selection and images", () => {
     expect(fallback).toContain('src="/token.svg"');
     expect(fallback).toContain('width="24" height="24"');
   });
-  it("preserves IPFS metadata for unlisted tokens and renders the gateway URL directly", () => {
+  it("preserves Worker image endpoints for unlisted tokens and allows only the Worker and CDN origins", () => {
     const token = compactToken(
-      { ...meta, status: "unknown", imageUrl: ipfsImage },
+      { ...meta, status: "unknown", imageUrl: imageEndpoint },
       network,
     )!;
-    expect(token.imageUrl).toBe(ipfsImage);
+    expect(token.imageUrl).toBe(imageEndpoint);
     const [selected] = selectorTokens([{ network, address: a }], [], [token]);
-    expect(selected.imageUrl).toBe(ipfsImage);
+    expect(selected.imageUrl).toBe(imageEndpoint);
     const markup = renderToStaticMarkup(<TokenIcon token={selected} />);
-    expect(markup).toContain(`src="https://ipfs.io/ipfs/${cid}/logo.png"`);
+    expect(markup).toContain(`src="${imageEndpoint}"`);
     expect(markup).not.toContain("/_next/image");
     const imgSrc = contentSecurityPolicy("test", [])
       .split("; ")
@@ -210,16 +210,15 @@ describe("token selection and images", () => {
       "'self'",
       "data:",
       "blob:",
-      "https://coin-images.coingecko.com",
-      "https://assets.coingecko.com",
-      "https://assets.geckoterminal.com",
-      "https://ipfs.io",
+      "https://md.yld.cx",
+      "https://cdn.yld.cx",
     ]);
   });
   it.each([
     "javascript:alert(1)",
-    "ipfs://invalid-cid/logo.png",
-    `ipfs://${cid}/../logo.png`,
+    "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3fud2h3zzgktwvyz2npajnorq/logo.png",
+    "https://ipfs.io/ipfs/test/logo.png",
+    "https://coin-images.coingecko.com/logo.png",
     "https://127.0.0.1/logo.png",
     "https://images.example.com/logo.png",
   ])("renders the placeholder for invalid image URI %s", (imageUrl) => {
@@ -228,7 +227,7 @@ describe("token selection and images", () => {
     ).toContain('src="/token.svg"');
   });
   it("stops retrying when the fallback also fails", () => {
-    let source = "https://coin-images.coingecko.com/token.png";
+    let source = imageEndpoint;
     const set = vi.fn((value: string) => {
       source = value;
     });

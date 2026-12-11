@@ -6,7 +6,7 @@ import {
   tickSorts,
   type IndexedTick,
   type TicksResponse,
-} from "../../../../skills/src/data-query.ts";
+} from "@yld-cx/skills/data-query";
 import { networkFor, supportedNetworks } from "./networks.ts";
 import {
   address,

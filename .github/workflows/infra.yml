@@ -52,9 +52,12 @@ jobs:
         with:
           node-version-file: infra/workers/data/.node-version
           cache: npm
-          cache-dependency-path: infra/workers/data/package-lock.json
-      - name: Install dependencies
-        run: npm ci
+          cache-dependency-path: |
+            product/package-lock.json
+            skills/package-lock.json
+            infra/workers/data/package-lock.json
+      - name: Set up worker
+        run: npm run setup
       - name: Check formatting
         run: npx prettier --check .
       - name: Typecheck and test
@@ -79,12 +82,9 @@ jobs:
           cache-dependency-path: |
             product/package-lock.json
             infra/workers/resolver/package-lock.json
-      - name: Install shared SDK dependencies
-        run: npm ci --prefix product
-      - name: Build shared SDK
-        run: npm run build --workspace=@yld-cx/sdk --prefix product
-      - name: Install resolver dependencies
-        run: npm ci --prefix infra/workers/resolver
+      - name: Set up worker
+        run: npm run setup
+        working-directory: infra/workers/resolver
       - name: Typecheck, test and package resolver
         run: npm run check --prefix infra/workers/resolver
 
@@ -104,8 +104,9 @@ jobs:
             product/package-lock.json
             skills/package-lock.json
             infra/workers/mcp/package-lock.json
-      - name: Install dependencies and build Skills
-        run: npm run setup --prefix infra/workers/mcp
+      - name: Set up worker
+        run: npm run setup
+        working-directory: infra/workers/mcp
       - name: Test Skills
         run: npm test --prefix skills
       - name: Typecheck, test and package MCP

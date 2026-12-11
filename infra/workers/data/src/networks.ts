@@ -1,11 +1,8 @@
 import manifest from "@yld-cx/ethereum-protocol/deployments/config.json" with { type: "json" };
 import { mainnet, base, robinhood } from "viem/chains";
 import { createPublicClient, fallback, http, type Chain } from "viem";
-import {
-  createRpcFallbackTransport,
-  rpcUrls,
-  type NetworkName,
-} from "../../rpc.ts";
+import { createRpcFallbackTransport } from "@yld-cx/sdk/ethereum/rpc";
+import { rpcUrls, type NetworkName } from "../../rpc.ts";
 import { address, integer, type Env, HttpError } from "./shared.ts";
 
 // Operational defaults only. Chain IDs and contract addresses come from the package.

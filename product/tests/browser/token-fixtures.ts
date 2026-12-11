@@ -51,3 +51,5 @@ export function tokenFixture(address: string) {
     }
   );
 }
+export const tokenPng =
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWP4f53hPwgzwBgAZ7QLVeblol4AAAAASUVORK5CYII=";

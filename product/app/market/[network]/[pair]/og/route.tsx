@@ -21,10 +21,9 @@ export async function GET(
     return new Response("Invalid market", { status: 404 });
   }
   const tokens = await marketTokens(route.network.id, route.key);
-  const logos = (await Promise.all(tokens.map(tokenLogoData))) as [
-    string,
-    string,
-  ];
+  const logos = (await Promise.all(
+    tokens.map(({ address }) => tokenLogoData(route.network.chain.id, address)),
+  )) as [string, string];
   return new ImageResponse(
     <SocialImage
       label={tokens.map((token) => token.symbol).join(" / ")}

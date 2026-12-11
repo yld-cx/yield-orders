@@ -1,6 +1,7 @@
 import "server-only";
 import { getNetwork, type NetworkSlug } from "@yld-cx/sdk/ethereum";
 import { compactToken } from "@/lib/token-metadata";
+import { tokenImageEndpoint, tokenImageId } from "@yld-cx/sdk/token-image";
 
 export async function discoverTokens(slug: NetworkSlug) {
   const network = getNetwork(slug);
@@ -52,7 +53,9 @@ export async function discoverTokens(slug: NetworkSlug) {
           address: token.address,
           symbol: token.symbol,
           name: token.name,
-          imageUrl: token.imageUrl,
+          imageUrl: tokenImageEndpoint(
+            tokenImageId(network.chain.id, token.address),
+          ),
           coingeckoCoinId: token.coingeckoCoinId,
         },
       ];

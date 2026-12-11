@@ -4,7 +4,7 @@ import { masterCopyCall, safeRpc, testMain } from "../fixtures/safe-rpc";
 import { readFileSync } from "node:fs";
 import { test, expect, type Page, type Route } from "@playwright/test";
 import yieldList from "../../public/yieldlist.json" with { type: "json" };
-import { tokenFixture } from "./token-fixtures";
+import { tokenFixture, tokenPng } from "./token-fixtures";
 import {
   decodePlayStrategy,
   PLAY_STRATEGIES,
@@ -4805,40 +4805,25 @@ test("Multiply shows a ticker skeleton until token metadata is ready", async ({
   }
 });
 
-const tokenImageCid =
-  "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3fud2h3zzgktwvyz2npajnorq";
-for (const { format, uri, imageUrl, fails } of [
-  {
-    format: "HTTPS",
-    uri: "https://coin-images.coingecko.com/test-token.png",
-    imageUrl: "https://coin-images.coingecko.com/test-token.png",
-    fails: false,
-  },
-  {
-    format: "IPFS",
-    uri: `ipfs://${tokenImageCid}/logo.png`,
-    imageUrl: `https://ipfs.io/ipfs/${tokenImageCid}/logo.png`,
-    fails: false,
-  },
-  {
-    format: "failed IPFS",
-    uri: `ipfs://${tokenImageCid}/logo.png`,
-    imageUrl: `https://ipfs.io/ipfs/${tokenImageCid}/logo.png`,
-    fails: true,
-  },
-]) {
-  test(`home keeps complete row skeletons until metadata and ${format} images are ready`, async ({
+for (const fails of [false, true]) {
+  test(`home keeps complete row skeletons until metadata and ${fails ? "failed CDN" : "CDN"} images are ready`, async ({
     page,
   }) => {
     let releaseMetadata!: () => void;
     let releaseImage!: () => void;
+    let notifyImageRequested!: () => void;
     const metadataReady = new Promise<void>((resolve) => {
       releaseMetadata = resolve;
     });
     const imageReady = new Promise<void>((resolve) => {
       releaseImage = resolve;
     });
+    const imageRequested = new Promise<void>((resolve) => {
+      notifyImageRequested = resolve;
+    });
     const [imageAddress] = configuredPairs[0].split(":");
+    const imageUrl = `https://md.yld.cx/image/8453:${imageAddress}`;
+    const cdnUrl = `https://cdn.yld.cx/8453:${imageAddress}.png`;
     await page.route(metadataRoute, async (route) => {
       await metadataReady;
       const params = new URL(route.request().url()).searchParams;
@@ -4852,18 +4837,33 @@ for (const { format, uri, imageUrl, fails } of [
               address,
               status: "available",
               ...tokenFixture(address),
-              imageUrl: address === imageAddress ? uri : undefined,
+              imageUrl: address === imageAddress ? imageUrl : undefined,
             })),
         },
       });
     });
-    await page.route(imageUrl, async (route) => {
-      await imageReady;
-      if (fails) return route.fulfill({ status: 404 });
-      await route.fulfill({
-        contentType: "image/svg+xml",
-        body: '<svg xmlns="http://www.w3.org/2000/svg" width="34" height="34"><circle cx="17" cy="17" r="17" fill="gold"/></svg>',
-      });
+    // Playwright routes skip redirected requests. Intercept both hops in Chromium.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Fetch.enable", {
+      patterns: [{ urlPattern: imageUrl }, { urlPattern: cdnUrl }],
+    });
+    cdp.on("Fetch.requestPaused", async ({ request, requestId }) => {
+      if (request.url === imageUrl) {
+        await cdp.send("Fetch.fulfillRequest", {
+          requestId,
+          responseCode: 301,
+          responseHeaders: [{ name: "Location", value: cdnUrl }],
+        });
+      } else {
+        notifyImageRequested();
+        await imageReady;
+        await cdp.send("Fetch.fulfillRequest", {
+          requestId,
+          responseCode: fails ? 404 : 200,
+          responseHeaders: [{ name: "Content-Type", value: "image/png" }],
+          body: fails ? "" : tokenPng,
+        });
+      }
     });
     try {
       await page.goto("/");
@@ -4876,7 +4876,6 @@ for (const { format, uri, imageUrl, fails } of [
       await expect(row.locator("img")).toHaveCount(0);
       await expect(row.locator('[data-slot="skeleton"]')).toHaveCount(6);
       const before = await row.boundingBox();
-      const imageRequested = page.waitForRequest(imageUrl);
       releaseMetadata();
       await imageRequested;
       await expect(link).toHaveCount(0);
@@ -4896,6 +4895,7 @@ for (const { format, uri, imageUrl, fails } of [
     } finally {
       releaseMetadata();
       releaseImage();
+      await cdp.detach();
     }
   });
 }

@@ -22,6 +22,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./data-query": {
+      "types": "./dist/data-query.d.ts",
+      "default": "./dist/data-query.js"
     }
   },
   "files": [

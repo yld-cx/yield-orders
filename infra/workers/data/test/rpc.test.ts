@@ -2,7 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { indexingNetwork, supportedNetworks } from "../src/networks.ts";
 import { rpcFor, synchronize } from "../src/sync.ts";
-import { RPC_BATCH_WAIT_MS } from "../../../../product/packages/sdk/src/ethereum/rpc.ts";
+import { RPC_BATCH_WAIT_MS } from "@yld-cx/sdk/ethereum/rpc";
 import {
   decodeFunctionData,
   encodeFunctionResult,

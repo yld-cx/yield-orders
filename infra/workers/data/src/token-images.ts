@@ -1,33 +1,52 @@
 import { parseAbi, type Address } from "viem";
+import { GECKO_IMAGE_ORIGINS } from "@yld-cx/sdk/endpoints";
 import { rpcUrls } from "../../rpc.ts";
-import { ipfsGatewayUrl } from "../../../../product/packages/sdk/src/token-image.ts";
-import { rpcClientFor, type SupportedNetwork } from "./networks.ts";
-import { errorKind, log, type Env } from "./shared.ts";
+import {
+  httpsContentUrl,
+  ipfsGatewayUrl,
+  readBoundedBody,
+  readTokenPng,
+  TOKEN_IMAGE_MAX_BYTES,
+  TOKEN_IMAGE_MAX_DIMENSION,
+  tokenImageCdnUrl,
+  tokenImageId,
+  tokenImageKey,
+} from "@yld-cx/sdk/token-image";
+import { networkFor, rpcClientFor, type SupportedNetwork } from "./networks.ts";
+import {
+  address,
+  HttpError,
+  setting,
+  takeMinutePermit,
+  type Env,
+} from "./shared.ts";
 
-const uriAbi = parseAbi([
+const URI_ABI = parseAbi([
   "function tokenURI() view returns (string)",
   "function contractURI() view returns (string)",
 ]);
 const MAX_METADATA_BYTES = 64 * 1024;
-const METADATA_CONCURRENCY = 4;
+const MAX_PNG_BYTES = 256 * 1024;
+const FETCH_TIMEOUT = 5_000;
+const BINDING_TIMEOUT = 3_000;
+const IMAGE_CACHE = "public, max-age=86400";
 
-function exceedsRpcLimit(error: unknown): boolean {
-  while (error instanceof Error) {
-    const { status, details } = error as Error & {
-      status?: number;
-      details?: string;
-    };
-    if (
-      status === 413 ||
-      error.name === "ResponseBodyTooLargeError" ||
-      /(?:payload|(?:request|response)(?: body)?|calldata) (?:is )?(?:too large|exceeds? (?:the )?(?:size |maximum )?limit)/i.test(
-        details ?? "",
-      )
-    )
-      return true;
-    error = error.cause;
+async function withinBindingTimeout<T>(operation: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(new DOMException("Image binding timed out", "TimeoutError")),
+          BINDING_TIMEOUT,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
-  return false;
 }
 
 async function fetchMetadataImage(
@@ -45,164 +64,174 @@ async function fetchMetadataImage(
     ?.split(";")[0]
     ?.trim()
     .toLowerCase();
+  if (!response.ok) {
+    await response.body?.cancel();
+    if (response.status === 404 || response.status === 410) return;
+    throw new Error("IPFS metadata unavailable");
+  }
   if (
-    !response.ok ||
-    (type &&
-      !/^(?:application\/(?:json|[\w.+-]+\+json|octet-stream)|text\/plain)$/.test(
-        type,
-      )) ||
-    Number(response.headers.get("content-length")) > MAX_METADATA_BYTES
+    type &&
+    !/^(?:application\/(?:json|[\w.+-]+\+json|octet-stream)|text\/plain)$/.test(
+      type,
+    )
   ) {
     await response.body?.cancel();
     return;
   }
-  const reader = response.body?.getReader();
-  if (!reader) return;
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
-  let bytes = 0;
-  let json = "";
+  const bytes = await readBoundedBody(response, MAX_METADATA_BYTES);
   try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) {
-        const metadata = JSON.parse(json + decoder.decode()) as {
-          image?: unknown;
-        } | null;
-        const image = metadata?.image;
-        return typeof image === "string" && ipfsGatewayUrl(image)
-          ? image
-          : undefined;
-      }
-      bytes += value.byteLength;
-      if (bytes > MAX_METADATA_BYTES) return;
-      json += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    await reader.cancel();
+    const metadata = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes),
+    ) as { image?: unknown } | null;
+    return ipfsGatewayUrl(metadata?.image);
+  } catch {
+    // Invalid metadata leaves the next contract method eligible.
+    return undefined;
   }
 }
 
-export async function discoverTokenImages(
+async function discoverTokenImage(
   env: Env,
   network: SupportedNetwork,
-  addresses: readonly Address[],
+  token: Address,
   fetcher: typeof fetch,
   signal: AbortSignal,
-): Promise<Map<Address, string>> {
-  const images = new Map<Address, string>();
-  // Free Workers allow 50 external subrequests. Reserve space for both upstream providers.
-  let remainingRequests = 48;
-  let loggedRpcError = false;
-  const rpcError = (error: unknown) => {
-    if (loggedRpcError) return;
-    loggedRpcError = true;
-    log({
-      type: "token_image_rpc_error",
-      chainId: network.chainId,
-      error: errorKind(error),
-    });
-  };
-  try {
-    const client = rpcClientFor(
-      {
-        chain: network.chain,
-        rpcUrls: rpcUrls(env, network.name, network.chainId),
-      },
-      {
-        batch: false,
-        retryCount: 0,
-        timeout: 0,
-        signal,
-        fetchFn: fetcher,
-        beforeRequest: () => {
-          signal.throwIfAborted();
-          if (remainingRequests <= 0)
-            throw new Error("Token image request limit");
-          remainingRequests--;
-        },
-      },
-    );
-    const contracts = addresses.flatMap((address) =>
-      (["tokenURI", "contractURI"] as const).map((functionName) => ({
-        address,
-        abi: uriAbi,
-        functionName,
-      })),
-    );
-    const read = async (
-      calls: typeof contracts,
-    ): Promise<(string | undefined)[]> => {
-      if (signal.aborted) return calls.map(() => undefined);
-      try {
-        const results = await client.multicall({
-          contracts: calls,
-          allowFailure: true,
-          batchSize: 0,
-        });
-        const first = results[0];
-        // Viem repeats the same error object for every call when aggregate3 itself fails.
-        if (
-          first?.status === "failure" &&
-          results.every(
-            (r) => r.status === "failure" && r.error === first.error,
-          )
-        )
-          throw first.error;
-        return results.map((r) =>
-          r.status === "success" ? r.result : undefined,
-        );
-      } catch (error) {
-        if (
-          calls.length > 1 &&
-          remainingRequests > 0 &&
-          !signal.aborted &&
-          exceedsRpcLimit(error)
-        ) {
-          const middle = Math.floor(calls.length / 2);
-          return [
-            ...(await read(calls.slice(0, middle))),
-            ...(await read(calls.slice(middle))),
-          ];
-        }
-        rpcError(error);
-        return calls.map(() => undefined);
-      }
-    };
-    const uris = await read(contracts);
-    const pending = new Map<string, Promise<string | undefined>>();
-    const resolve = (uri: string) => {
-      const key = ipfsGatewayUrl(uri)?.href;
-      if (!key) return;
-      let image = pending.get(key);
-      if (!image) {
-        if (signal.aborted || remainingRequests <= 0) return;
-        remainingRequests--;
-        image = fetchMetadataImage(key, fetcher, signal).catch(() => undefined);
-        pending.set(key, image);
-      }
-      return image;
-    };
-    // Give every tokenURI first access to the request budget and reuse its result for contractURI.
-    for (const offset of [0, 1]) {
-      let index = 0;
-      await Promise.all(
-        Array.from(
-          { length: Math.min(METADATA_CONCURRENCY, addresses.length) },
-          async () => {
-            while (index < addresses.length) {
-              const i = index++;
-              const address = addresses[i]!;
-              const uri = uris[2 * i + offset];
-              if (!uri || images.has(address)) continue;
-              const image = await resolve(uri);
-              if (image) images.set(address, image);
-            }
-          },
-        ),
-      );
+): Promise<URL | undefined> {
+  const client = rpcClientFor(
+    {
+      chain: network.chain,
+      rpcUrls: rpcUrls(env, network.name, network.chainId),
+    },
+    {
+      batch: false,
+      retryCount: 0,
+      timeout: 0,
+      signal,
+      fetchFn: fetcher,
+      beforeRequest: () => signal.throwIfAborted(),
+    },
+  );
+  const results = await client.multicall({
+    allowFailure: true,
+    batchSize: 0,
+    contracts: (["tokenURI", "contractURI"] as const).map((functionName) => ({
+      address: token,
+      abi: URI_ABI,
+      functionName,
+    })),
+  });
+  const first = results[0];
+  if (results.length !== 2) throw new Error("Invalid Multicall response");
+  // Viem repeats the same error when aggregate3 fails, unlike optional method reverts.
+  if (
+    first?.status === "failure" &&
+    results[1]?.status === "failure" &&
+    results[1].error === first.error
+  )
+    throw first.error;
+
+  const seen = new Set<string>();
+  let failure: unknown;
+  for (const result of results) {
+    if (result.status !== "success") continue;
+    const url = ipfsGatewayUrl(result.result)?.href;
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    try {
+      signal.throwIfAborted();
+      const image = await fetchMetadataImage(url, fetcher, signal);
+      if (image) return image;
+    } catch (error) {
+      failure = error;
     }
-  } catch (error) {
-    rpcError(error);
   }
-  return images;
+  if (failure !== undefined) throw failure;
+}
+
+function redirectToImage(id: string) {
+  return new Response(null, {
+    status: 301,
+    headers: { location: tokenImageCdnUrl(id), "cache-control": IMAGE_CACHE },
+  });
+}
+
+function imageMissing() {
+  return new Response(null, {
+    status: 404,
+    headers: { "cache-control": "public, max-age=300" },
+  });
+}
+
+async function transformImage(env: Env, bytes: Uint8Array<ArrayBuffer>) {
+  const result = await env.IMAGES.input(new Blob([bytes]).stream())
+    .transform({
+      width: TOKEN_IMAGE_MAX_DIMENSION,
+      height: TOKEN_IMAGE_MAX_DIMENSION,
+      fit: "scale-down",
+    })
+    .output({ format: "image/png", anim: false });
+  return readTokenPng(result.response(), MAX_PNG_BYTES);
+}
+
+export async function getTokenImage(
+  requestedId: string,
+  env: Env,
+  fetcher: typeof fetch = fetch,
+  now = Math.floor(Date.now() / 1000),
+): Promise<Response> {
+  const parts = requestedId.split(":");
+  if (parts.length !== 2) throw new HttpError(400, "Invalid token ID");
+  const network = networkFor(parts[0]!);
+  const token = address(parts[1]!);
+  const id = tokenImageId(network.chainId, token);
+  const key = tokenImageKey(id);
+
+  if (await withinBindingTimeout(env.CDN.head(key))) return redirectToImage(id);
+
+  const cap = setting(env.IMAGE_PROCESSING_PER_MINUTE, 20, 1, 25);
+  if (!(await takeMinutePermit(env.DB, "images:processing-budget", cap, now))) {
+    return new Response(null, {
+      status: 429,
+      headers: { "cache-control": "no-store", "retry-after": "60" },
+    });
+  }
+
+  const row = await env.DB.prepare("SELECT meta FROM tokens WHERE id = ?")
+    .bind(id)
+    .first<{ meta: string }>();
+  const gecko = httpsContentUrl(row && JSON.parse(row.meta)?.imageUrl);
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT);
+  const source =
+    gecko && GECKO_IMAGE_ORIGINS.includes(gecko.origin)
+      ? gecko
+      : await discoverTokenImage(env, network, token, fetcher, signal);
+  if (!source) return imageMissing();
+
+  signal.throwIfAborted();
+  const response = await fetcher(source.href, { redirect: "error", signal });
+  if (response.status === 404 || response.status === 410) {
+    await response.body?.cancel();
+    return imageMissing();
+  }
+  if (
+    !response.ok ||
+    !/^(?:image\/[\w.+-]+|application\/octet-stream)(?:;|$)/i.test(
+      response.headers.get("content-type") ?? "",
+    )
+  ) {
+    await response.body?.cancel();
+    throw new Error("Invalid source image response");
+  }
+  const original = await readBoundedBody(response, TOKEN_IMAGE_MAX_BYTES);
+  const png = await withinBindingTimeout(transformImage(env, original));
+  const stored = await withinBindingTimeout(
+    env.CDN.put(key, png, {
+      onlyIf: new Headers({ "if-none-match": "*" }),
+      httpMetadata: { contentType: "image/png", cacheControl: IMAGE_CACHE },
+      storageClass: "Standard",
+    }),
+  );
+  if (!stored && !(await withinBindingTimeout(env.CDN.head(key))))
+    throw new Error("Image was not stored");
+  return redirectToImage(id);
 }

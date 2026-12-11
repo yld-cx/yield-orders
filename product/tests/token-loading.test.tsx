@@ -11,8 +11,7 @@ import { fallbackToken, type TokenMetadata } from "@/lib/token-metadata";
 const a = "0x4200000000000000000000000000000000000006";
 const b = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 const arbitrary = "0x1111111111111111111111111111111111111111";
-const ipfsImage =
-  "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3fud2h3zzgktwvyz2npajnorq/logo.png";
+const imageUrl = `https://md.yld.cx/image/8453:${a}`;
 const token = (address: string, decimals: number): Token => ({
   network: "eip155:8453",
   address,
@@ -40,7 +39,7 @@ function setup(
     symbol: "WORKER",
     name: "Worker token",
     priceUsd,
-    imageUrl: ipfsImage,
+    imageUrl,
     decimals: 99,
   });
   return client;
@@ -108,7 +107,7 @@ describe("authoritative ERC-20 metadata", () => {
         symbol: "ONCHAIN",
         name: "Onchain token",
         decimals: 6,
-        imageUrl: ipfsImage,
+        imageUrl,
       });
       client.clear();
     },

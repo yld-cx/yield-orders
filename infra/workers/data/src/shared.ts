@@ -4,6 +4,8 @@ import type { RpcEnv } from "../../rpc.ts";
 
 export interface Env extends RpcEnv {
   DB: D1Database;
+  CDN: R2Bucket;
+  IMAGES: ImagesBinding;
   CORS_ORIGINS?: string;
   NETWORK_CONFIG?: string;
   SYNC_CHUNK_SIZE?: string;
@@ -11,6 +13,7 @@ export interface Env extends RpcEnv {
   EVENT_RETENTION_MONTHS?: string;
   CLEANUP_BATCH_SIZE?: string;
   TOKEN_UPSTREAM_PER_MINUTE?: string;
+  IMAGE_PROCESSING_PER_MINUTE?: string;
   COINGECKO_API_KEY?: string;
 }
 
@@ -51,6 +54,29 @@ export function setting(
   return value === undefined
     ? fallback
     : integer(value, "configuration value", min, max);
+}
+
+// Atomic across Cloudflare locations. Each upstream operation has its own budget.
+export async function takeMinutePermit(
+  db: D1Database,
+  key: string,
+  cap: number,
+  now: number,
+): Promise<boolean> {
+  const window = Math.floor(now / 60);
+  const result = await db
+    .prepare(
+      `
+    INSERT INTO state(key, meta, timestamp) VALUES (?, json_object('window', ?, 'count', 1), ?)
+    ON CONFLICT(key) DO UPDATE SET
+      meta = json_object('window', ?, 'count', CASE WHEN json_extract(meta, '$.window') = ? THEN json_extract(meta, '$.count') + 1 ELSE 1 END),
+      timestamp = excluded.timestamp
+    WHERE json_extract(meta, '$.window') != ? OR json_extract(meta, '$.count') < ?
+    RETURNING key`,
+    )
+    .bind(key, window, now, window, window, window, cap)
+    .first();
+  return result !== null;
 }
 
 export function json(value: unknown): string {
