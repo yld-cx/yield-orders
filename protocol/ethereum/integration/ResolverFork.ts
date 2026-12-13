@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { network } from "hardhat";
+import type {} from "../artifacts/contracts/test/ResolverTestCore.sol/artifacts.js";
 import { encodeFunctionData, erc20Abi, parseAbi, toHex, type Address, type Hex } from "viem";
 import { UniswapClient } from "@yld-cx/sdk/uniswap";
 import manifest from "../deployments/resolver.json" with { type: "json" };
@@ -148,17 +149,17 @@ describe("live API calldata on real Morpho/Universal Router forks", async () => 
     it(`runs ${["Quote-first", "Asset-first", "Third-token"][mode]} with a real Morpho flash loan and shared API calldata`, async (t) => {
       const snapshot = await networkHelpers.takeSnapshot();
       t.after(() => snapshot.restore());
-      const yld = await viem.deployContract("YieldOrders", [wallet.account.address]);
+      const yld = await viem.deployContract("ResolverTestCore", [wallet.account.address]);
       const resolver = await viem.deployContract("YieldResolver", [
         yld.address,
         config.morpho,
         config.router,
         config.permit2,
       ]);
-      await yld.write.createPair([weth, usdc]);
-      const pair = await yld.read.getPair([weth, usdc]);
+      await yld.write.createPair([weth, usdc, 100, 7n]);
+      const pair = await yld.read.getPair([weth, usdc, 100, 7n]);
       const direction = BigInt(weth) < BigInt(usdc) ? 0 : 1;
-      const creation = await yld.simulate.createTick([pair[0], direction, -210000, 7n]);
+      const creation = await yld.simulate.createTick([pair[0], direction, -210000]);
       await wallet.writeContract(creation.request);
       const tickId = creation.result;
       await wrap(amount);

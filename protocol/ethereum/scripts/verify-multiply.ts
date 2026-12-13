@@ -1,10 +1,13 @@
 import { verifyContract } from "@nomicfoundation/hardhat-verify/verify";
 import hre from "hardhat";
 import { getAddress, keccak256 } from "viem";
-import core from "../deployments/config.json" with { type: "json" };
+import { readManifest } from "./deployment.js";
 import manifest from "../deployments/multiply.json" with { type: "json" };
 import resolver from "../deployments/resolver.json" with { type: "json" };
 import { multiplyConstructorArgs } from "./multiply-deployment.js";
+
+const core = await readManifest();
+if (!core.address || !core.runtimeCodeHash) throw new Error("v0.5 Core deployment is unavailable");
 
 const target = hre.globalOptions.network;
 if (!target || !Object.hasOwn(core.networks, target)) throw new Error("Select ethereum, base, or robinhood");
@@ -26,7 +29,7 @@ await verifyContract(
   {
     address,
     contract: "contracts/periphery/YieldMultiply.sol:YieldMultiply",
-    constructorArgs: [...multiplyConstructorArgs(resolver.chains[id].morpho, usdToken)],
+    constructorArgs: [...multiplyConstructorArgs(core.address, resolver.chains[id].morpho, usdToken)],
     provider: "etherscan",
   },
   hre,

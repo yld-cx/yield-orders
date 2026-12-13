@@ -1,6 +1,6 @@
 {
   "name": "@yld-cx/ethereum-protocol",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "yld.cx — Ethereum / EVM L2s Yield Orders Protocol",
   "keywords": [
     "ethereum",
@@ -34,6 +34,10 @@
   "files": [
     "README.md",
     "abi/YieldOrders.json",
+    "abi/YieldOrdersLens.json",
+    "contracts/interfaces/IYieldOrdersFlashCallback.sol",
+    "contracts/libraries/TickBitmapMath.sol",
+    "contracts/periphery/YieldOrdersLens.sol",
     "vectors/golden.json",
     "deployments/config.json",
     "contracts/YieldOrders.sol",

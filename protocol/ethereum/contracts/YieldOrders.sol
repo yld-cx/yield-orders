@@ -7,11 +7,13 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Multicall} from "@openzeppelin/contracts/utils/Multicall.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {IYieldOrdersFlashCallback} from "./interfaces/IYieldOrdersFlashCallback.sol";
+import {TickBitmapMath} from "./libraries/TickBitmapMath.sol";
 import {TickMath} from "./libraries/TickMath.sol";
 import {ProductSumMath, Invariant} from "./libraries/ProductSumMath.sol";
 import {YieldMath} from "./libraries/YieldMath.sol";
 
-/// @notice yld.cx v0.4 exact-tick, fixed-term Product-Sum liquidity protocol.
+/// @notice yld.cx v0.5 exact-tick, fixed-term Product-Sum liquidity protocol.
 contract YieldOrders is Multicall, ReentrancyGuard {
     using SafeERC20 for IERC20;
     uint256 public constant BPS = 10_000;
@@ -47,7 +49,10 @@ contract YieldOrders is Multicall, ReentrancyGuard {
     struct Pair {
         address token0;
         address token1;
+        uint16 stepTicks;
+        uint64 durationDays;
         bool exists;
+        uint256 bitmap;
     }
     struct Domain {
         uint256 P;
@@ -77,7 +82,6 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         address quote;
         uint8 direction;
         int32 priceTick;
-        uint64 durationDays;
         uint256 priceX128;
         bool exists;
         uint256 availableSupply;
@@ -125,7 +129,6 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         uint256 assetAmount;
         uint256 quotePrincipal;
         uint256 fullTermYieldAsset;
-        uint256 closeFee;
         uint256 openedAt;
         uint256 maturity;
         Status status;
@@ -157,22 +160,18 @@ contract YieldOrders is Multicall, ReentrancyGuard {
     struct SwapPreview {
         uint256 assetAmount;
         uint256 quotePrincipal;
-        uint256 swapFee;
+        uint256 netAssetOut;
+        uint256 takerFee;
+        uint256 regularMakerFee;
         uint256 providerSwapProceeds;
-    }
-    struct CloseAmounts {
-        uint256 quoteProceeds;
-        uint256 exitFill;
-        uint256 activeFill;
-        uint256 exitQuote;
-        uint256 activeQuote;
     }
     struct CloseResult {
         uint256 positionId;
         uint256 tickId;
         uint64 tickSeq;
         uint256 closeFee;
-        uint256 providerSwapProceeds;
+        uint256 exitFee;
+        uint256 regularFee;
         uint256 exitFill;
         uint256 activeFill;
         uint256 exitQuote;
@@ -220,8 +219,12 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         uint256 activeWorking;
         uint256 activePrincipal;
         uint64 settleCursor;
+        uint256 pairId;
+        uint8 direction;
+        int32 priceTick;
     }
     mapping(uint256 => Pair) public pairs;
+    mapping(uint256 => mapping(uint8 => mapping(int16 => uint256))) public tickBitmap;
     mapping(uint256 => Position) private _positions;
     mapping(address => uint256) public tokenLiability;
     mapping(uint256 => mapping(uint8 => mapping(uint64 => mapping(uint64 => ScaleSums)))) public scaleSums;
@@ -236,17 +239,17 @@ contract YieldOrders is Multicall, ReentrancyGuard {
     mapping(address => uint256[]) private _userPositions;
     mapping(uint256 => uint256) private _userPositionIndexPlusOne;
     uint256 public nextPositionId = 1;
+    address private transient flashToken;
+    uint256 private transient flashAmount;
 
-    event PairCreated(uint256 indexed pairId, address indexed token0, address indexed token1);
-    event TickCreated(
-        uint256 indexed tickId,
+    event PairCreated(
         uint256 indexed pairId,
-        uint8 direction,
-        int32 priceTick,
-        uint64 durationDays,
-        address asset,
-        address quote
+        address indexed token0,
+        address indexed token1,
+        uint16 stepTicks,
+        uint64 durationDays
     );
+    event TickCreated(uint256 indexed tickId, uint256 indexed pairId, uint8 direction, int32 priceTick);
     event Supplied(uint256 indexed tickId, address indexed supplier, uint256 assetAmount, address referrer);
     event Withdrawn(
         uint256 indexed tickId,
@@ -276,7 +279,6 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         uint256 assetAmount,
         uint256 quotePrincipal,
         uint256 fullTermYieldAsset,
-        uint256 closeFee,
         uint256 openedAt,
         uint256 maturity,
         address referrer
@@ -295,7 +297,7 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         uint256 exitYieldAsset,
         uint256 activeYieldAsset
     );
-    event TermClosed(
+    event Closed(
         uint256 indexed positionId,
         uint256 indexed tickId,
         uint64 tickSeq,
@@ -303,20 +305,21 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         address caller,
         uint256 assetAmount,
         uint256 quotePrincipal,
-        uint256 closeFee,
-        uint256 providerSwapProceeds,
+        uint256 exitFee,
+        uint256 regularFee,
         uint256 exitFill,
         uint256 activeFill,
         uint256 exitQuote,
         uint256 activeQuote
     );
-    event ImmediateSwap(
+    event Swapped(
         uint256 indexed tickId,
         address indexed taker,
-        uint256 assetAmount,
-        uint256 quotePrincipal,
-        uint256 swapFee,
-        uint256 providerSwapProceeds,
+        uint256 grossAsset,
+        uint256 grossQuote,
+        uint256 netAssetOut,
+        uint256 takerFee,
+        uint256 regularMakerFee,
         address referrer
     );
     event DomainScaleChanged(
@@ -333,6 +336,7 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         uint64 generation,
         uint64 finalScale
     );
+    event Flash(address indexed borrower, address indexed token, uint256 amount, uint256 fee);
     event ProtocolFeesCollected(address indexed token, uint256 amount);
 
     constructor(address feeTo) {
@@ -343,52 +347,56 @@ contract YieldOrders is Multicall, ReentrancyGuard {
     }
 
     // Pair identity, Tick configuration, pricing, and custody.
-    function _pair(address a, address b) internal pure returns (uint256 id, address token0, address token1) {
+    function _pair(
+        address a,
+        address b,
+        uint16 stepTicks,
+        uint64 durationDays
+    ) internal pure returns (uint256 id, address token0, address token1) {
         if (a == address(0) || b == address(0) || a == b) {
             revert InvalidInput();
         }
         (token0, token1) = a < b ? (a, b) : (b, a);
-        id = uint256(keccak256(abi.encode(token0, token1)));
+        id = uint256(keccak256(abi.encode(token0, token1, stepTicks, durationDays)));
     }
     function getPair(
         address a,
-        address b
+        address b,
+        uint16 stepTicks,
+        uint64 durationDays
     ) external view returns (uint256 pairId, address token0, address token1, bool exists) {
-        (pairId, token0, token1) = _pair(a, b);
+        (pairId, token0, token1) = _pair(a, b, stepTicks, durationDays);
         exists = pairs[pairId].exists;
     }
-    function createPair(address a, address b) external returns (uint256 id) {
+    function createPair(
+        address a,
+        address b,
+        uint16 stepTicks,
+        uint64 durationDays
+    ) external nonReentrant returns (uint256 id) {
+        if (stepTicks != TickBitmapMath.SPACING || durationDays == 0 || durationDays > MAX_DURATION_DAYS)
+            revert InvalidInput();
         address token0;
         address token1;
-        (id, token0, token1) = _pair(a, b);
+        (id, token0, token1) = _pair(a, b, stepTicks, durationDays);
         if (pairs[id].exists) {
             revert AlreadyExists();
         }
-        pairs[id] = Pair(token0, token1, true);
-        emit PairCreated(id, token0, token1);
+        pairs[id] = Pair(token0, token1, stepTicks, durationDays, true, 0);
+        emit PairCreated(id, token0, token1, stepTicks, durationDays);
     }
-    function createTick(
-        uint256 pairId,
-        uint8 direction,
-        int32 priceTick,
-        uint64 durationDays
-    ) external returns (uint256 id) {
+    function createTick(uint256 pairId, uint8 direction, int32 priceTick) external nonReentrant returns (uint256 id) {
         Pair storage p = pairs[pairId];
         if (!p.exists) {
             revert NotFound();
         }
         if (
             direction > 1 ||
-            priceTick < -887272 ||
-            priceTick > 887272 ||
-            durationDays == 0 ||
-            durationDays > MAX_DURATION_DAYS
+            priceTick < TickMath.MIN_TICK ||
+            priceTick > TickMath.MAX_TICK ||
+            priceTick % int32(uint32(p.stepTicks)) != 0
         ) revert InvalidInput();
-        uint256 durationSeconds = uint256(durationDays) * SECONDS_PER_DAY;
-        if (durationSeconds > MAX_TIMESTAMP) {
-            revert InvalidInput();
-        }
-        id = uint256(keccak256(abi.encode(pairId, direction, priceTick, durationDays)));
+        id = TickBitmapMath.tickId(pairId, direction, priceTick);
         if (_ticks[id].exists) {
             revert AlreadyExists();
         }
@@ -399,12 +407,11 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         t.quote = direction == 0 ? p.token1 : p.token0;
         t.direction = direction;
         t.priceTick = priceTick;
-        t.durationDays = durationDays;
         t.priceX128 = Math.mulDiv(uint256(sqrtPriceX96), uint256(sqrtPriceX96), 1 << 64);
         t.active.P = P_PRECISION;
         t.exit.P = P_PRECISION;
         t.exists = true;
-        emit TickCreated(id, pairId, direction, priceTick, durationDays, t.asset, t.quote);
+        emit TickCreated(id, pairId, direction, priceTick);
     }
     function _requireTick(uint256 id) internal view returns (Tick storage t) {
         t = _ticks[id];
@@ -417,15 +424,36 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         q = TickView(
             t.asset,
             t.quote,
-            t.durationDays,
+            pairs[t.pairId].durationDays,
             t.priceX128,
             t.availableSupply,
             t.workingSupply,
             t.exitWorking,
             t.workingSupply - t.exitWorking,
             t.availableSupply + t.workingSupply - t.exitWorking,
-            t.settleCursor
+            t.settleCursor,
+            t.pairId,
+            t.direction,
+            t.priceTick
         );
+    }
+    function _setAvailable(Tick storage t, uint256 next) internal {
+        uint256 previous = t.availableSupply;
+        t.availableSupply = next;
+        if ((previous == 0) == (next == 0)) return;
+
+        Pair storage pair = pairs[t.pairId];
+        (int16 word, uint8 bit) = TickBitmapMath.position(t.priceTick / int32(uint32(pair.stepTicks)));
+        uint256 leaf = tickBitmap[t.pairId][t.direction][word];
+        uint256 mask = 1 << bit;
+        uint256 updated = next == 0 ? leaf & ~mask : leaf | mask;
+        tickBitmap[t.pairId][t.direction][word] = updated;
+
+        if ((leaf == 0) != (updated == 0)) {
+            uint256 summary = TickBitmapMath.summaryMask(t.direction, word);
+            if (updated == 0) pair.bitmap &= ~summary;
+            else pair.bitmap |= summary;
+        }
     }
     function getDomain(uint256 id, DomainKind kind) external view returns (Domain memory) {
         Tick storage t = _requireTick(id);
@@ -436,24 +464,24 @@ contract YieldOrders is Multicall, ReentrancyGuard {
             revert InvalidInput();
         }
     }
-    function _activePrincipal(Tick memory t) internal pure returns (uint256) {
+    function _activePrincipal(Tick storage t) internal view returns (uint256) {
         return t.availableSupply + t.workingSupply - t.exitWorking;
     }
-    function _quote(Tick memory t, uint256 x) internal pure returns (uint256 q) {
+    function _quote(Tick storage t, uint256 x) internal view returns (uint256 q) {
         q = Math.mulDiv(x, t.priceX128, Q128, Math.Rounding.Ceil);
         if (q == 0) {
             revert InvalidInput();
         }
         _bound(q);
     }
-    function _fullTermYield(Tick memory t, uint256 assetAmount) internal pure returns (uint256 result) {
+    function _fullTermYield(Tick storage t, uint256 assetAmount) internal view returns (uint256 result) {
         if (assetAmount == 0 || assetAmount > t.availableSupply) {
             revert InsufficientLiquidity();
         }
         result = YieldMath.fullTermYield(
             t.availableSupply,
             t.workingSupply - t.exitWorking,
-            t.durationDays,
+            pairs[t.pairId].durationDays,
             assetAmount
         );
         if (result == 0) {
@@ -461,43 +489,85 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         }
         _bound(result);
     }
-    function _swapAmounts(Tick memory t, uint256 x) internal pure returns (SwapPreview memory q) {
-        if (x == 0 || x > t.availableSupply) {
-            revert InsufficientLiquidity();
-        }
+    function _yieldFee(uint256 amount) internal pure returns (uint256) {
+        return amount / ((BPS) / PROTOCOL_FEE_BPS);
+    }
+    function _tradeFee(uint256 amount) internal pure returns (uint256) {
+        return amount / ((BPS * 10) / PROTOCOL_FEE_BPS);
+    }
+    function _swapAmounts(Tick storage t, uint256 x) internal view returns (SwapPreview memory q) {
+        if (x == 0 || x > t.availableSupply) revert InsufficientLiquidity();
         _bound(x);
         q.assetAmount = x;
         q.quotePrincipal = _quote(t, x);
-        q.swapFee = Math.mulDiv(q.quotePrincipal, PROTOCOL_FEE_BPS, BPS);
-        // The fixed fee is at most the quoted principal.
-        {
-            q.providerSwapProceeds = q.quotePrincipal - q.swapFee;
-        }
+        q.takerFee = _tradeFee(x);
+        q.netAssetOut = x - q.takerFee;
+        q.regularMakerFee = _tradeFee(q.quotePrincipal);
+        q.providerSwapProceeds = q.quotePrincipal - q.regularMakerFee;
     }
-    function _maturity(Tick memory t) internal view returns (uint256 maturity) {
+    function _maturity(Tick storage t) internal view returns (uint256 maturity) {
         if (block.timestamp > MAX_TIMESTAMP) {
             revert InvalidInput();
         }
-        uint256 duration = uint256(t.durationDays) * SECONDS_PER_DAY;
+        uint256 duration = uint256(pairs[t.pairId].durationDays) * SECONDS_PER_DAY;
         maturity = block.timestamp + duration;
         if (maturity > MAX_TIMESTAMP) {
             revert InvalidInput();
         }
     }
+    function _linkFee(uint256 amount) internal pure returns (uint256) {
+        return amount / ((BPS * 100) / PROTOCOL_FEE_BPS);
+    }
     function _reconcileLiability(address token, uint256 previous, uint256 current) internal {
         uint256 total = tokenLiability[token];
         total = current >= previous ? total + (current - previous) : total - (previous - current);
         tokenLiability[token] = total;
-        if (IERC20(token).balanceOf(address(this)) < total) {
-            revert Invariant();
-        }
+        uint256 balance = IERC20(token).balanceOf(address(this));
+        if (balance < total && (token != flashToken || total - balance > flashAmount)) revert Invariant();
     }
     /// @notice Collect protocol live surplus: fees, donations and positive rebases.
     function collectProtocolFees(address token, uint256 amount) external nonReentrant {
         if (amount == 0) revert InvalidInput();
+        if (flashToken != address(0)) revert InvalidState();
         _push(IERC20(token), FEE_TO, amount);
         _reconcileLiability(token, 0, 0);
         emit ProtocolFeesCollected(token, amount);
+    }
+
+    /// @notice Borrow a token in custody and repay it with a fee in the same transaction.
+    function flash(address token, uint256 amount, bytes calldata data) external {
+        uint256 fee = _linkFee(amount);
+        _flashStart(IERC20(token), amount);
+        uint256 repayAmount = amount + fee;
+        IYieldOrdersFlashCallback(msg.sender).onYieldOrdersFlash(token, amount, repayAmount, data);
+        _flashFinish(IERC20(token), repayAmount);
+        emit Flash(msg.sender, token, amount, fee);
+    }
+    function _flashStart(IERC20 token, uint256 amount) private nonReentrant {
+        if (address(token) == address(0) || amount == 0) revert InvalidInput();
+        if (flashToken != address(0)) revert InvalidState();
+        uint256 balance = token.balanceOf(address(this));
+        if (balance < amount) revert InsufficientLiquidity();
+        if (balance < tokenLiability[address(token)]) revert Invariant();
+
+        flashToken = address(token);
+        flashAmount = amount;
+        uint256 recipientBalance = token.balanceOf(msg.sender);
+        token.safeTransfer(msg.sender, amount);
+        if (
+            token.balanceOf(address(this)) != balance - amount ||
+            token.balanceOf(msg.sender) != recipientBalance + amount
+        ) revert UnsupportedToken();
+    }
+    function _flashFinish(IERC20 token, uint256 repayAmount) private nonReentrant {
+        if (flashToken != address(token)) revert InvalidState();
+        uint256 balance = token.balanceOf(address(this));
+        token.safeTransferFrom(msg.sender, address(this), repayAmount);
+        if (token.balanceOf(address(this)) != balance + repayAmount) revert UnsupportedToken();
+
+        delete flashToken;
+        delete flashAmount;
+        _reconcileLiability(address(token), 0, 0);
     }
     function _checkAsset(uint256 id, Tick storage t) internal {
         uint256 current = t.availableSupply + t.exitAssetReserve + t.yieldAssetReserve;
@@ -659,26 +729,14 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         s.yieldSum = d.yieldSum;
         s.quoteSum = d.quoteSum;
     }
-    function _snapshotStorage(Snapshot storage s, Domain storage d, uint256 principalX36) internal {
-        s.initialPrincipalX36 = principalX36;
-        s.generation = d.generation;
-        s.scale = d.scale;
-        s.P = d.P;
-        s.assetSum = d.assetSum;
-        s.yieldSum = d.yieldSum;
-        s.quoteSum = d.quoteSum;
-    }
     function _syncProvider(
         uint256 tickId,
         ProviderPosition memory position,
-        Tick memory tick
+        Tick storage tick
     ) internal view returns (ProviderPosition memory) {
         for (uint8 domainIndex = 0; domainIndex < 2; ++domainIndex) {
             bool isActive = domainIndex == 0;
             Snapshot memory snapshot = isActive ? position.active : position.exit;
-            if (snapshot.initialPrincipalX36 == 0) {
-                continue;
-            }
             DomainKind domainKind = DomainKind(domainIndex);
             for (uint8 streamIndex = 0; streamIndex < 3; ++streamIndex) {
                 if (isActive && streamIndex == 0) {
@@ -839,8 +897,8 @@ contract YieldOrders is Multicall, ReentrancyGuard {
             revert InvalidInput();
         }
         _pull(IERC20(t.asset), msg.sender, assetAmount);
-        t.availableSupply += assetAmount;
-        _snapshotStorage(p.active, t.active, principalX36);
+        _setAvailable(t, t.availableSupply + assetAmount);
+        p.active.initialPrincipalX36 = principalX36;
         p.timestamp = block.timestamp;
         _addEarn(msg.sender, id);
         _checkTick(id, t);
@@ -848,10 +906,10 @@ contract YieldOrders is Multicall, ReentrancyGuard {
     }
     // Provider vesting, withdrawal allocation, and collection.
     function _withdrawNumbers(
-        Tick memory t,
+        Tick storage t,
         uint256 principalX36,
         uint256 requested
-    ) internal pure returns (WithdrawPreview memory q) {
+    ) internal view returns (WithdrawPreview memory q) {
         if (requested == 0) {
             revert InvalidInput();
         }
@@ -865,11 +923,11 @@ contract YieldOrders is Multicall, ReentrancyGuard {
             revert Invariant();
         }
         // Both raw amounts are bounded by 1e30, so their product fits uint256.
-        {
+        unchecked {
             q.availableAssetOut = (q.principalAmount * t.availableSupply) / activePrincipal;
         }
         // The proportional Available part cannot exceed the withdrawn principal.
-        {
+        unchecked {
             q.workingToExit = q.principalAmount - q.availableAssetOut;
         }
         if (q.workingToExit > t.workingSupply - t.exitWorking) {
@@ -877,28 +935,28 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         }
         _bound(t.exitWorking + q.workingToExit);
         // principalAmount <= floor(principalX36 / X36), so subtraction cannot underflow.
-        {
+        unchecked {
             q.remainingActivePrincipal = (principalX36 - q.principalAmount * PRINCIPAL_PRECISION) / PRINCIPAL_PRECISION;
         }
     }
-    function _vesting(Tick memory t, uint256 timestamp) internal view returns (uint256 elapsed, uint256 duration) {
+    function _vesting(Tick storage t, uint256 timestamp) internal view returns (uint256 elapsed, uint256 duration) {
         // Valid Tick duration is below MAX_TIMESTAMP; EVM block time never precedes a stored provider timestamp.
         {
-            duration = uint256(t.durationDays) * SECONDS_PER_DAY;
+            duration = uint256(pairs[t.pairId].durationDays) * SECONDS_PER_DAY;
             elapsed = Math.min(block.timestamp - timestamp, duration);
         }
     }
-    function _withdrawYield(Tick memory t, ProviderPosition memory p, WithdrawPreview memory q) internal view {
+    function _withdrawYield(Tick storage t, ProviderPosition memory p, WithdrawPreview memory q) internal view {
         uint256 withdrawnX36;
         // The whole-raw withdrawal is bounded by 1e30, so its X36 conversion fits uint256.
-        {
+        unchecked {
             withdrawnX36 = q.principalAmount * PRINCIPAL_PRECISION;
         }
         uint256 yieldForWithdraw = Math.mulDiv(p.owedActiveYieldAsset, withdrawnX36, p.active.initialPrincipalX36);
         (uint256 elapsed, uint256 duration) = _vesting(t, p.timestamp);
         q.yieldAssetOut = Math.mulDiv(yieldForWithdraw, elapsed, duration);
         // elapsed <= duration, hence the vested amount cannot exceed its attributable Yield.
-        {
+        unchecked {
             q.unvestedYield = yieldForWithdraw - q.yieldAssetOut;
         }
     }
@@ -915,26 +973,26 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         if (block.timestamp <= p.timestamp) {
             revert Cooldown();
         }
-        Tick memory tm = t;
-        q = _withdrawNumbers(tm, p.active.initialPrincipalX36, principalAmount);
-        _withdrawYield(tm, p, q);
+        q = _withdrawNumbers(t, p.active.initialPrincipalX36, principalAmount);
+        _withdrawYield(t, p, q);
         if (q.availableAssetOut < minImmediateAssetOut) revert Slippage();
         // These two outputs partition yieldForWithdraw, which is at most the synced owed balance.
-        {
+        unchecked {
             p.owedActiveYieldAsset -= q.yieldAssetOut + q.unvestedYield;
         }
-        t.availableSupply -= q.availableAssetOut;
+        uint256 oldActive = _activePrincipal(t);
+        _setAvailable(t, t.availableSupply - q.availableAssetOut);
         t.exitWorking += q.workingToExit;
-        _snapshotStorage(p.active, t.active, p.active.initialPrincipalX36 - q.principalAmount * PRINCIPAL_PRECISION);
+        p.active.initialPrincipalX36 -= q.principalAmount * PRINCIPAL_PRECISION;
         if (q.workingToExit != 0) {
             uint256 exitX36 = p.exit.initialPrincipalX36 + q.workingToExit * PRINCIPAL_PRECISION;
             if (exitX36 > MAX_ACCOUNTING_AMOUNT * PRINCIPAL_PRECISION) {
                 revert InvalidInput();
             }
-            _snapshotStorage(p.exit, t.exit, exitX36);
+            p.exit.initialPrincipalX36 = exitX36;
         }
-        if (t.availableSupply + t.workingSupply == t.exitWorking) {
-            _deplete(id, DomainKind.Active, t.active, _activePrincipal(tm), 0);
+        if (oldActive == q.principalAmount) {
+            _deplete(id, DomainKind.Active, t.active, oldActive, 0);
         }
         if (q.unvestedYield != 0) {
             t.yieldAssetReserve -= q.unvestedYield;
@@ -954,7 +1012,10 @@ contract YieldOrders is Multicall, ReentrancyGuard {
             q.unvestedYield
         );
     }
-    function _collectAmounts(Tick memory t, ProviderPosition memory p) internal view returns (CollectPreview memory q) {
+    function _collectAmounts(
+        Tick storage t,
+        ProviderPosition memory p
+    ) internal view returns (CollectPreview memory q) {
         (uint256 elapsed, uint256 duration) = _vesting(t, p.timestamp);
         q.exitAsset = p.owedExitAsset;
         q.activeYieldAsset = Math.mulDiv(p.owedActiveYieldAsset, elapsed, duration);
@@ -965,7 +1026,7 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         q.totalQuoteOut = q.exitQuote + q.activeQuote;
         q.resolvingPrincipal = p.exit.initialPrincipalX36 / PRINCIPAL_PRECISION;
         // The vesting fraction is at most one for each independent Yield balance.
-        {
+        unchecked {
             q.outstandingActiveYieldAsset = p.owedActiveYieldAsset - q.activeYieldAsset;
             q.outstandingExitYieldAsset = p.owedExitYieldAsset - q.exitYieldAsset;
         }
@@ -982,7 +1043,7 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         t.activeQuoteReserve -= q.activeQuote;
         p.owedExitAsset = 0;
         // Collect deducts only the vested portions, each no greater than its owed balance.
-        {
+        unchecked {
             p.owedActiveYieldAsset -= q.activeYieldAsset;
             p.owedExitYieldAsset -= q.exitYieldAsset;
         }
@@ -1020,13 +1081,12 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         if (block.timestamp > deadline) {
             revert Expired();
         }
-        Tick memory tm = t;
-        SwapPreview memory q = _swapAmounts(tm, assetAmount);
-        uint256 fullYield = _fullTermYield(tm, assetAmount);
+        uint256 fullYield = _fullTermYield(t, assetAmount);
+        uint256 quotePrincipal = _quote(t, assetAmount);
         if (fullYield > maxFullTermYieldAsset) {
             revert Slippage();
         }
-        uint256 maturity = _maturity(tm);
+        uint256 maturity = _maturity(t);
         // Full precision mulDiv makes every 1..termSeconds elapsed quote representable.
         if (assetAmount > type(uint256).max - fullYield) {
             revert InvalidInput();
@@ -1039,18 +1099,17 @@ contract YieldOrders is Multicall, ReentrancyGuard {
             seq,
             msg.sender,
             assetAmount,
-            q.quotePrincipal,
+            quotePrincipal,
             fullYield,
-            q.swapFee,
             block.timestamp,
             maturity,
             Status.ACTIVE
         );
         _addUsePosition(msg.sender, positionId);
-        t.availableSupply -= assetAmount;
+        _setAvailable(t, t.availableSupply - assetAmount);
         t.workingSupply += assetAmount;
-        t.quoteEscrow += q.quotePrincipal;
-        _pull(IERC20(t.quote), msg.sender, q.quotePrincipal);
+        t.quoteEscrow += quotePrincipal;
+        _pull(IERC20(t.quote), msg.sender, quotePrincipal);
         _push(IERC20(t.asset), msg.sender, assetAmount);
         _checkTick(id, t);
         emit UseOpened(
@@ -1059,15 +1118,14 @@ contract YieldOrders is Multicall, ReentrancyGuard {
             seq,
             msg.sender,
             assetAmount,
-            q.quotePrincipal,
+            quotePrincipal,
             fullYield,
-            q.swapFee,
             block.timestamp,
             maturity,
             referrer
         );
     }
-    function _repayAmounts(Position memory p, Tick memory t) internal view returns (RepayResult memory q) {
+    function _repayAmounts(Position memory p, Tick storage t) internal view returns (RepayResult memory q) {
         if (p.status != Status.ACTIVE || block.timestamp >= p.maturity) {
             revert InvalidState();
         }
@@ -1083,21 +1141,21 @@ contract YieldOrders is Multicall, ReentrancyGuard {
             revert Invariant();
         }
         _bound(q.grossYieldAsset);
-        q.yieldFeeAsset = Math.mulDiv(q.grossYieldAsset, PROTOCOL_FEE_BPS, BPS);
+        q.yieldFeeAsset = _yieldFee(q.grossYieldAsset);
         q.totalAssetIn = q.assetPrincipal + q.grossYieldAsset;
         q.exitFill = Math.min(p.assetAmount, t.exitWorking);
         uint256 netYield;
         // exitFill <= assetAmount and the 1% fee <= gross Yield.
-        {
+        unchecked {
             q.activeReturn = p.assetAmount - q.exitFill;
             netYield = q.grossYieldAsset - q.yieldFeeAsset;
         }
         // Both factors are at most 1e30, so their product fits uint256.
-        {
+        unchecked {
             q.exitYieldAsset = (netYield * q.exitFill) / p.assetAmount;
         }
         // The Exit allocation cannot exceed the net funded Yield.
-        {
+        unchecked {
             q.activeYieldAsset = netYield - q.exitYieldAsset;
         }
         q.quotePrincipalUnlocked = p.quotePrincipal;
@@ -1115,9 +1173,8 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         if (p.user != msg.sender) {
             revert Unauthorized();
         }
-        Tick memory tm = t;
         Position memory pm = p;
-        q = _repayAmounts(pm, tm);
+        q = _repayAmounts(pm, t);
         q.positionId = positionId;
         q.tickId = pm.tickId;
         q.tickSeq = pm.tickSeq;
@@ -1125,7 +1182,7 @@ contract YieldOrders is Multicall, ReentrancyGuard {
             revert Slippage();
         }
         uint256 oldExit = t.exitWorking;
-        uint256 oldActive = _activePrincipal(tm);
+        uint256 oldActive = _activePrincipal(t);
         _pull(IERC20(t.asset), msg.sender, q.totalAssetIn);
         if (q.exitFill != 0) {
             _fund(t.exit, oldExit, q.exitFill, q.exitYieldAsset, 0);
@@ -1135,7 +1192,7 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         }
         t.workingSupply -= pm.assetAmount;
         t.exitWorking -= q.exitFill;
-        t.availableSupply += q.activeReturn;
+        _setAvailable(t, t.availableSupply + q.activeReturn);
         t.exitAssetReserve += q.exitFill;
         t.yieldAssetReserve += q.grossYieldAsset - q.yieldFeeAsset;
         t.quoteEscrow -= pm.quotePrincipal;
@@ -1165,6 +1222,7 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         uint256 id,
         uint256 assetAmount,
         uint256 maxQuoteIn,
+        uint256 minAssetOut,
         uint256 deadline,
         address referrer
     ) external nonReentrant returns (SwapPreview memory q) {
@@ -1173,75 +1231,67 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         if (block.timestamp > deadline) {
             revert Expired();
         }
-        Tick memory tm = t;
-        q = _swapAmounts(tm, assetAmount);
-        if (q.quotePrincipal > maxQuoteIn) {
+        q = _swapAmounts(t, assetAmount);
+        if (q.quotePrincipal > maxQuoteIn || q.netAssetOut < minAssetOut) {
             revert Slippage();
         }
-        uint256 oldActive = _activePrincipal(tm);
+        uint256 oldActive = _activePrincipal(t);
         _pull(IERC20(t.quote), msg.sender, q.quotePrincipal);
         _fund(t.active, oldActive, 0, 0, q.providerSwapProceeds);
-        t.availableSupply -= assetAmount;
+        _setAvailable(t, t.availableSupply - assetAmount);
         t.activeQuoteReserve += q.providerSwapProceeds;
         _deplete(id, DomainKind.Active, t.active, oldActive, oldActive - assetAmount);
-        _push(IERC20(t.asset), msg.sender, assetAmount);
+        _push(IERC20(t.asset), msg.sender, q.netAssetOut);
         _checkTick(id, t);
-        emit ImmediateSwap(id, msg.sender, assetAmount, q.quotePrincipal, q.swapFee, q.providerSwapProceeds, referrer);
-    }
-    /// @dev Shared by direct and automatic Close execution.
-    function _closeAmounts(
-        uint256 assetAmount,
-        uint256 quotePrincipal,
-        uint256 closeFee,
-        uint256 exitWorking
-    ) internal pure returns (CloseAmounts memory amounts) {
-        amounts.quoteProceeds = quotePrincipal - closeFee;
-        amounts.exitFill = Math.min(assetAmount, exitWorking);
-        amounts.activeFill = assetAmount - amounts.exitFill;
-        // Both factors are at most 1e30, so their product fits uint256.
-        {
-            amounts.exitQuote = (amounts.quoteProceeds * amounts.exitFill) / assetAmount;
-        }
-        amounts.activeQuote = amounts.quoteProceeds - amounts.exitQuote;
+        emit Swapped(
+            id,
+            msg.sender,
+            assetAmount,
+            q.quotePrincipal,
+            q.netAssetOut,
+            q.takerFee,
+            q.regularMakerFee,
+            referrer
+        );
     }
     function _close(uint256 positionId, Position storage p, Tick storage t) internal returns (CloseResult memory q) {
         if (p.status != Status.ACTIVE || block.timestamp < p.maturity) {
             revert InvalidState();
         }
         Position memory pm = p;
-        CloseAmounts memory amounts = _closeAmounts(pm.assetAmount, pm.quotePrincipal, pm.closeFee, t.exitWorking);
-        q = CloseResult(
-            positionId,
-            pm.tickId,
-            pm.tickSeq,
-            pm.closeFee,
-            amounts.quoteProceeds,
-            amounts.exitFill,
-            amounts.activeFill,
-            amounts.exitQuote,
-            amounts.activeQuote
-        );
+        q.positionId = positionId;
+        q.tickId = pm.tickId;
+        q.tickSeq = pm.tickSeq;
+        q.exitFill = Math.min(pm.assetAmount, t.exitWorking);
+        q.activeFill = pm.assetAmount - q.exitFill;
+        uint256 exitGross = (pm.quotePrincipal * q.exitFill) / pm.assetAmount;
+        uint256 regularGross = pm.quotePrincipal - exitGross;
+        q.exitFee = _tradeFee(exitGross);
+        q.regularFee = _tradeFee(regularGross);
+        q.closeFee = q.exitFee + q.regularFee;
+        q.exitQuote = exitGross - q.exitFee;
+        q.activeQuote = regularGross - q.regularFee;
         uint256 oldExit = t.exitWorking;
         uint256 oldActive = t.availableSupply + t.workingSupply - oldExit;
-        if (amounts.exitFill != 0 && amounts.exitQuote != 0) {
-            _fund(t.exit, oldExit, 0, 0, amounts.exitQuote);
+        if (q.exitFill != 0 && q.exitQuote != 0) {
+            _fund(t.exit, oldExit, 0, 0, q.exitQuote);
         }
-        if (amounts.activeFill != 0 && amounts.activeQuote != 0) {
-            _fund(t.active, oldActive, 0, 0, amounts.activeQuote);
+        if (q.activeFill != 0 && q.activeQuote != 0) {
+            _fund(t.active, oldActive, 0, 0, q.activeQuote);
         }
         t.workingSupply -= pm.assetAmount;
-        t.exitWorking -= amounts.exitFill;
+        t.exitWorking -= q.exitFill;
         t.quoteEscrow -= pm.quotePrincipal;
-        t.exitQuoteReserve += amounts.exitQuote;
-        t.activeQuoteReserve += amounts.activeQuote;
-        if (amounts.exitFill != 0) {
-            _deplete(pm.tickId, DomainKind.Exit, t.exit, oldExit, oldExit - amounts.exitFill);
+        t.exitQuoteReserve += q.exitQuote;
+        t.activeQuoteReserve += q.activeQuote;
+        if (q.exitFill != 0) {
+            _deplete(pm.tickId, DomainKind.Exit, t.exit, oldExit, oldExit - q.exitFill);
         }
-        if (amounts.activeFill != 0) {
-            _deplete(pm.tickId, DomainKind.Active, t.active, oldActive, oldActive - amounts.activeFill);
+        if (q.activeFill != 0) {
+            _deplete(pm.tickId, DomainKind.Active, t.active, oldActive, oldActive - q.activeFill);
         }
         _checkTick(pm.tickId, t);
-        emit TermClosed(
+        emit Closed(
             positionId,
             pm.tickId,
             pm.tickSeq,
@@ -1249,12 +1299,12 @@ contract YieldOrders is Multicall, ReentrancyGuard {
             msg.sender,
             pm.assetAmount,
             pm.quotePrincipal,
-            pm.closeFee,
-            amounts.quoteProceeds,
-            amounts.exitFill,
-            amounts.activeFill,
-            amounts.exitQuote,
-            amounts.activeQuote
+            q.exitFee,
+            q.regularFee,
+            q.exitFill,
+            q.activeFill,
+            q.exitQuote,
+            q.activeQuote
         );
         _removePosition(positionId, pm);
     }
@@ -1272,24 +1322,26 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         if (cursorTarget) t.settleCursor += 1;
     }
     function getEarnPosition(address owner, uint256 id) external view returns (EarnPositionView memory q) {
-        _requireTick(id);
-        Tick memory tick = _ticks[id];
+        Tick storage tick = _requireTick(id);
         ProviderPosition memory p = _syncProvider(id, _providers[id][owner], tick);
         return _earnPosition(tick, p);
     }
-    function _earnPosition(Tick memory t, ProviderPosition memory p) internal view returns (EarnPositionView memory q) {
+    function _earnPosition(
+        Tick storage t,
+        ProviderPosition memory p
+    ) internal view returns (EarnPositionView memory q) {
         q.activePrincipal = p.active.initialPrincipalX36 / PRINCIPAL_PRECISION;
         q.activePrincipalX36 = p.active.initialPrincipalX36;
         q.exitPrincipalX36 = p.exit.initialPrincipalX36;
         uint256 activePrincipal = _activePrincipal(t);
         if (activePrincipal != 0) {
             // Both raw amounts are bounded by 1e30, so their product fits uint256.
-            {
+            unchecked {
                 q.activeAvailable = (q.activePrincipal * t.availableSupply) / activePrincipal;
             }
         }
         // The Available fraction cannot exceed the provider's Active principal.
-        {
+        unchecked {
             q.activeWorking = q.activePrincipal - q.activeAvailable;
         }
         q.resolvingPrincipal = p.exit.initialPrincipalX36 / PRINCIPAL_PRECISION;
@@ -1316,7 +1368,7 @@ contract YieldOrders is Multicall, ReentrancyGuard {
         uint256 id,
         uint256 assetAmount
     ) external view returns (uint256 quotePrincipal, uint256 fullTermYieldAsset) {
-        Tick memory t = _requireTick(id);
+        Tick storage t = _requireTick(id);
         quotePrincipal = _quote(t, assetAmount);
         fullTermYieldAsset = _fullTermYield(t, assetAmount);
     }

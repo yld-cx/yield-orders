@@ -269,23 +269,27 @@ export class TickModel {
     this.exitQuoteReserve -= result.exitQuote;
     return result;
   }
-  close(x: bigint, proceeds: bigint) {
-    const e = min(x, this.exitWorking),
-      a = x - e,
-      eq = (proceeds * e) / x;
+  close(x: bigint, grossQuote: bigint) {
+    const e = min(x, this.exitWorking);
+    const a = x - e;
+    const exitGross = (grossQuote * e) / x;
+    const activeGross = grossQuote - exitGross;
+    const eq = exitGross - exitGross / 1000n;
+    const aq = activeGross - activeGross / 1000n;
+    this.quoteFees += grossQuote - eq - aq;
     if (e > 0n) {
       this.exit.fund({ asset: 0n, yield: 0n, quote: eq });
       this.exit.deplete(e);
     }
     if (a > 0n) {
-      this.active.fund({ asset: 0n, yield: 0n, quote: proceeds - eq });
+      this.active.fund({ asset: 0n, yield: 0n, quote: aq });
       this.active.deplete(a);
     }
     this.working -= x;
     this.exitWorking -= e;
-    this.quoteEscrow -= x;
+    this.quoteEscrow -= grossQuote;
     this.exitQuoteReserve += eq;
-    this.activeQuoteReserve += proceeds - eq;
+    this.activeQuoteReserve += aq;
   }
   assetLiability() {
     return this.available + this.exitAssetReserve + this.fundedYield - this.paidYield - this.unvestedYieldFees;

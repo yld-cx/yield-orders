@@ -80,7 +80,7 @@ export function withSimulatedActions(
       return result;
     },
     previewSwap: async ([id, amount]) =>
-      simulate("swap", [id, amount, 2n ** 256n - 1n, 2n ** 256n - 1n, zeroAddress], taker),
+      simulate("swap", [id, amount, 2n ** 256n - 1n, 0n, 2n ** 256n - 1n, zeroAddress], taker),
     previewCollect: async ([id, owner]) => simulate("collect", [id], owner),
   };
   return new Proxy(market, {

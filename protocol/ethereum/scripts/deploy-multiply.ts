@@ -2,10 +2,13 @@ import { writeFile } from "node:fs/promises";
 import { network } from "hardhat";
 import { verifySafeDeployment } from "@yld-cx/sdk/safe";
 import { keccak256, type Address, type Hex } from "viem";
-import core from "../deployments/config.json" with { type: "json" };
+import { readManifest } from "./deployment.js";
 import resolver from "../deployments/resolver.json" with { type: "json" };
 import manifest from "../deployments/multiply.json" with { type: "json" };
 import { multiplyConstructorArgs } from "./multiply-deployment.js";
+
+const core = await readManifest();
+if (!core.address || !core.runtimeCodeHash) throw new Error("v0.5 Core deployment is unavailable");
 
 const { viem, networkName } = await network.create();
 const client = await viem.getPublicClient();
@@ -20,7 +23,7 @@ const config = manifest.chains[id] as {
   codeHash: Hex | null;
 };
 if (!config || config.multiply) throw new Error("Multiply deployment already recorded or unsupported network");
-const constructorArgs = multiplyConstructorArgs(resolver.chains[id].morpho, config.usdToken);
+const constructorArgs = multiplyConstructorArgs(core.address, resolver.chains[id].morpho, config.usdToken);
 const [yld, morpho, usdToken] = constructorArgs;
 const [yldCode, morphoCode, usdTokenCode] = await Promise.all([
   client.getCode({ address: yld }),

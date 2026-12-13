@@ -156,11 +156,11 @@ contract YieldMultiplyTest {
             address(batch),
             address(safe).codehash
         );
-        uint256 pair = yld.createPair(address(usdc), address(token));
+        uint256 pair = yld.createPair(address(usdc), address(token), 100, 7);
         uint8 direction = address(usdc) < address(token) ? 0 : 1;
-        pump = yld.createTick(pair, direction, 0, 7);
-        secondPump = yld.createTick(pair, direction, 1, 7);
-        dump = yld.createTick(pair, 1 - direction, 0, 7);
+        pump = yld.createTick(pair, direction, 0);
+        secondPump = yld.createTick(pair, direction, 100);
+        dump = yld.createTick(pair, 1 - direction, 0);
         usdc.mint(address(this), 100_000);
         token.mint(address(this), 100_000);
         usdc.approve(address(yld), 60_000);
@@ -488,7 +488,7 @@ contract YieldMultiplyTest {
     }
 
     function testCloseAfterHighestRentalSettlesExternally() external {
-        (YieldMultiply.Execution memory e, bytes memory calls) = opening(true, true, 902);
+        (YieldMultiply.Execution memory e, bytes memory calls) = opening(true, true, 906);
         authorize(e, calls);
         multiply.execute(e, calls, hex"01");
         vm.warp(yld.getPosition(2).maturity);

@@ -21,12 +21,12 @@ describe("user liabilities and adversarial transfers", async () => {
     const asset = await deploy();
     const quote = await deploy();
     const market = await viem.deployContract("YieldOrders", [fee.account.address]);
-    await market.write.createPair([asset.address, quote.address]);
-    const [pair] = await market.read.getPair([asset.address, quote.address]);
     const direction = asset.address.toLowerCase() < quote.address.toLowerCase() ? 0 : 1;
     const create = async (dir: number, days: bigint) => {
-      const { result } = await market.simulate.createTick([pair, dir, 0, days]);
-      await market.write.createTick([pair, dir, 0, days]);
+      const [pair, , , exists] = await market.read.getPair([asset.address, quote.address, 100, days]);
+      if (!exists) await market.write.createPair([asset.address, quote.address, 100, days]);
+      const { result } = await market.simulate.createTick([pair, dir, 0]);
+      await market.write.createTick([pair, dir, 0]);
       return result;
     };
     const tick = await create(direction, 1n);
@@ -333,7 +333,7 @@ describe("user liabilities and adversarial transfers", async () => {
     for (let i = 1; i <= 12; i++) {
       const forward = i % 2 === 1;
       const id = i === 1 ? tick : i === 2 ? reverse : await create(forward ? direction : 1 - direction, BigInt(i));
-      const amount = BigInt(1000 + i * 123);
+      const amount = BigInt(10_000 + i * 123);
       await market.write.supply([id, amount, zeroAddress], { account: supplier.account });
       if (forward) a += amount;
       else q += amount;
@@ -346,15 +346,17 @@ describe("user liabilities and adversarial transfers", async () => {
         q -= x;
         a += x;
       }
-      await market.write.swap([id, x, MAX, MAX, zeroAddress], { account: taker.account });
+      await market.write.swap([id, x, MAX, 0n, MAX, zeroAddress], { account: taker.account });
       if (forward) {
         a -= x;
-        q += x - x / 100n;
-        feesQ += x / 100n;
+        q += x - x / 1000n;
+        feesQ += x / 1000n;
+        feesA += x / 1000n;
       } else {
         q -= x;
-        a += x - x / 100n;
-        feesA += x / 100n;
+        a += x - x / 1000n;
+        feesA += x / 1000n;
+        feesQ += x / 1000n;
       }
       assert.equal(await market.read.tokenLiability([asset.address]), a);
       assert.equal(await market.read.tokenLiability([quote.address]), q);
@@ -379,13 +381,13 @@ describe("user liabilities and adversarial transfers", async () => {
         if (action === "repay") {
           await market.write.use([tick, 1000n, MAX, MAX, zeroAddress], { account: taker.account });
         } else if (action === "collect") {
-          await market.write.swap([tick, 1000n, MAX, MAX, zeroAddress], { account: taker.account });
+          await market.write.swap([tick, 1000n, MAX, 0n, MAX, zeroAddress], { account: taker.account });
           if ((await surplus(market, quote)) > 0n)
             await market.write.collectProtocolFees([quote.address, await surplus(market, quote)]);
         }
         const outgoing = action === "use" || action === "swap" ? asset : quote;
         if (covered) await outgoing.write.mint([market.address, 1n]);
-        await outgoing.write.configure([market.address, 0n, 0n, 1n, 0]);
+        await outgoing.write.configure([market.address, 0n, 0n, action === "swap" ? 2n : 1n, 0]);
         const recipient = action === "collect" ? supplier.account.address : taker.account.address;
         const snapshot = async () => ({
           assetBalance: await asset.read.balanceOf([market.address]),
@@ -404,7 +406,7 @@ describe("user liabilities and adversarial transfers", async () => {
           action === "use"
             ? market.write.use([tick, 1000n, MAX, MAX, zeroAddress], { account: taker.account })
             : action === "swap"
-              ? market.write.swap([tick, 1000n, MAX, MAX, zeroAddress], { account: taker.account })
+              ? market.write.swap([tick, 1000n, MAX, 0n, MAX, zeroAddress], { account: taker.account })
               : action === "repay"
                 ? market.write.repay([1n, MAX], { account: taker.account })
                 : market.write.collect([tick], { account: supplier.account });
@@ -415,7 +417,7 @@ describe("user liabilities and adversarial transfers", async () => {
           await execute();
           assert.equal(
             (await outgoing.read.balanceOf([recipient])) - before.recipientBalance,
-            action === "collect" ? 990n : 1000n,
+            action === "collect" || action === "swap" ? 999n : 1000n,
           );
           assert.equal(await surplus(market, outgoing), 0n);
           await backed();
@@ -477,9 +479,10 @@ describe("user liabilities and adversarial transfers", async () => {
       model.assetFees += gross / 100n;
       model.repay(40000n, gross - gross / 100n);
       await check();
-      await market.write.swap([id, 4000n, MAX, MAX, zeroAddress], { account: taker.account });
-      model.swap(4000n, 3960n);
-      model.quoteFees += 40n;
+      await market.write.swap([id, 4000n, MAX, 0n, MAX, zeroAddress], { account: taker.account });
+      model.swap(4000n, 3996n);
+      model.quoteFees += 4n;
+      model.assetFees += 4n;
       await check();
       const earlyClaim = await market.write.collect([id], { account: supplier.account });
       model.collect(supplier.account.address, await timestamp(earlyClaim), days * 86400n);
@@ -489,8 +492,7 @@ describe("user liabilities and adversarial transfers", async () => {
     for (const { id, days, model } of states) {
       // Collect's mandatory cursor step automatically closes the remaining mature Use.
       const claim = await market.write.collect([id], { account: supplier.account });
-      model.close(20000n, 19800n);
-      model.quoteFees += 200n;
+      model.close(20000n, 20000n);
       const expected = model.collect(supplier.account.address, await timestamp(claim), days * 86400n);
       const actual = parseEventLogs({
         abi: market.abi,

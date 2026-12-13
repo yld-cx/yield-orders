@@ -43,18 +43,18 @@ describe("Multicall product previews", async () => {
     });
     const ast = getContract({ address: asset.address, abi: mockERC20Abi, client: { public: client, wallet: fee } });
     const quo = getContract({ address: quote.address, abi: mockERC20Abi, client: { public: client, wallet: fee } });
-    await market.write.createPair([ast.address, quo.address]);
-    const [pairId] = await market.read.getPair([ast.address, quo.address]);
+    await market.write.createPair([ast.address, quo.address, 100, 1n]);
+    const [pairId] = await market.read.getPair([ast.address, quo.address, 100, 1n]);
     const direction = ast.address.toLowerCase() < quo.address.toLowerCase() ? 0 : 1;
     const tickId = BigInt(
       keccak256(
         encodeAbiParameters(
-          [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }, { type: "uint64" }],
-          [pairId, direction, 0, 1n],
+          [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }],
+          [pairId, direction, 0],
         ),
       ),
     );
-    await market.write.createTick([pairId, direction, 0, 1n]);
+    await market.write.createTick([pairId, direction, 0]);
     for (const actor of [alice, taker]) {
       await ast.write.mint([actor.account.address, 10n ** 25n]);
       await quo.write.mint([actor.account.address, 10n ** 25n]);
@@ -118,7 +118,6 @@ describe("Multicall product previews", async () => {
     const position = await market.read.getPosition([newId]);
     assert.equal(position.quotePrincipal, used[1].quotePrincipal);
     assert.equal(position.fullTermYieldAsset, used[1].fullTermYieldAsset);
-    assert.equal(position.closeFee, used[1].closeFee);
     assert.equal(position.maturity - position.openedAt, DAY);
     assert.deepEqual(await market.read.getTick([tickId]), used[2]);
 
@@ -179,21 +178,21 @@ describe("Multicall product previews", async () => {
     assert.deepEqual(await market.read.getTick([tickId]), collect[2]);
 
     const swap = await simulate(taker, [
-      call("swap", [tickId, 100n * E, 100n * E, await deadline(), zeroAddress]),
+      call("swap", [tickId, 100n * E, 100n * E, 0n, await deadline(), zeroAddress]),
       call("getTick", [tickId]),
       call("getEarnPosition", [alice.account.address, tickId]),
     ]);
-    const swapHash = await market.write.swap([tickId, 100n * E, 100n * E, await deadline(), zeroAddress], {
+    const swapHash = await market.write.swap([tickId, 100n * E, 100n * E, 0n, await deadline(), zeroAddress], {
       account: taker.account,
     });
     const swapEvent = parseEventLogs({
       abi,
       logs: (await client.getTransactionReceipt({ hash: swapHash })).logs,
-      eventName: "ImmediateSwap",
+      eventName: "Swapped",
     })[0].args;
-    assert.equal(swapEvent.quotePrincipal, swap[0].quotePrincipal);
-    assert.equal(swapEvent.swapFee, swap[0].swapFee);
-    assert.equal(swapEvent.providerSwapProceeds, swap[0].providerSwapProceeds);
+    assert.equal(swapEvent.grossQuote, swap[0].quotePrincipal);
+    assert.equal(swapEvent.regularMakerFee, swap[0].regularMakerFee);
+    assert.equal(swapEvent.netAssetOut, swap[0].netAssetOut);
     assert.deepEqual(await market.read.getTick([tickId]), swap[1]);
     assert.deepEqual(await market.read.getEarnPosition([alice.account.address, tickId]), swap[2]);
 

@@ -1,5 +1,5 @@
 {
-  "version": "0.4",
+  "version": "0.5",
   "unit": "raw token units; X36 values are decimal integer strings",
   "principalPrecision": "1000000000000000000000000000000000000",
   "withdrawal": {
@@ -24,7 +24,9 @@
       "priceTick": 1000,
       "assetRaw": "1000000",
       "quotePrincipalRaw": "1105166",
-      "swapFeeRaw": "11051"
+      "regularMakerFeeRaw": "1105",
+      "takerFeeRaw": "1000",
+      "netAssetOutRaw": "999000"
     },
     {
       "direction": 1,
@@ -33,7 +35,9 @@
       "priceTick": 1000,
       "assetRaw": "1000000",
       "quotePrincipalRaw": "1105166",
-      "swapFeeRaw": "11051"
+      "regularMakerFeeRaw": "1105",
+      "takerFeeRaw": "1000",
+      "netAssetOutRaw": "999000"
     }
   ],
   "exitFirstRepay": {

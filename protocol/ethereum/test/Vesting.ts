@@ -32,18 +32,18 @@ describe("provider Yield vesting", async () => {
     );
     const ast = getContract({ address: asset.address, abi: mockERC20Abi, client: { public: client, wallet: fee } });
     const quo = getContract({ address: quote.address, abi: mockERC20Abi, client: { public: client, wallet: fee } });
-    await market.write.createPair([ast.address, quo.address]);
-    const [pairId] = await market.read.getPair([ast.address, quo.address]);
+    await market.write.createPair([ast.address, quo.address, 100, 1n]);
+    const [pairId] = await market.read.getPair([ast.address, quo.address, 100, 1n]);
     const direction = ast.address.toLowerCase() < quo.address.toLowerCase() ? 0 : 1;
     const tickId = BigInt(
       keccak256(
         encodeAbiParameters(
-          [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }, { type: "uint64" }],
-          [pairId, direction, 0, 1n],
+          [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }],
+          [pairId, direction, 0],
         ),
       ),
     );
-    await market.write.createTick([pairId, direction, 0, 1n]);
+    await market.write.createTick([pairId, direction, 0]);
     for (const who of [alice, bob, taker]) {
       await ast.write.mint([who.account.address, 10n ** 30n]);
       await quo.write.mint([who.account.address, 10n ** 30n]);
@@ -297,7 +297,7 @@ describe("provider Yield vesting", async () => {
     await market.write.supply([tickId, 1_000n * E, zeroAddress], { account: alice.account });
     await fund();
     const originalTimestamp = (await market.read.getEarnPosition([alice.account.address, tickId])).timestamp;
-    await market.write.swap([tickId, 1_000n * E, 1_000n * E, await deadline(), zeroAddress], {
+    await market.write.swap([tickId, 1_000n * E, 1_000n * E, 0n, await deadline(), zeroAddress], {
       account: taker.account,
     });
     assert.equal((await market.read.getDomain([tickId, 0])).generation, 1n);
@@ -342,7 +342,7 @@ describe("provider Yield vesting", async () => {
     await market.write.supply([tickId, 2n * E, zeroAddress], { account: alice.account });
     await market.write.supply([tickId, 1n * E, zeroAddress], { account: bob.account });
     await fund(1n * E);
-    await market.write.swap([tickId, 1n * E, 1n * E, await deadline(), zeroAddress], { account: taker.account });
+    await market.write.swap([tickId, 1n * E, 1n * E, 0n, await deadline(), zeroAddress], { account: taker.account });
     const prior = await market.read.getEarnPosition([alice.account.address, tickId]);
     assert.notEqual(prior.activePrincipalX36 % X, 0n);
     const feeBefore = await ast.read.balanceOf([fee.account.address]);

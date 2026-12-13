@@ -2,6 +2,7 @@
 pragma solidity ^0.8.38;
 
 import {YieldOrders} from "../YieldOrders.sol";
+import {ResolverTestCore} from "./ResolverTestCore.sol";
 import {YieldResolver, IMorphoFlashLoanCallback} from "../periphery/YieldResolver.sol";
 import {MockERC20} from "./MockERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -153,7 +154,7 @@ contract YieldResolverTest {
     uint256 private tick;
     address private constant TO = address(0xbeef);
     function setUp() public {
-        yld = new YieldOrders(address(0xf00));
+        yld = new ResolverTestCore(address(0xf00));
         a = new MockERC20("Asset", "A", 18);
         q = new MockERC20("Quote", "Q", 18);
         f = new MockERC20("Flash", "F", 18);
@@ -161,8 +162,8 @@ contract YieldResolverTest {
         permit2 = new ResolverPermit2Mock();
         router = new ResolverRouterMock(permit2);
         resolver = new YieldResolver(address(yld), address(morpho), address(router), address(permit2));
-        uint256 pair = yld.createPair(address(a), address(q));
-        tick = yld.createTick(pair, address(a) < address(q) ? 0 : 1, 0, 7);
+        uint256 pair = yld.createPair(address(a), address(q), 100, 7);
+        tick = yld.createTick(pair, address(a) < address(q) ? 0 : 1, 0);
         a.mint(address(this), 10000);
         a.approve(address(yld), 10000);
         yld.supply(tick, 10000, address(0));
@@ -442,8 +443,8 @@ contract YieldResolverTest {
         clean();
     }
     function testQuoteUsesCeilRounding() public {
-        uint256 pair = yld.createPair(address(a), address(f));
-        uint256 id = yld.createTick(pair, address(a) < address(f) ? 0 : 1, 1, 7);
+        uint256 pair = yld.createPair(address(a), address(f), 100, 7);
+        uint256 id = yld.createTick(pair, address(a) < address(f) ? 0 : 1, 100);
         a.mint(address(this), 100);
         a.approve(address(yld), 100);
         yld.supply(id, 100, address(0));
@@ -459,8 +460,8 @@ contract YieldResolverTest {
 
     function testTokenHookCannotReenterDuringFlashRouteOrPayout() public {
         ResolverHookToken hook = new ResolverHookToken();
-        uint256 pair = yld.createPair(address(hook), address(q));
-        uint256 id = yld.createTick(pair, address(hook) < address(q) ? 0 : 1, 0, 7);
+        uint256 pair = yld.createPair(address(hook), address(q), 100, 7);
+        uint256 id = yld.createTick(pair, address(hook) < address(q) ? 0 : 1, 0);
         hook.mint(address(this), 100);
         hook.approve(address(yld), 100);
         yld.supply(id, 100, address(0));

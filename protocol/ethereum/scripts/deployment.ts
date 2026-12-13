@@ -1,5 +1,4 @@
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 import { encodeAbiParameters, encodeDeployData, getCreate2Address, keccak256, type Address, type Hex } from "viem";
 import {
   BASE_RPC_URL,
@@ -18,7 +17,18 @@ export const NETWORKS = {
   robinhood: { chainId: 4663, rpc: ROBINHOOD_RPC_URL },
 } as const;
 
+type LensDeployment = {
+  rawSalt: Hex;
+  guardedSalt: Hex;
+  address: Address;
+  creationCodeHash: Hex;
+  runtimeCodeHash: Hex;
+};
+
+export const MANIFEST_URL = new URL("../deployments/config.json", import.meta.url);
+
 export type DeploymentManifest = {
+  lens: LensDeployment | null;
   version: typeof PROTOCOL_VERSION;
   feeTo: Address | null;
   saltNamespace: string;
@@ -38,16 +48,16 @@ type Artifact = {
   immutableReferences: Record<string, { start: number; length: number }[]>;
 };
 
-export async function readArtifact(): Promise<Artifact> {
-  return JSON.parse(
-    await readFile(new URL("../artifacts/contracts/YieldOrders.sol/YieldOrders.json", import.meta.url), "utf8"),
-  ) as Artifact;
+export async function readArtifact(contract: "YieldOrders" | "YieldOrdersLens" = "YieldOrders"): Promise<Artifact> {
+  const relative =
+    contract === "YieldOrders"
+      ? "YieldOrders.sol/YieldOrders.json"
+      : "periphery/YieldOrdersLens.sol/YieldOrdersLens.json";
+  return JSON.parse(await readFile(new URL(`../artifacts/contracts/${relative}`, import.meta.url), "utf8")) as Artifact;
 }
 
 export async function readManifest(): Promise<DeploymentManifest> {
-  return JSON.parse(
-    await readFile(new URL("../deployments/config.json", import.meta.url), "utf8"),
-  ) as DeploymentManifest;
+  return JSON.parse(await readFile(MANIFEST_URL, "utf8")) as DeploymentManifest;
 }
 
 export function guardSalt(rawSalt: Hex): Hex {
@@ -62,11 +72,11 @@ export function creationCode(artifact: Artifact, feeTo: Address): Hex {
   return encodeDeployData({ abi: artifact.abi as any, bytecode: artifact.bytecode, args: [feeTo] });
 }
 
-export function expectedRuntimeCode(artifact: Artifact, feeTo: Address): Hex {
+export function expectedRuntimeCode(artifact: Artifact, immutableAddress: Address): Hex {
   let code = artifact.deployedBytecode.slice(2);
-  const addressWord = feeTo.slice(2).toLowerCase().padStart(64, "0");
+  const addressWord = immutableAddress.slice(2).toLowerCase().padStart(64, "0");
   const references = Object.values(artifact.immutableReferences).flat();
-  if (references.length === 0) throw new Error("FEE_TO immutable references missing from artifact");
+  if (references.length === 0) throw new Error("Constructor immutable references missing from artifact");
   for (const { start, length } of references) {
     if (length !== 32) throw new Error("Unexpected immutable reference length");
     code = code.slice(0, start * 2) + addressWord + code.slice((start + length) * 2);
@@ -76,7 +86,7 @@ export function expectedRuntimeCode(artifact: Artifact, feeTo: Address): Hex {
 
 export function predict(
   artifact: Artifact,
-  feeTo: Address,
+  immutableAddress: Address,
   rawSalt: Hex,
 ): {
   address: Address;
@@ -85,10 +95,10 @@ export function predict(
   runtimeCodeHash: Hex;
   initCode: Hex;
 } {
-  const initCode = creationCode(artifact, feeTo);
+  const initCode = creationCode(artifact, immutableAddress);
   const guardedSalt = guardSalt(rawSalt);
   const creationCodeHash = keccak256(initCode);
-  const runtimeCodeHash = keccak256(expectedRuntimeCode(artifact, feeTo));
+  const runtimeCodeHash = keccak256(expectedRuntimeCode(artifact, immutableAddress));
   return {
     address: getCreate2Address({ from: CREATE_X_ADDRESS, salt: guardedSalt, bytecodeHash: creationCodeHash }),
     guardedSalt,
@@ -96,6 +106,20 @@ export function predict(
     runtimeCodeHash,
     initCode,
   };
+}
+
+export function predictLens(artifact: Artifact, core: Address) {
+  const rawSalt = keccak256(
+    encodeAbiParameters([{ type: "string" }, { type: "string" }], [SALT_NAMESPACE, "YieldOrdersLens"]),
+  );
+  return { rawSalt, ...predict(artifact, core, rawSalt) };
+}
+
+export function assertLensManifest(manifest: DeploymentManifest, prediction: ReturnType<typeof predictLens>): void {
+  for (const field of ["rawSalt", "address", "guardedSalt", "creationCodeHash", "runtimeCodeHash"] as const) {
+    if (manifest.lens?.[field]?.toLowerCase() !== prediction[field].toLowerCase())
+      throw new Error(`Pinned Lens ${field} differs from local production build`);
+  }
 }
 
 export function assertManifest(manifest: DeploymentManifest, prediction: ReturnType<typeof predict>): void {

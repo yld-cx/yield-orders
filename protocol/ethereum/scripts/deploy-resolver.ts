@@ -1,8 +1,11 @@
 import { writeFile } from "node:fs/promises";
 import { network } from "hardhat";
 import { keccak256, type Address, type Hex } from "viem";
-import core from "../deployments/config.json" with { type: "json" };
+import { readManifest } from "./deployment.js";
 import resolverManifest from "../deployments/resolver.json" with { type: "json" };
+
+const core = await readManifest();
+if (!core.address || !core.runtimeCodeHash) throw new Error("v0.5 Core deployment is unavailable");
 
 const { viem, networkName } = await network.create();
 if (!["base", "ethereum", "robinhood"].includes(networkName)) throw new Error("Select a production deployment network");
@@ -13,12 +16,12 @@ if (!config || core.networks[networkName as keyof typeof core.networks] !== chai
 if (config.resolver) throw new Error("A resolver is already recorded; do not redeploy implicitly");
 if (networkName !== "base" && !resolverManifest.chains["8453"].resolver)
   throw new Error("Deploy and canary-test Base first");
-const code = await client.getCode({ address: core.address as Address });
+const code = await client.getCode({ address: core.address });
 if (!code || keccak256(code) !== core.runtimeCodeHash) throw new Error("Canonical YLD runtime mismatch");
 for (const target of [config.morpho, config.router, config.permit2])
   if (!(await client.getCode({ address: target as Address }))) throw new Error("Dependency not deployed");
 const resolver = await viem.deployContract("YieldResolver", [
-  core.address as Address,
+  core.address,
   config.morpho as Address,
   config.router as Address,
   config.permit2 as Address,

@@ -45,7 +45,7 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
       const numerator = BigInt(direction.assetRaw) * 10_001n ** BigInt(direction.priceTick);
       const denominator = 10_000n ** BigInt(direction.priceTick);
       assert.equal(BigInt(direction.quotePrincipalRaw), (numerator + denominator - 1n) / denominator);
-      assert.equal(BigInt(direction.swapFeeRaw), BigInt(direction.quotePrincipalRaw) / 100n);
+      assert.equal(BigInt(direction.regularMakerFeeRaw), BigInt(direction.quotePrincipalRaw) / 1000n);
     }
     const exit = vectors.exitFirstRepay;
     assert.equal(BigInt(exit.exitFillRaw), BigInt(exit.exitWorkingRaw));
@@ -67,18 +67,18 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     });
     const ast = getContract({ address: asset.address, abi: mockERC20Abi, client: { public: client, wallet: fee } });
     const quo = getContract({ address: quote.address, abi: mockERC20Abi, client: { public: client, wallet: fee } });
-    await market.write.createPair([ast.address, quo.address]);
-    const [pairId] = await market.read.getPair([ast.address, quo.address]);
+    await market.write.createPair([ast.address, quo.address, 100, 1n]);
+    const [pairId] = await market.read.getPair([ast.address, quo.address, 100, 1n]);
     const direction = ast.address.toLowerCase() < quo.address.toLowerCase() ? 0 : 1;
     const tickId = BigInt(
       keccak256(
         encodeAbiParameters(
-          [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }, { type: "uint64" }],
-          [pairId, direction, 0, 1n],
+          [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }],
+          [pairId, direction, 0],
         ),
       ),
     );
-    await market.write.createTick([pairId, direction, 0, 1n]);
+    await market.write.createTick([pairId, direction, 0]);
     for (const who of [alice, bob, taker]) {
       await ast.write.mint([who.account.address, 10n ** 33n]);
       await quo.write.mint([who.account.address, 10n ** 33n]);
@@ -93,18 +93,18 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
 
   it("keeps independent Quote-per-Asset prices for both directions with 18/6 decimals", async () => {
     const { market, ast, quo, deadline } = await networkHelpers.loadFixture(setup);
-    const [pairId] = await market.read.getPair([ast.address, quo.address]);
+    const [pairId] = await market.read.getPair([ast.address, quo.address, 100, 1n]);
     const ids: bigint[] = [];
     for (const direction of [0, 1] as const) {
       const id = BigInt(
         keccak256(
           encodeAbiParameters(
-            [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }, { type: "uint64" }],
-            [pairId, direction, 1_000, 1n],
+            [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }],
+            [pairId, direction, 1_000],
           ),
         ),
       );
-      await market.write.createTick([pairId, direction, 1_000, 1n]);
+      await market.write.createTick([pairId, direction, 1_000]);
       ids.push(id);
       await market.write.supply([id, 1_000_000_000n, zeroAddress], { account: alice.account });
     }
@@ -124,19 +124,19 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     assert.deepEqual(quotes[0], quotes[1]);
     assert.ok(quotes[0][0] > 100_000_000n);
     for (const id of ids) {
-      const hash = await market.write.swap([id, 100_000_000n, quotes[0][0], await deadline(), zeroAddress], {
+      const hash = await market.write.swap([id, 100_000_000n, quotes[0][0], 0n, await deadline(), zeroAddress], {
         account: taker.account,
       });
       const actual = parseEventLogs({
         abi,
         logs: (await client.getTransactionReceipt({ hash })).logs,
-        eventName: "ImmediateSwap",
+        eventName: "Swapped",
       })[0].args;
-      assert.equal(actual.quotePrincipal, quotes[0][0]);
-      assert.equal(actual.swapFee, quotes[0][0] / 100n);
+      assert.equal(actual.grossQuote, quotes[0][0]);
+      assert.equal(actual.regularMakerFee, quotes[0][0] / 1000n);
     }
-    assert.equal(await surplus(market, ast), quotes[0][0] / 100n);
-    assert.equal(await surplus(market, quo), quotes[0][0] / 100n);
+    assert.equal(await surplus(market, ast), quotes[0][0] / 1000n + 100_000n);
+    assert.equal(await surplus(market, quo), quotes[0][0] / 1000n + 100_000n);
   });
 
   it("resolves out-of-order Repay and Close through the pooled Exit before advancing the cursor", async () => {
@@ -170,7 +170,7 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     const closed = parseEventLogs({
       abi,
       logs: (await client.getTransactionReceipt({ hash: closeHash })).logs,
-      eventName: "TermClosed",
+      eventName: "Closed",
     });
     assert.equal(closed.length, 2);
     assert.equal(closed[0].args.positionId, 1n);
@@ -213,10 +213,11 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     await assert.rejects(market.read.getPosition([1n]), /NotFound/);
     assert.equal(await surplus(market, f.ast), repayFee);
     const swapAmount = TOTAL - remaining;
-    const swapFee = swapAmount / 100n;
+    const swapFee = swapAmount / 1000n;
     model.swap(swapAmount, swapAmount - swapFee);
     model.quoteFees += swapFee;
-    await market.write.swap([tickId, swapAmount, swapAmount, await deadline(), zeroAddress], {
+    model.assetFees += swapFee;
+    await market.write.swap([tickId, swapAmount, swapAmount, 0n, await deadline(), zeroAddress], {
       account: taker.account,
     });
     assert.equal((await market.read.getDomain([tickId, 0])).P, model.active.P);
@@ -247,7 +248,7 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     assert.equal(event.unvestedYield, predicted.unvested);
     assert.ok(predicted.unvested > 0n);
     assert.equal(model.active.sums.yield, beforeSum);
-    assert.equal(await surplus(market, ast), repayFee + predicted.unvested);
+    assert.equal(await surplus(market, ast), model.assetFees);
     assert.equal((await market.read.getDomain([tickId, 0])).yieldSum, model.active.sums.yield);
     assert.equal((await market.read.getEarnPosition([alice.account.address, tickId])).activePrincipalX36, X / 2n);
     assert.equal(
@@ -272,7 +273,7 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     );
 
     model.swap(2n, 2n);
-    await market.write.swap([tickId, 2n, 2n, await deadline(), zeroAddress], { account: taker.account });
+    await market.write.swap([tickId, 2n, 2n, 0n, await deadline(), zeroAddress], { account: taker.account });
     assert.equal((await market.read.getDomain([tickId, 0])).generation, 1n);
     await networkHelpers.time.increase(Number(DAY));
     for (const who of [bob, alice]) {
@@ -286,7 +287,7 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     const remainingYield = model.fundedYield - model.paidYield - model.unvestedYieldFees;
     assert.ok(remainingYield >= 0n && remainingYield <= 3n, `unassigned funded Yield: ${remainingYield}`);
     assert.equal(await market.read.tokenLiability([ast.address]), model.available + remainingYield);
-    assert.equal(await surplus(market, ast), repayFee + predicted.unvested);
+    assert.equal(await surplus(market, ast), model.assetFees);
     assert.equal(await ast.read.balanceOf([market.address]), model.assetLiability() + model.assetFees);
   });
 
@@ -309,7 +310,7 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
       assert.equal((await market.read.getDomain([tickId, 0])).yieldSum, model.active.sums.yield);
       assert.equal(model.active.sums.yield, beforeSum);
       assert.equal(await surplus(market, ast), model.assetFees);
-      assert.equal(model.assetFees, repayFee + expected.unvested);
+      assert.equal(model.assetFees, (TOTAL - remaining) / 1000n + repayFee + expected.unvested);
       assert.equal(
         await market.read.tokenLiability([ast.address]),
         model.available + model.fundedYield - model.paidYield - model.unvestedYieldFees,

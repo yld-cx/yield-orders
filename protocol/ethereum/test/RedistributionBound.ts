@@ -18,18 +18,18 @@ describe("Withdraw Unvested Yield fee reclassification across the accounting amo
     const asset = await viem.deployContract("MockERC20", ["Asset", "AST", 18]);
     const quote = await viem.deployContract("MockERC20", ["Quote", "QUO", 18]);
     const market = await viem.deployContract("YieldOrders", [fee.account.address]);
-    await market.write.createPair([asset.address, quote.address]);
-    const [pair] = await market.read.getPair([asset.address, quote.address]);
+    await market.write.createPair([asset.address, quote.address, 100, 300n]);
+    const [pair] = await market.read.getPair([asset.address, quote.address, 100, 300n]);
     const direction = asset.address.toLowerCase() < quote.address.toLowerCase() ? 0 : 1;
     const id = BigInt(
       keccak256(
         encodeAbiParameters(
-          [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }, { type: "uint64" }],
-          [pair, direction, 0, 300n],
+          [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }],
+          [pair, direction, 0],
         ),
       ),
     );
-    await market.write.createTick([pair, direction, 0, 300n]);
+    await market.write.createTick([pair, direction, 0]);
     for (const actor of [alice, bob, taker]) {
       await asset.write.mint([actor.account.address, 10n ** 33n]);
       await quote.write.mint([actor.account.address, 10n ** 33n]);

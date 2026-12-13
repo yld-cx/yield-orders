@@ -18,18 +18,18 @@ describe("passive provider beyond the eight-scale gain span", async () => {
     const quote = await viem.deployContract("MockERC20", ["Quote", "QUO", 18]);
     const market = await viem.deployContract("YieldOrders", [fee.account.address]);
     const model = new TickModel();
-    await market.write.createPair([asset.address, quote.address]);
-    const [pair] = await market.read.getPair([asset.address, quote.address]);
+    await market.write.createPair([asset.address, quote.address, 100, 1n]);
+    const [pair] = await market.read.getPair([asset.address, quote.address, 100, 1n]);
     const direction = asset.address.toLowerCase() < quote.address.toLowerCase() ? 0 : 1;
     const id = BigInt(
       keccak256(
         encodeAbiParameters(
-          [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }, { type: "uint64" }],
-          [pair, direction, 0, 1n],
+          [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }],
+          [pair, direction, 0],
         ),
       ),
     );
-    await market.write.createTick([pair, direction, 0, 1n]);
+    await market.write.createTick([pair, direction, 0]);
     for (const who of [passive, active, buyer]) {
       await asset.write.mint([who.account.address, 10n ** 33n]);
       await quote.write.mint([who.account.address, 10n ** 33n]);
@@ -46,8 +46,8 @@ describe("passive provider beyond the eight-scale gain span", async () => {
     const deadline = async () => (await client.getBlock()).timestamp + 1_000_000n;
     for (let step = 0; step < 4; step++) {
       const amount = M - 1n;
-      const feeAmount = amount / 100n;
-      await market.write.swap([id, amount, amount, await deadline(), zeroAddress], { account: buyer.account });
+      const feeAmount = amount / 1000n;
+      await market.write.swap([id, amount, amount, 0n, await deadline(), zeroAddress], { account: buyer.account });
       model.swap(amount, amount - feeAmount);
       model.quoteFees += feeAmount;
       const domain = await market.read.getDomain([id, 0]);
@@ -98,6 +98,6 @@ describe("passive provider beyond the eight-scale gain span", async () => {
     const residualQuote = await market.read.tokenLiability([quote.address]);
     assert.equal(await quote.read.balanceOf([market.address]), residualQuote);
     assert.ok(residualQuote <= 8n, "only bounded fixed-point dust remains after funded Quote claims");
-    assert.equal(await asset.read.balanceOf([market.address]), await market.read.tokenLiability([asset.address]));
+    assert.equal(await surplus(market, asset), 4n * ((M - 1n) / 1000n));
   });
 });

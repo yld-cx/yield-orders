@@ -2,7 +2,7 @@ import "dotenv/config";
 import hardhatToolboxViemPlugin from "@nomicfoundation/hardhat-toolbox-viem";
 import { configVariable, defineConfig } from "hardhat/config";
 
-export const PROTOCOL_VERSION = "0.4" as const;
+export const PROTOCOL_VERSION = "0.5" as const;
 export const SALT_NAMESPACE = `yld.cx-v${PROTOCOL_VERSION}` as const;
 export const SOLC_VERSION = "0.8.38" as const;
 export const SOLC_SETTINGS = { evmVersion: "cancun", optimizer: { enabled: true, runs: 200 }, viaIR: true } as const;

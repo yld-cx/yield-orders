@@ -23,8 +23,8 @@ contract YieldOrdersTest {
         protocol = new YieldOrders(address(0xBEEF));
         asset = new MockERC20("Asset", "AST", 18);
         quote = new MockERC20("Quote", "QUO", 18);
-        uint256 pairId = protocol.createPair(address(asset), address(quote));
-        tickId = protocol.createTick(pairId, address(asset) < address(quote) ? 0 : 1, 0, 1);
+        uint256 pairId = protocol.createPair(address(asset), address(quote), 100, 1);
+        tickId = protocol.createTick(pairId, address(asset) < address(quote) ? 0 : 1, 0);
         asset.mint(A, 1e24);
         asset.mint(B, 1e24);
         quote.mint(TAKER, 1e24);
@@ -42,7 +42,7 @@ contract YieldOrdersTest {
         vm.prank(B);
         protocol.supply(tickId, 1, address(0));
         vm.prank(TAKER);
-        protocol.swap(tickId, 1, 1, block.timestamp + 1, address(0));
+        protocol.swap(tickId, 1, 1, 1, block.timestamp + 1, address(0));
         YieldOrders.TickView memory t = protocol.getTick(tickId);
         require(
             t.activePrincipal == 1 && protocol.getDomain(tickId, YieldOrders.DomainKind.Active).P == 5e38,

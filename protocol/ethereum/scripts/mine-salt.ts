@@ -7,12 +7,14 @@ import {
   creationCode,
   guardSalt,
   NETWORKS,
+  MANIFEST_URL,
+  predictLens,
   predict,
   readArtifact,
   readManifest,
 } from "./deployment.js";
 
-const artifact = await readArtifact();
+const [artifact, lensArtifact] = await Promise.all([readArtifact(), readArtifact("YieldOrdersLens")]);
 const currentManifest = await readManifest();
 if (currentManifest.saltNamespace !== SALT_NAMESPACE) throw new Error("Wrong salt namespace");
 if (
@@ -20,7 +22,8 @@ if (
   currentManifest.guardedSalt ||
   currentManifest.address ||
   currentManifest.creationCodeHash ||
-  currentManifest.runtimeCodeHash
+  currentManifest.runtimeCodeHash ||
+  currentManifest.lens
 )
   throw new Error("Clear the previous deployment result before mining a new salt");
 if (!YLD_FEE_TO) throw new Error(`Set final production YLD_FEE_TO before mining a v${PROTOCOL_VERSION} salt`);
@@ -40,7 +43,9 @@ for (let nonce = 0n; nonce < 2_000_000n; ++nonce) {
   });
   if (!address.toLowerCase().startsWith("0x0000")) continue;
   const result = predict(artifact, feeTo, rawSalt);
+  const { initCode: _lensInitCode, ...lens } = predictLens(lensArtifact, result.address);
   const manifest = {
+    lens,
     version: PROTOCOL_VERSION,
     feeTo,
     saltNamespace: SALT_NAMESPACE,
@@ -52,7 +57,7 @@ for (let nonce = 0n; nonce < 2_000_000n; ++nonce) {
     compiler: COMPILER_DESCRIPTION,
     networks: Object.fromEntries(Object.entries(NETWORKS).map(([name, config]) => [name, config.chainId])),
   };
-  await writeFile(new URL("../deployments/config.json", import.meta.url), `${JSON.stringify(manifest, null, 2)}\n`);
+  await writeFile(MANIFEST_URL, `${JSON.stringify(manifest, null, 2)}\n`);
   console.log(`Mined salt at nonce ${nonce}: ${result.address}`);
   found = true;
   break;

@@ -16,7 +16,7 @@ contract LiabilityInvariantTest {
         p = new YieldOrders(TREASURY);
         a = new AdversarialToken();
         q = new AdversarialToken();
-        pair = p.createPair(address(a), address(q));
+        pair = p.createPair(address(a), address(q), 100, 1);
         a.mint(address(this), 1e25);
         q.mint(address(this), 1e25);
         a.approve(address(p), type(uint256).max);
@@ -32,8 +32,9 @@ contract LiabilityInvariantTest {
     ) public {
         (YieldOrders p, AdversarialToken a, AdversarialToken q, uint256 pair) = _market();
         uint8 direction = address(a) < address(q) ? 0 : 1;
-        uint256 tick = p.createTick(pair, direction, 0, 1);
-        uint256 otherTick = p.createTick(pair, direction, 0, 2);
+        uint256 tick = p.createTick(pair, direction, 0);
+        uint256 otherPair = p.createPair(address(a), address(q), 100, 2);
+        uint256 otherTick = p.createTick(otherPair, direction, 0);
         uint256 principal = 1 + (uint256(principalSeed) % 1e24);
         uint256 withdrawal = 1 + (uint256(withdrawalSeed) % principal);
         uint256 gift = uint256(giftSeed) % 10;
@@ -60,25 +61,28 @@ contract LiabilityInvariantTest {
     function testFuzzSharedAssetQuoteRolesNeverEnterSurplus(uint64 aSeed, uint64 qSeed, uint64 xSeed) public {
         (YieldOrders p, AdversarialToken a, AdversarialToken q, uint256 pair) = _market();
         uint8 direction = address(a) < address(q) ? 0 : 1;
-        uint256 forward = p.createTick(pair, direction, 0, 1);
-        uint256 reverse = p.createTick(pair, 1 - direction, 0, 1);
+        uint256 forward = p.createTick(pair, direction, 0);
+        uint256 reverse = p.createTick(pair, 1 - direction, 0);
         uint256 aDeposit = 3 + uint256(aSeed);
         uint256 qDeposit = 1 + uint256(qSeed);
         uint256 x = 1 + (uint256(xSeed) % qDeposit);
         uint256 y = aDeposit / 3;
         p.supply(forward, aDeposit, address(0));
         p.supply(reverse, qDeposit, address(0));
-        p.swap(reverse, x, type(uint256).max, type(uint256).max, address(0));
+        p.swap(reverse, x, type(uint256).max, 0, type(uint256).max, address(0));
         p.use(forward, y, type(uint256).max, type(uint256).max, address(0));
-        uint256 expectedA = aDeposit - y + x - x / 100;
+        uint256 expectedA = aDeposit - y + x - x / 1000;
         uint256 expectedQ = qDeposit - x + y;
         require(p.tokenLiability(address(a)) == expectedA, "A available plus reverse proceeds");
         require(p.tokenLiability(address(q)) == expectedQ, "Q available plus forward escrow");
-        if (x / 100 != 0) p.collectProtocolFees(address(a), x / 100);
+        if (x / 1000 != 0) {
+            p.collectProtocolFees(address(a), x / 1000);
+            p.collectProtocolFees(address(q), x / 1000);
+        }
         (bool zeroAccepted, ) = address(p).call(abi.encodeCall(p.collectProtocolFees, (address(q), 0)));
         require(!zeroAccepted, "zero collection rejected");
-        require(a.balanceOf(TREASURY) == x / 100, "only swap fee collected");
-        require(q.balanceOf(TREASURY) == 0, "no escrow collected");
+        require(a.balanceOf(TREASURY) == x / 1000, "only swap fee collected");
+        require(q.balanceOf(TREASURY) == x / 1000, "no escrow collected");
         require(a.balanceOf(address(p)) == expectedA && q.balanceOf(address(p)) == expectedQ, "all roles backed");
     }
     function testFuzzCollectionChecksRequestedAmountAndFinalDebit(
@@ -89,7 +93,7 @@ contract LiabilityInvariantTest {
     ) public {
         (YieldOrders p, AdversarialToken a, AdversarialToken q, uint256 pair) = _market();
         uint8 direction = address(a) < address(q) ? 0 : 1;
-        uint256 tick = p.createTick(pair, direction, 0, 1);
+        uint256 tick = p.createTick(pair, direction, 0);
         uint256 principal = 1 + (uint256(principalSeed) % 1e24);
         uint256 gift = uint256(giftSeed) % 1e6;
         int256 debit = int256(uint256(debitSeed) % 4) - 1;

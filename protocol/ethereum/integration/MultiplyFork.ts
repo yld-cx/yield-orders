@@ -117,11 +117,11 @@ describe("Multiply with canonical Safe bytecode", async () => {
   const flash = size - funding;
   await usdc.write.mint([morpho, 1_000_000_000n]);
   await usdc.write.mint([wallet.account.address, 1_000_000_000n]);
-  const { result: pairId } = await yld.simulate.createPair([usdc.address, token.address]);
-  await yld.write.createPair([usdc.address, token.address]);
+  const { result: pairId } = await yld.simulate.createPair([usdc.address, token.address, 100, 7n]);
+  await yld.write.createPair([usdc.address, token.address, 100, 7n]);
   const direction = BigInt(usdc.address) < BigInt(token.address) ? 0 : 1;
-  const { result: tick } = await yld.simulate.createTick([pairId, direction, 0, 7n]);
-  await yld.write.createTick([pairId, direction, 0, 7n]);
+  const { result: tick } = await yld.simulate.createTick([pairId, direction, 0]);
+  await yld.write.createTick([pairId, direction, 0]);
   await usdc.write.approve([yld.address, 500_000_000n]);
   await yld.write.supply([tick, 500_000_000n, relayer.account.address]);
 
@@ -753,18 +753,18 @@ describe("Multiply with canonical Safe bytecode", async () => {
     let state = await stateForPool();
     const deploymentReceipt = await send(deployPositionAccount(owner, poolMarket));
     await send(multiplyApproval(stable, periphery.address, funding));
-    const poolPair = (await yld.simulate.createPair([stable, weth])).result;
-    await yld.write.createPair([stable, weth]);
+    const poolPair = (await yld.simulate.createPair([stable, weth, 100, 7n])).result;
+    await yld.write.createPair([stable, weth, 100, 7n]);
     const maxFunding = 250_000_000n;
     await send(multiplyApproval(stable, yld.address, maxFunding));
     const deadline = state.block.timestamp + 300n;
     const buy = await route(state.account, stable, weth, size, deadline);
     // Set the seven-day test tick from the guaranteed opening swap output.
     const rawPrice = formatRatio(buy.minimum * 999n, flash * 1000n, 18);
-    const price = snappedPrice(rawPrice, 0, 0, 1);
+    const price = snappedPrice(rawPrice, 0, 0, 100);
     const pumpDirection = BigInt(stable) < BigInt(weth) ? 0 : 1;
-    const poolTick = (await yld.simulate.createTick([poolPair, pumpDirection, price.priceTick, 7n])).result;
-    await yld.write.createTick([poolPair, pumpDirection, price.priceTick, 7n]);
+    const poolTick = (await yld.simulate.createTick([poolPair, pumpDirection, price.priceTick])).result;
+    await yld.write.createTick([poolPair, pumpDirection, price.priceTick]);
     await yld.write.supply([poolTick, maxFunding, relayer.account.address]);
     state = await stateForPool();
     const [locked, fullYield] = await sdk.quoteUse(poolTick, flash);
@@ -830,9 +830,9 @@ describe("Multiply with canonical Safe bytecode", async () => {
     const dumpReference = await route(state.account, stable, weth, 2n * funding, dumpDeadline);
     const borrowed = dumpReference.minimum;
     const dumpSale = await route(state.account, weth, stable, borrowed, dumpDeadline);
-    const dumpPrice = snappedPrice(formatRatio(dumpSale.minimum * 995n, borrowed * 1000n, 24), 0, 0, 1);
-    const dumpTick = (await yld.simulate.createTick([poolPair, 1 - pumpDirection, dumpPrice.priceTick, 7n])).result;
-    await yld.write.createTick([poolPair, 1 - pumpDirection, dumpPrice.priceTick, 7n]);
+    const dumpPrice = snappedPrice(formatRatio(dumpSale.minimum * 995n, borrowed * 1000n, 24), 0, 0, 100);
+    const dumpTick = (await yld.simulate.createTick([poolPair, 1 - pumpDirection, dumpPrice.priceTick])).result;
+    await yld.write.createTick([poolPair, 1 - pumpDirection, dumpPrice.priceTick]);
     const depositAbi = parseAbi(["function deposit() payable"]);
     await wallet.writeContract({ address: weth, abi: depositAbi, functionName: "deposit", value: 10n * borrowed });
     await send(multiplyApproval(weth, yld.address, 10n * borrowed));
