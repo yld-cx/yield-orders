@@ -170,7 +170,7 @@ describe("Pair grid, bitmap and Lens", async () => {
     assert.equal(terms.terms[0].positionId, 1n);
     assert.equal(terms.terms[0].position.tickId, ask);
 
-    await core.write.repay([1n, maxUint256], { account: taker.account });
+    await core.write.repay([1n, maxUint256, maxUint256], { account: taker.account });
     assert.equal(await summary(), direction0Word0 | direction1Word0);
     assert.equal(await core.read.tickBitmap([pair, 0, 0]), 2n);
 
@@ -250,7 +250,7 @@ describe("Pair grid, bitmap and Lens", async () => {
         if (positionId !== undefined) {
           const term = await core.read.getPosition([positionId]);
           if (term.maturity > (await client.getBlock()).timestamp + 1n)
-            await core.write.repay([positionId, maxUint256], { account: taker.account });
+            await core.write.repay([positionId, maxUint256, maxUint256], { account: taker.account });
           else {
             if (term.maturity > (await client.getBlock()).timestamp)
               await networkHelpers.time.increaseTo(term.maturity);

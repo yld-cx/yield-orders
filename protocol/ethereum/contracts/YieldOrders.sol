@@ -196,9 +196,22 @@ contract YieldOrders is Multicall, ReentrancyGuard, YieldOrdersState {
     function getUsePositions(address owner, uint256 offset, uint256 limit) external view returns (uint256[] memory) {
         return Accounts._page(state._userPositions[owner], offset, limit);
     }
-    function getPosition(uint256 id) external view returns (Position memory) {
-        if (state._positions[id].status != Status.ACTIVE) revert NotFound();
-        return state._positions[id];
+    function getPosition(uint256 id) external view returns (PositionView memory) {
+        Position memory p = state._positions[id];
+        if (p.status != Status.ACTIVE) revert NotFound();
+        return PositionView(
+            p.tickId,
+            p.tickSeq,
+            p.user,
+            p.status,
+            p.assetAmount,
+            p.quotePrincipal,
+            p.fullTermYieldAsset,
+            p.openedAt,
+            p.maturity,
+            p.originalAssetAmount,
+            block.timestamp < p.maturity ? _repayYield(p, p.assetAmount) : 0
+        );
     }
     function settle(uint256 id) external nonReentrant {
         _settleTick(id);
@@ -254,9 +267,10 @@ contract YieldOrders is Multicall, ReentrancyGuard, YieldOrdersState {
 
     function repay(
         uint256 positionId,
+        uint256 assetAmount,
         uint256 maxYieldAsset
     ) external nonReentrant returns (uint256 assetPaid, uint256 quoteUnlocked) {
-        return _repay(positionId, maxYieldAsset);
+        return _repay(positionId, assetAmount, maxYieldAsset);
     }
 
     function swap(
@@ -432,7 +446,8 @@ contract YieldOrders is Multicall, ReentrancyGuard, YieldOrdersState {
             quotePrincipal,
             fullYield,
             uint64(block.timestamp),
-            uint64(maturity)
+            uint64(maturity),
+            uint128(assetAmount)
         );
         _addUsePosition(msg.sender, positionId);
         Accounts._setAvailable(state, t, t.availableX36 - assetAmount * UNIT);
@@ -455,11 +470,23 @@ contract YieldOrders is Multicall, ReentrancyGuard, YieldOrdersState {
         );
     }
 
+    function _repayYield(Position memory p, uint256 assetAmount) private view returns (uint256) {
+        return
+            YieldMath.accruedRepayYield(
+                p.fullTermYieldAsset,
+                assetAmount,
+                p.originalAssetAmount,
+                block.timestamp - p.openedAt,
+                p.maturity - p.openedAt
+            );
+    }
+
     function _repay(
         uint256 positionId,
+        uint256 assetAmount,
         uint256 maxYieldAsset
     ) internal returns (uint256 assetPaid, uint256 quoteUnlocked) {
-        RepayResult memory q;
+        if (assetAmount == 0) revert InvalidInput();
         Position memory p = state._positions[positionId];
         if (p.status != Status.ACTIVE || block.timestamp >= p.maturity) revert InvalidState();
         if (p.user != msg.sender) revert Unauthorized();
@@ -467,14 +494,12 @@ contract YieldOrders is Multicall, ReentrancyGuard, YieldOrdersState {
         bool cursorTarget = p.tickSeq == t.settleCursor;
         if (!cursorTarget) _settleOne(p.tickId, t);
 
-        q.grossYieldAsset = YieldMath.accruedRepayYield(
-            p.fullTermYieldAsset,
-            block.timestamp - p.openedAt,
-            p.maturity - p.openedAt
-        );
+        assetAmount = Math.min(assetAmount, p.assetAmount);
+        RepayResult memory q;
+        q.grossYieldAsset = _repayYield(p, assetAmount);
         if (q.grossYieldAsset > maxYieldAsset) revert Slippage();
         q.yieldFeeAsset = YieldMath.fee(q.grossYieldAsset, YIELD_FEE_DIVISOR);
-        uint256 fill = p.assetAmount * UNIT;
+        uint256 fill = assetAmount * UNIT;
         uint256 oldExit = t.exitWorkingX36;
         q.exitFillX36 = Math.min(fill, oldExit);
         q.fundedYieldX36 = YieldMath.yieldAllocation(
@@ -487,8 +512,8 @@ contract YieldOrders is Multicall, ReentrancyGuard, YieldOrdersState {
         YieldMath.Allocation memory yield = q.fundedYieldX36;
         Accounts.Liabilities memory previous = Accounts._liabilities(t);
         (address assetToken, address quoteToken) = Accounts._tokens(state, t);
-        assetPaid = p.assetAmount + q.grossYieldAsset;
-        quoteUnlocked = p.quotePrincipal;
+        assetPaid = assetAmount + q.grossYieldAsset;
+        quoteUnlocked = Math.mulDiv(p.quotePrincipal, assetAmount, p.assetAmount);
         Accounts._pull(IERC20(assetToken), msg.sender, assetPaid);
         if (q.exitFillX36 != 0) {
             Accounts.settleDomain(
@@ -519,17 +544,24 @@ contract YieldOrders is Multicall, ReentrancyGuard, YieldOrdersState {
                 ProductSumMath.fundingDelta(yield.linked, UNIT, state._ticks[key].totalShares)
             );
         }
-        t.workingSupply -= p.assetAmount;
+        t.workingSupply -= assetAmount;
         t.exitWorkingX36 -= q.exitFillX36;
         Accounts._setAvailable(state, t, t.availableX36 + fill - q.exitFillX36);
         t.assetReserve = t.assetReserve.add(Uint512.from(q.exitFillX36 + yield.exit + yield.regular + yield.linked));
-        t.quoteEscrow -= p.quotePrincipal;
-        _removePosition(positionId, p);
-        if (cursorTarget) t.settleCursor += 1;
+        t.quoteEscrow -= quoteUnlocked;
         Accounts._updateTickLiabilities(state, t, previous);
-        Accounts._push(IERC20(quoteToken), msg.sender, p.quotePrincipal);
+        uint256 remaining = p.assetAmount - assetAmount;
+        if (remaining == 0) {
+            _removePosition(positionId, p);
+            if (cursorTarget) t.settleCursor += 1;
+        } else {
+            Position storage position = state._positions[positionId];
+            position.assetAmount = remaining;
+            position.quotePrincipal = p.quotePrincipal - quoteUnlocked;
+        }
+        Accounts._push(IERC20(quoteToken), msg.sender, quoteUnlocked);
         Accounts._checkBackingPair(state, t);
-        emit TermRepaid(positionId, p.tickId, p.tickSeq, p.user, p.assetAmount, p.quotePrincipal, q);
+        emit TermRepaid(positionId, p.tickId, p.tickSeq, p.user, assetAmount, quoteUnlocked, q, remaining);
     }
 
     function _swap(

@@ -5,7 +5,7 @@ import { surplus } from "./helpers/custody.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { network } from "hardhat";
-import { encodeAbiParameters, encodeFunctionData, getContract, keccak256, parseEventLogs, zeroAddress } from "viem";
+import { encodeAbiParameters, encodeFunctionData, getContract, keccak256, parseEventLogs, zeroAddress, maxUint256 } from "viem";
 import protocolAbiJson from "../abi/YieldOrders.json" with { type: "json" };
 import type {} from "../artifacts/contracts/periphery/YieldOrdersLens.sol/artifacts.js";
 import type { YieldOrders$Type } from "../artifacts/contracts/YieldOrders.sol/artifacts.js";
@@ -153,11 +153,11 @@ describe("Yield Orders Product-Sum", async () => {
     }
     const owner = taker.account.address;
     assert.deepEqual(await market.read.getUsePositions([owner, 0n, 10n]), [1n, 2n, 3n]);
-    await market.write.repay([2n, max], { account: taker.account });
+    await market.write.repay([2n, maxUint256, max], { account: taker.account });
     await assert.rejects(market.read.getPosition([2n]), /NotFound/);
     assert.deepEqual(await market.read.getUsePositions([owner, 0n, 10n]), [1n, 3n]);
     assert.equal(await market.read.tickPositionId([tickId, 1n]), 0n);
-    await market.write.repay([3n, max], { account: taker.account });
+    await market.write.repay([3n, maxUint256, max], { account: taker.account });
     await assert.rejects(market.read.getPosition([3n]), /NotFound/);
     assert.deepEqual(await market.read.getUsePositions([owner, 0n, 10n]), [1n]);
     await networkHelpers.time.increase(Number(DAY));
@@ -180,7 +180,7 @@ describe("Yield Orders Product-Sum", async () => {
       address: market.address,
       abi,
       functionName: "repay",
-      args: [3n, max],
+      args: [3n, maxUint256, max],
       account: taker.account,
     });
     const position = await market.read.getPosition([3n]);
@@ -188,7 +188,7 @@ describe("Yield Orders Product-Sum", async () => {
     assert.equal(position.tickSeq, BigInt(vectors.terminalRepay.tickSeq));
     assert.equal(position.assetAmount, BigInt(vectors.terminalRepay.assetPrincipal));
     assert.equal(simulated.result[1], position.quotePrincipal);
-    const hash = await market.write.repay([3n, max], { account: taker.account });
+    const hash = await market.write.repay([3n, maxUint256, max], { account: taker.account });
     const event = parseEventLogs({
       abi,
       logs: (await client.getTransactionReceipt({ hash })).logs,
@@ -221,9 +221,9 @@ describe("Yield Orders Product-Sum", async () => {
       "live, non-mature cursor stays put",
     );
 
-    await market.write.repay([2n, max], { account: taker.account });
-    await market.write.repay([4n, max], { account: taker.account });
-    await market.write.repay([1n, max], { account: taker.account });
+    await market.write.repay([2n, maxUint256, max], { account: taker.account });
+    await market.write.repay([4n, maxUint256, max], { account: taker.account });
+    await market.write.repay([1n, maxUint256, max], { account: taker.account });
     assert.equal(
       (await market.read.getTick([tickId])).settleCursor,
       BigInt(vectors.deletedCursorGaps.afterCursorTargetRepay),
@@ -255,7 +255,7 @@ describe("Yield Orders Product-Sum", async () => {
       BigInt(vectors.deletedCursorGaps.afterSecondGapSkip),
       "Multicall Collect skips one deleted entry",
     );
-    await market.write.repay([5n, max], { account: taker.account });
+    await market.write.repay([5n, maxUint256, max], { account: taker.account });
     assert.equal(
       (await market.read.getTick([tickId])).settleCursor,
       BigInt(vectors.deletedCursorGaps.afterNonCursorRepay),
@@ -334,8 +334,8 @@ describe("Yield Orders Product-Sum", async () => {
     for (let i = 0; i < 3; i++) {
       await market.write.use([tickId, 10n * E, max, await deadline(), zeroAddress], { account: taker.account });
     }
-    await market.write.repay([2n, max], { account: taker.account });
-    await market.write.repay([1n, max], { account: taker.account });
+    await market.write.repay([2n, maxUint256, max], { account: taker.account });
+    await market.write.repay([1n, maxUint256, max], { account: taker.account });
     assert.equal((await market.read.getTick([tickId])).settleCursor, 1n);
     await networkHelpers.time.increase(Number(DAY));
     const hash = await market.write.close([3n], { account: keeper.account });
@@ -376,7 +376,7 @@ describe("Yield Orders Product-Sum", async () => {
         list[index] = last;
         list.pop();
         active.delete(id);
-        await market.write.repay([id, max], { account: taker.account });
+        await market.write.repay([id, maxUint256, max], { account: taker.account });
         assert.equal((await market.read.getTick([tickId])).settleCursor, cursor);
         assert.deepEqual(await market.read.getUsePositions([taker.account.address, 0n, 10n]), list);
         assert.deepEqual(await market.read.getUsePositions([taker.account.address, 1n, 3n]), list.slice(1, 4));
@@ -413,7 +413,7 @@ describe("Yield Orders Product-Sum", async () => {
     const repay = await market.simulate.previewRepay([1n]);
     assert.equal(repay.exitFill, 200n * E);
     assert.equal(repay.activeReturn, 200n * E);
-    await market.write.repay([1n, useQuote.fullTermYieldAsset], { account: taker.account });
+    await market.write.repay([1n, maxUint256, useQuote.fullTermYieldAsset], { account: taker.account });
     assert.equal((await market.read.getDomain([tickId, 0])).P, P0);
     assert.equal((await market.read.getDomain([tickId, 1])).generation, 1n);
     assert.ok((await surplus(market, ast)) >= repay.yieldFeeAsset);
@@ -590,7 +590,7 @@ describe("Yield Orders Product-Sum", async () => {
     });
     await networkHelpers.time.increase(3_600);
     const beforeAsset = await ast.read.balanceOf([taker.account.address]);
-    await market.write.repay([1n, q.fullTermYieldAsset], { account: taker.account });
+    await market.write.repay([1n, maxUint256, q.fullTermYieldAsset], { account: taker.account });
     const afterAsset = await ast.read.balanceOf([taker.account.address]);
     const gross = beforeAsset - afterAsset - 100n * E;
     assert.equal(await surplus(market, ast), swap.takerFee + gross / 100n);
@@ -616,7 +616,7 @@ describe("Yield Orders Product-Sum", async () => {
       account: taker.account,
     });
     await networkHelpers.time.increase(3600);
-    await market.write.repay([1n, q.fullTermYieldAsset], { account: taker.account });
+    await market.write.repay([1n, maxUint256, q.fullTermYieldAsset], { account: taker.account });
     await market.write.supply([tickId, 100n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: b.account });
     assert.equal((await directionalEarn(market, client, b.account.address, tickId)).claimableActiveYieldAsset, 0n);
     assert.ok((await directionalEarn(market, client, a.account.address, tickId)).claimableActiveYieldAsset > 0n);
@@ -669,7 +669,7 @@ describe("Yield Orders Product-Sum", async () => {
             functionName: "use",
             args: [tickId, 100n * E, q.fullTermYieldAsset, await deadline(), zeroAddress],
           }),
-          encodeFunctionData({ abi, functionName: "repay", args: [1n, q.fullTermYieldAsset] }),
+          encodeFunctionData({ abi, functionName: "repay", args: [1n, maxUint256, q.fullTermYieldAsset] }),
         ],
       ],
       { account: taker.account },
@@ -683,7 +683,7 @@ describe("Yield Orders Product-Sum", async () => {
     });
     const p2 = await market.read.getPosition([2n]);
     await networkHelpers.time.setNextBlockTimestamp(Number(p2.maturity - 1n));
-    await market.write.repay([2n, q2.fullTermYieldAsset], { account: taker.account });
+    await market.write.repay([2n, maxUint256, q2.fullTermYieldAsset], { account: taker.account });
     await assert.rejects(market.read.getPosition([2n]), /NotFound/);
     const q3 = await market.simulate.previewUse([tickId, 100n * E]);
     await market.write.use([tickId, 100n * E, q3.fullTermYieldAsset, (await deadline()) + DAY, zeroAddress], {
@@ -699,7 +699,7 @@ describe("Yield Orders Product-Sum", async () => {
     });
     const p4 = await market.read.getPosition([4n]);
     await networkHelpers.time.setNextBlockTimestamp(Number(p4.maturity));
-    await assert.rejects(market.write.repay([4n, q4.fullTermYieldAsset], { account: taker.account }));
+    await assert.rejects(market.write.repay([4n, maxUint256, q4.fullTermYieldAsset], { account: taker.account }));
   });
 
   it("resolves Exit first on Close and keeps Exit generation proceeds collectible", async () => {
@@ -741,7 +741,7 @@ describe("Yield Orders Product-Sum", async () => {
     await market.write.withdraw([tickId, 1000n * E, false, 0n, 0n, (1n << 256n) - 1n], { account: a.account });
     assert.equal(tickAmounts(await market.read.getTick([tickId])).exitWorking, 300n * E);
     const p1 = await market.read.getPosition([1n]);
-    const hash = await market.write.repay([1n, p1.fullTermYieldAsset], { account: taker.account });
+    const hash = await market.write.repay([1n, maxUint256, p1.fullTermYieldAsset], { account: taker.account });
     const receipt = await client.getTransactionReceipt({ hash });
     const block = await client.getBlock({ blockNumber: receipt.blockNumber });
     const term = BigInt(p1.maturity) - BigInt(p1.openedAt);
@@ -963,34 +963,41 @@ describe("Yield Orders Product-Sum", async () => {
             );
             await check();
           }
+          const p = positions.get(positionId)!;
+          const repayPortion = async (requested: bigint) => {
+            const part = requested < p.amount ? requested : p.amount;
+            const beforeP = (await market.read.getDomain([tickId, 0])).P;
+            const hash = await market.write.repay([positionId, requested, p.full], { account: positionTaker.account });
+            const receipt = await client.getTransactionReceipt({ hash });
+            const { timestamp } = await client.getBlock({ blockNumber: receipt.blockNumber });
+            const elapsed = timestamp - p.opened;
+            const billable = elapsed > 0n ? elapsed : 1n;
+            const denominator = amount * (p.maturity - p.opened);
+            const gross = (p.full * part * billable + denominator - 1n) / denominator;
+            model.assetFees += gross / 100n;
+            model.repay(part, gross - gross / 100n);
+            p.amount -= part;
+            p.quote -= part; // The reference market trades at unit price.
+            const [{ args }] = parseEventLogs({ abi, logs: receipt.logs, eventName: "TermRepaid" });
+            assert.equal(args.remainingAssetPrincipal, p.amount);
+            assert.equal(args.settlement.grossYieldAsset, gross);
+            assert.equal((await market.read.getDomain([tickId, 0])).P, beforeP);
+            await check();
+          };
+          if (seedIndex < 16) await repayPortion(amount / 3n + BigInt(seedIndex));
           if (round % 4 === 0) {
-            const p = positions.get(positionId)!;
             await networkHelpers.time.setNextBlockTimestamp(Number(p.maturity));
             const beforeActive = model.active.totalX36;
             const beforeExit = model.exit.totalX36;
-            model.close(amount, p.quote);
+            model.close(p.amount, p.quote);
             await market.write.settle([tickId], { account: keeper.account });
             assert.equal(
               tickAmounts(await market.read.getTick([tickId])).activePrincipalX36,
-              beforeActive - (amount * X - (beforeExit - model.exit.totalX36)),
+              beforeActive - (p.amount * X - (beforeExit - model.exit.totalX36)),
             );
             await check();
           } else {
-            const p = positions.get(positionId)!;
-            const hash = await market.write.repay([positionId, p.full], {
-              account: positionTaker.account,
-            });
-            const receipt = await client.getTransactionReceipt({ hash });
-            const block = await client.getBlock({ blockNumber: receipt.blockNumber });
-            const elapsed = block.timestamp - p.opened;
-            const billable = elapsed > 0n ? elapsed : 1n;
-            const term = p.maturity - p.opened;
-            const gross = (p.full * billable + term - 1n) / term;
-            model.assetFees += gross / 100n;
-            const beforeP = (await market.read.getDomain([tickId, 0])).P;
-            model.repay(amount, gross - gross / 100n);
-            assert.equal((await market.read.getDomain([tickId, 0])).P, beforeP);
-            await check();
+            await repayPortion(maxUint256);
           }
         }
         if (round % 3 === 0) {
@@ -1260,8 +1267,8 @@ describe("Yield Orders Product-Sum", async () => {
         functionName: "swap",
         args: [tickId, 20n * E, swapQuote.quotePrincipal, 0n, dl, zeroAddress],
       }),
-      encodeFunctionData({ abi, functionName: "repay", args: [1n, max] }),
-      encodeFunctionData({ abi, functionName: "repay", args: [2n, max] }),
+      encodeFunctionData({ abi, functionName: "repay", args: [1n, maxUint256, max] }),
+      encodeFunctionData({ abi, functionName: "repay", args: [2n, maxUint256, max] }),
     ];
     await market.write.multicall([calls], { account: taker.account });
     await assert.rejects(market.read.getPosition([1n]), /NotFound/);

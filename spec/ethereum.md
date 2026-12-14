@@ -163,7 +163,9 @@ Linked synchronization uses constant Product `UNIT` with share denominator. The 
 
 # 9. Accounting bounds
 
-Apply canonical bounds, including `availableX36 + (workingSupply + counterpart.quoteEscrow)*UNIT <= MAX_PRINCIPAL` for valid counterpart (zero if nonexistent), positive Quote and full-term Yield, share mint cap, uint64 sequence/Swap admission, and maturity bounds. Do not narrow cumulative sums, funded reserves, claims or liabilities to single-transaction amount bounds. Counter exhaustion must not prevent existing position resolution. Use `uint128` generation/scale and appropriate checked two-/three-limb arithmetic.
+Apply the canonical funding and omitted-history bounds in `protocol.md` §12, including `availableX36 + (workingSupply + counterpart.quoteEscrow)*UNIT <= MAX_PRINCIPAL` for valid counterpart (zero if nonexistent), positive Quote and full-term Yield, share mint cap, uint64 sequence/Swap admission, and maturity bounds. Do not narrow cumulative sums, funded reserves, claims or liabilities to single-transaction amount bounds. Counter exhaustion must not prevent existing position resolution. Use `uint128` generation/scale and appropriate checked two-/three-limb arithmetic.
+
+The principal-based bound on Repay count can exceed `2^128`. For the EVM chain envelope with uint64 block numbering and gas limits, lifetime block-accounted gas is less than `2^128`. Every scalar generation change or scale jump emits a log that costs at least 375 gas before refunds. The 20% refund cap leaves at least 300 block-accounted gas per transition, and a scale jump adds at most 8. Therefore both counters fit uint128 even with repeated Repay in the same block or Multicall. This bound uses the [execution header limits](https://github.com/ethereum/go-ethereum/blob/master/core/types/block.go), [EVM log cost](https://ethereum.github.io/yellowpaper/paper.pdf) and [refund rules](https://eips.ethereum.org/EIPS/eip-3529).
 
 ---
 
@@ -191,14 +193,14 @@ function withdraw(uint256 id, uint256 amount, bool linked, uint256 minAssetOut,
 function collect(uint256 id, bool linked) external returns (uint256 assetOut, uint256 quoteOut);
 function use(uint256 id, uint256 assetAmount, uint256 maxFullTermYieldAsset,
              uint256 deadline, address referrer) external returns (uint256 positionId);
-function repay(uint256 positionId, uint256 maxYieldAsset) external returns (uint256 assetPaid, uint256 quoteUnlocked);
+function repay(uint256 positionId, uint256 assetAmount, uint256 maxYieldAsset) external returns (uint256 assetPaid, uint256 quoteUnlocked);
 function swap(uint256 id, uint256 assetAmount, uint256 maxQuoteIn, uint256 minAssetOut,
               uint256 deadline, address referrer) external returns (uint256 quoteIn, uint256 assetOut);
 function close(uint256 positionId) external;
 function flash(address token, uint256 amount, bytes calldata data) external;
 ```
 
-Supply amount is raw Asset in both modes; ownership output is raw principal (Regular) or shares (Linked). Withdraw amount is raw principal (Regular) or shares (Linked); `type(uint256).max` selects all. Withdraw minimums refer to immediate principal only, before adding vested Yield. Asset/Quote outputs follow the input Tick direction, even for Linked actions. `repay` cap limits gross Yield, not total Asset paid. Swap amount is gross Asset consumed; minimum protects actual net Asset output. Close has no return value.
+Supply amount is raw Asset in both modes; ownership output is raw principal (Regular) or shares (Linked). Withdraw amount is raw principal (Regular) or shares (Linked); `type(uint256).max` selects all. Withdraw minimums refer to immediate principal only, before adding vested Yield. Asset/Quote outputs follow the input Tick direction, even for Linked actions. `repay` requires a positive raw Asset amount and caps it at the remaining principal. Use `type(uint256).max` for full Repay. The Yield cap applies to gross Yield. Swap amount is gross Asset consumed; minimum protects actual net Asset output. Close has no return value.
 
 Infrastructure:
 
@@ -227,13 +229,13 @@ Accounts synchronizes applicable ownership and Exit accounts, enforces cooldown,
 
 # 15. Use
 
-One source settlement step, then validate deadline, available raw amount, Quote, full-term Yield, user cap, maturity and counterpart capacity reservation. Pull Quote, create ACTIVE Term Position and sequence, move Available to Working, update escrow and liabilities, push Asset, emit `UseOpened`. No frozen Close fee. Term state stores `tickId`, `tickSeq`, `user`, status, raw Asset, raw Quote, full-term Yield, opened/maturity timestamps. It is deleted on resolution.
+One source settlement step, then validate deadline, available raw amount, Quote, full-term Yield, user cap, maturity and counterpart capacity reservation. Pull Quote, create ACTIVE Term Position and sequence, move Available to Working, update escrow and liabilities, push Asset, emit `UseOpened`. No frozen Close fee. Term state stores `tickId`, `tickSeq`, `user`, status, remaining raw Asset and Quote, original Asset and full-term Yield, and opening and maturity timestamps. The original Asset fits in uint128 and shares a slot with the timestamps.
 
 ---
 
 # 16. Repay
 
-Only the ACTIVE position owner before maturity. Resolve cursor as §23. Charge gross accrued Yield, 1% fee on Yield only. Allocate net Yield using exact X36 Exit/Active/Regular/Linked proportions, fund Exit Asset/Yield before depletion, fund Regular Yield and Linked directional Sum. Return Active principal to Available, reduce Working/Exit, release full Quote escrow. Delete Term state and remove active index. Update exact liability, push Quote, verify backing; emit `TermRepaid` with detailed allocation. Return actual Asset paid and Quote unlocked.
+Only the ACTIVE position owner before maturity. Resolve the cursor as §23. Apply the capped amount, proportional Quote unlock, single-ceiling gross Yield and floored 1% fee from `protocol.md` §14. Compute the Yield using the original principal and Yield across all repayments. Allocate net Yield on the repaid portion using X36 Exit/Active/Regular/Linked proportions. Fund Exit Asset/Yield before depletion and fund Regular Yield and the Linked directional Sum. Return the Active portion to Available, reduce Working/Exit and release the calculated Quote escrow. Update exact liabilities, push unlocked Quote and verify backing. Partial Repay keeps the position live with reduced principal and escrow. Full Repay removes the Term and active index. Emit `TermRepaid` and return actual Asset paid and Quote unlocked.
 
 ---
 
@@ -245,7 +247,7 @@ One source settlement step. Quote is ceiled raw; taker fee `floor(assetAmount/10
 
 # 18. Close
 
-At/after maturity, permissionless. Allocate Exit first using same `quoteConversion`, with actual domain fees (Regular/Exit 0.1%, Linked 0.01%). Reuse `_convertActive`; fund Exit Quote before Exit depletion. Decrease Working/Exit and escrow, delete Term state. Consume incoming reservation; no recursive destination settlement, share mint or fee transfer. Reconcile both affected Ticks and check backing. Emit `Closed`; no return data required.
+At/after maturity, permissionless. Settle the remaining Asset and Quote. Allocate Exit first using the same `quoteConversion`, with actual domain fees (Regular/Exit 0.1%, Linked 0.01%). Reuse `_convertActive`; fund Exit Quote before Exit depletion. Decrease Working/Exit and escrow, delete Term state. Consume incoming reservation; no recursive destination settlement, share mint or fee transfer. Reconcile both affected Ticks and check backing. Emit `Closed`; no return data required.
 
 ---
 
@@ -287,7 +289,7 @@ Core's guarded start verifies nonzero token/amount, no active Flash, initial bac
 
 # 23. Position order and active storage
 
-Global `nextPositionId` starts at 1; each Tick has uint64 sequence and cursor. `tickPositionId` maps live sequence to active ID. `settle` progresses at most one cursor sequence (removed entry, mature live entry, or no-op). Regular actions settle source once; Linked provider actions settle direction 0 then 1 once each. Direct Repay/Close resolves target directly if cursor; otherwise one cursor step then target. Delete position and sequence lookup, remove owner active-list entry by swap-and-pop, advance cursor when appropriate. No loops or permanent terminal state.
+Global `nextPositionId` starts at 1; each Tick has uint64 sequence and cursor. `tickPositionId` maps live sequence to active ID. `settle` progresses at most one cursor sequence (removed entry, mature live entry, or no-op). Regular actions settle source once; Linked provider actions settle direction 0 then 1 once each. Direct Repay/Close processes the target directly if it is the cursor, or attempts one cursor step before processing a different target. Partial Repay retains the position and sequence lookup. Full Repay and Close delete both, remove the owner active-list entry by swap-and-pop and advance the cursor when resolving its original target. No loops or permanent terminal state.
 
 ---
 
@@ -303,7 +305,7 @@ Use the generated ABI as the exact log schema. Canonical events:
 | `Withdrawn` | Tick, owner, linked, sharesBurned, directional principal/Exit X36, actual outputs, forfeited X36 |
 | `Collected` | Tick, owner, linked, actual outputs |
 | `UseOpened` | Position ID/sequence, Tick, user, raw principals, full-term Yield, opening/maturity, referrer |
-| `TermRepaid` | Position identity, raw Asset/Quote, `RepayResult` |
+| `TermRepaid` | Position identity, repaid Asset principal, unlocked Quote, `RepayResult`, remaining Asset principal (zero on full Repay) |
 | `Closed` | Position identity, caller, raw Quote, `Conversion` |
 | `Swapped` | Tick, taker, gross Asset, `SwapResult`, referrer |
 | `DomainScaleChanged` / `DomainGenerationFinalized` | scalar accounting metadata |
@@ -327,7 +329,7 @@ tickBitmap(pairId,direction,word), tickPositionId(id,seq), nextPositionId()
 tokenLiability(token), tokenLiabilityX36(token), quoteUse(id,amount), pendingSettlement(id)
 ```
 
-`getTick` returns raw executable Available and raw Working, X36 Available/Regular/Linked/Exit Working, configuration and canonical total shares (zero on noncanonical Tick). `getEarnPositions` returns typed `{tickId, linked}` refs; Linked refs are canonical. `getEarnPosition` returns shares, timestamp and one Regular leg or two canonical Linked legs; each leg has Tick ID, principalX36, Exit principalX36, Exit claims X36, Active Quote X36, outstanding Yield X36 and vested credit. Wide values must be decoded as `hi*2^256+lo`, not JS floating point. Keep live claims discoverable with zero whole-raw principal. Resolved Term reads revert `NotFound`.
+`getTick` returns raw executable Available and raw Working, X36 Available/Regular/Linked/Exit Working, configuration and canonical total shares (zero on noncanonical Tick). `getEarnPositions` returns typed `{tickId, linked}` refs; Linked refs are canonical. `getEarnPosition` returns shares, timestamp and one Regular leg or two canonical Linked legs; each leg has Tick ID, principalX36, Exit principalX36, Exit claims X36, Active Quote X36, outstanding Yield X36 and vested credit. Wide values must be decoded as `hi*2^256+lo`, not JS floating point. Keep live claims discoverable with zero whole-raw principal. `getPosition` and the Lens portfolio expose `assetAmount` and `quotePrincipal` as the remaining raw principal and locked Quote. `originalAssetAmount` and `fullTermYieldAsset` provide the opening rate. `remainingYieldAsset` is the gross Yield to repay all remaining Asset at the read timestamp, or zero at and after maturity. Resolved Term reads revert `NotFound`.
 
 ## Lens
 
@@ -348,7 +350,7 @@ previewSwap(id,amount)
 
 Bitmap discovery returns occupied levels within inclusive directional bounds and a next inclusive Tick cursor. Best Ask is the smallest direction-0 available price; normalized best Bid is negative of the smallest direction-1 price. Midpoint `referenceTickX2 = bestBidTick + bestAskTick` only when both sides exist and are not crossed. This is informational, never an oracle. Limits: 64 levels per side/query, 16 markets, 256 total levels (`count*limit*2`), 32 positions per Earn and Use list per portfolio page. Pin paginated reads to one block; increment portfolio offset by limit while `hasMore`.
 
-Lens previews use current state, shared math and pending-settlement indicators; they do not execute cursor settlement, check every admission predicate, guarantee success or reserve liquidity. `pendingSettlement` reports an active mature cursor entry, not every possible cursor change. Simulate actual Core calls with caller, balances/allowances and limits, optionally via Multicall with post-action reads. No need to prepend `settle()`; each action enforces its own settlement. For Use capture new position ID (or read `nextPositionId` before a fixed-block batch); Repay/Close delete the target and must not be followed by its `getPosition`. Core `repay` returns amounts, `swap` returns actual input/output, `close` returns nothing. Use transaction logs for full terminal allocations; `eth_call` return data alone does not include receipt logs.
+Lens previews use current state, shared math and pending-settlement indicators. `pendingSettlement` reports an active mature cursor entry. Simulate actual Core calls with caller, balances, allowances and limits, optionally via Multicall with post-action reads. Each action enforces its own settlement. For Use, capture the new position ID or read `nextPositionId` before a fixed-block batch. A partial Repay can be followed by `getPosition` to read the residual. Full Repay and Close delete the target, so a subsequent `getPosition` reverts. Core `repay` returns amounts and `swap` returns actual input and output. Use transaction logs for detailed partial and terminal allocations.
 
 ---
 

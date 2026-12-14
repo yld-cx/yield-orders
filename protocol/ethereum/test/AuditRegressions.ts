@@ -6,7 +6,7 @@ import { surplus } from "./helpers/custody.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { network } from "hardhat";
-import { encodeAbiParameters, getContract, getContractAddress, keccak256, parseEventLogs, zeroAddress } from "viem";
+import { encodeAbiParameters, getContract, getContractAddress, keccak256, parseEventLogs, zeroAddress, maxUint256 } from "viem";
 import protocolAbiJson from "../abi/YieldOrders.json" with { type: "json" };
 import type { YieldOrders$Type } from "../artifacts/contracts/YieldOrders.sol/artifacts.js";
 import { mockERC20Abi } from "./abi/mocks.js";
@@ -111,7 +111,7 @@ describe("audit regressions", async () => {
     assert.equal(position.fullTermYieldAsset, fullYield);
     await networkHelpers.time.increase(3_600);
     const swapFees = await surplus(market, asset);
-    const repay = await market.write.repay([positionId, fullYield], { account: taker.account });
+    const repay = await market.write.repay([positionId, maxUint256, fullYield], { account: taker.account });
     const repayReceipt = await client.getTransactionReceipt({ hash: repay });
     const elapsed = (await client.getBlock({ blockNumber: repayReceipt.blockNumber })).timestamp - position.openedAt;
     const grossYield = (fullYield * elapsed + DAY - 1n) / DAY;
@@ -318,7 +318,7 @@ describe("audit regressions", async () => {
     const [, maxYield] = await market.read.quoteUse([tickId, 500n * E]);
     await market.write.use([tickId, 500n * E, maxYield, await deadline(), zeroAddress], { account: taker.account });
     await networkHelpers.time.increase(3_600);
-    const repayHash = await market.write.repay([1n, maxYield], { account: taker.account });
+    const repayHash = await market.write.repay([1n, maxUint256, maxYield], { account: taker.account });
     const feeOnRepay = parseEventLogs({
       abi,
       logs: (await client.getTransactionReceipt({ hash: repayHash })).logs,

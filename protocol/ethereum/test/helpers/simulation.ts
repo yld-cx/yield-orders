@@ -99,7 +99,7 @@ export function withSimulatedActions(
     },
     previewRepay: async ([id]) => {
       const position = await market.read.getPosition([id]);
-      const [assetPaid] = await simulate("repay", [id, maxUint256], position.user);
+      const [assetPaid] = await simulate("repay", [id, maxUint256, maxUint256], position.user);
       const current = await market.read.getTick([position.tickId]);
       const tick =
         position.tickSeq === current.settleCursor ? current : await tickAfterSettlement(position.tickId, position.user);

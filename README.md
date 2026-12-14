@@ -10,7 +10,7 @@
 **Open. Permissionless. Immutable.**
 
 - Earn yield on assets while trading.
-- Unlock liquidity without liquidations.
+- Unlock liquidity without liquidations. Repay some or all of a rental before maturity to release Quote collateral.
 
 ## Specification
 

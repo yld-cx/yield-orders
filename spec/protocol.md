@@ -19,7 +19,7 @@ Use  → receive Asset temporarily; lock full Quote Principal.
 Swap → receive Asset immediately; pay Quote Principal.
 ```
 
-A Use has two mutually exclusive terminal outcomes:
+A Use can be partially repaid before maturity. Its remaining balance has two terminal outcomes:
 
 ```text
 Repay before maturity
@@ -40,7 +40,7 @@ Liquidity remains pooled per Tick. Providers choose Regular or Linked ownership:
 
 Both modes share executable liquidity, utilization, Yield pricing and Exit-first settlement. Repay funds separately claimable Asset Yield. No oracle, LTV, liquidation, health factor, mutable fee governance, provider matching loop, or indexer dependency is introduced.
 
-Term Positions are active-state only. Successful Repay or Close emits a terminal event and removes active state. Identities and per-Tick sequences are monotonically increasing and never reused.
+Term Positions store active positions only. Partial Repay emits a settlement event and retains the position, its identity and sequence. Full Repay or Close removes the active position. Identities and per-Tick sequences are monotonically increasing and never reused.
 
 ---
 
@@ -311,7 +311,11 @@ availableX36 + (workingSupply + counterpart.quoteEscrow) * UNIT <= MAX_PRINCIPAL
 
 For a nonexistent valid counterpart, its stored amounts are zero. Supply and immediate incoming redirection check capacity. Use reserves destination capacity implicitly through its Quote escrow, regardless of current provider mode. Repay releases reservation; Close redirects no more than the released escrow. Existing admitted rentals MUST remain resolvable. Edge Ticks without valid counterpart retain the principal cap.
 
-Per-Tick Term sequence and successful Swap counters are uint64; scale and generation counters are uint128 in EVM. New actions must not overflow counters. Cumulative funded reserves/claims are not bounded solely by a single transaction bound. Solana additionally obeys native SPL amount/account capacity bounds; admission must reserve future resolution capacity.
+Per-Tick Term sequence and successful Swap counters are uint64. Repay consumes neither counter. Scale and generation counters are uint128 in EVM. Counter exhaustion for new Uses or Swaps cannot prevent resolution of an existing position. Solana additionally obeys native SPL amount/account capacity bounds and admission must reserve future resolution capacity.
+
+For original principal `A0` and full-term Yield `F0`, a Use admits at most `A0` successful Repays, since each returns at least one raw unit. The sum of unrounded Yield across the repaid portions is at most `F0`. Each ceiling adds less than one raw unit, so cumulative gross Yield per Use is at most `F0 + A0 - 1`. Repaid principal per Use is at most `A0`; Quote proceeds from Close are at most the initial escrow. Thus each directional scalar gain stream has lifetime funding at most `Gmax = 2 * (2^64 - 1) * MAX_PRINCIPAL` in X36, allowing for both Swaps and Closes in the Quote stream.
+
+For a scalar stream `sumBound = Gmax * P_PRECISION` uses the minimum nonzero domain principal of one X36 quantum. It fits two limbs. The Horner numerator with snapshot principal at most `MAX_PRINCIPAL` fits three limbs, since each preceding fold is discounted by `SCALE_FACTOR`. Omitted history from scale distance 19 contributes less than one X36 quantum because `sumBound * MAX_PRINCIPAL < P_MIN * SCALE_FACTOR^19`. For Linked, the cumulative sum is bounded by `Gmax * UNIT`. Provider shares are constant within a checkpoint interval and never exceed total shares at any funding event in that interval. Multiplying the checkpoint difference by these shares is therefore also bounded by `Gmax * UNIT` and fits two limbs even after adding the carried remainder. Global Linked funding quantization is strictly below `S / UNIT^2` raw units per funded action, at most `10^-24` at the share cap. Across all principal-admitted repayments, the conservative bound for this quantization per Tick is `(2^64 - 1) * MAX_ACCOUNTING_AMOUNT * 10^-24` raw units. This dust remains backed.
 
 ---
 
@@ -336,16 +340,20 @@ Require positive representable full-term Yield. Quote and full-term Yield are fi
 
 # 14. Repay Yield
 
-Before maturity, only the Use owner may Repay:
+Before maturity, only the Use owner may Repay. Let `A` and `Q` be the remaining raw Asset principal and locked Quote, and `A0` and `F0` the original raw Asset principal and full-term Yield.
 
 ```text
+x = min(requestedAssetAmount, A)
+quoteUnlocked = floor(Q * x / A)
 billableElapsed = max(1, now - openedAt)
-grossYield = ceil(fullTermYieldAsset * billableElapsed / (maturity - openedAt))
+termSeconds = maturity - openedAt
+grossYield = ceil(F0 * x * billableElapsed / (A0 * termSeconds))
+assetPaid = x + grossYield
 yieldFee = floor(grossYield / 100)
 netYield = grossYield - yieldFee
 ```
 
-Gross Yield is positive and at most full-term Yield. Require gross Yield <= caller's maximum. Return full Quote Principal; principal and Quote refund are fee-free. At maturity Repay is invalid and Close is available.
+Require a positive request and support the native maximum raw integer as a full-repayment sentinel. Use full-precision multiplication and a single final ceiling for gross Yield. Compare gross Yield to the caller's maximum before applying the 1% fee, which floors on each action. Quote unlocked can round to zero on a partial Repay. A full Repay unlocks all remaining Quote. At maturity settlement uses Close.
 
 ---
 
@@ -376,7 +384,7 @@ Validate Tick, amount, deadline and capacity. Perform bounded settlement; synchr
 
 # 17. Use
 
-Perform one source settlement step, validate executable liquidity, Quote Principal, full-term Yield, maximum Yield, deadline, maturity and destination capacity. Receive full Quote Principal, transfer raw Asset, decrease `A` by `x*UNIT`, increase raw `workingSupply` by `x`, increase Quote escrow. Active principal, provider ownership and timestamps do not change. Store the ACTIVE Term Position and monotonically increasing sequence; no frozen Close fee. Maintain current owner index and cursor mapping.
+Perform one source settlement step, validate executable liquidity, Quote Principal, full-term Yield, maximum Yield, deadline, maturity and destination capacity. Receive full Quote Principal, transfer raw Asset, decrease `A` by `x*UNIT`, increase raw `workingSupply` by `x`, increase Quote escrow. Active principal, provider ownership and timestamps do not change. Store the ACTIVE Term Position with original principal and full-term Yield, and assign a monotonically increasing sequence. Maintain current owner index and cursor mapping.
 
 ---
 
@@ -435,7 +443,7 @@ Deduct actual payout and forfeited amount from funded Asset reserve. Unvested be
 
 # 20. Repay
 
-Validate ACTIVE, owner, pre-maturity and maximum gross Yield. Resolve cursor as §25. Receive principal plus gross Yield, unlock all original Quote. Let `f = assetAmount*UNIT`, `e = min(f,E)`, `n = netYield*UNIT`.
+Validate ACTIVE, owner, pre-maturity, positive request and maximum gross Yield. Resolve the cursor as §25. Receive `assetPaid` and release `quoteUnlocked` from §14. Let `f = x*UNIT`, `e = min(f,E)`, `n = netYield*UNIT`.
 
 ```text
 exitYield = floor(n * e / f)
@@ -450,13 +458,13 @@ Fund Exit Asset (`e`) and Exit Yield before depleting Exit Product. Decrease `E`
 
 ## Active portion
 
-Fund Regular Yield and directional Linked Yield Sum on pre-mutation ownership. Increase `A` by `f-e`; Regular and Linked principal remain unchanged. Decrease raw Working by full Asset amount, release full escrow, update funded Asset reserve with `e+n`, remove Term Position, reconcile and transfer Quote. Shares and timestamps remain unchanged.
+Fund Regular Yield and directional Linked Yield Sum on pre-mutation ownership. Increase `A` by `f-e`; Regular and Linked principal remain unchanged. Decrease raw Working by `x` and Quote escrow by `quoteUnlocked`. Add `e+n` to the funded Asset reserve, reconcile liabilities, transfer unlocked Quote and check custody. Subtract the same principal amounts from the position. Keep the existing identity, owner, sequence, opening time, maturity and original Yield rate while Asset remains. On full Repay remove the position. Emit one Repay event per successful action with the repaid amounts and remaining Asset principal.
 
 ---
 
 # 21. Close
 
-At or after maturity anyone can Close; no Asset Yield or keeper payment. Resolve cursor as §25. Use §18 conversion with `f = assetAmount*UNIT`, `e = min(f,E)`, `g = quotePrincipal*UNIT`. Fund Exit Quote before Exit depletion. Fund Regular Quote before Regular depletion. Redirect net Linked Quote to counterpart Available and Linked principal; consume reservation released by source escrow. Decrease Working, Exit Working and Quote escrow, remove Term Position. No recursive destination settlement or share mutation. No fee transfer to treasury during settlement.
+At or after maturity anyone can Close; no Asset Yield or keeper payment. Resolve cursor as §25. Use §18 conversion with `f = remainingAssetAmount*UNIT`, `e = min(f,E)`, `g = remainingQuotePrincipal*UNIT`. Fund Exit Quote before Exit depletion. Fund Regular Quote before Regular depletion. Redirect net Linked Quote to counterpart Available and Linked principal; consume reservation released by source escrow. Decrease Working, Exit Working and Quote escrow, remove Term Position. No recursive destination settlement or share mutation. No fee transfer to treasury during settlement.
 
 ---
 
@@ -498,13 +506,13 @@ ACTIVE entry not mature        → no-op
 ACTIVE entry mature            → Close, remove entry, cursor++ and stop
 ```
 
-Regular Supply/Withdraw/Collect, Use and Swap attempt one source step. Linked Supply/Withdraw/Collect attempt one step per Tick, Direction 0 then Direction 1. Direct Repay/Close resolves the target directly when it is the cursor; otherwise attempt one cursor step then resolve target. Automatic redirection never settles the destination recursively. Explicit `settle` progresses at most one sequence. Current-state previews need not project settlement. New ownership participates in subsequent funding/Close according to settlement-time ownership; historical funded gains are excluded by snapshots.
+Regular Supply/Withdraw/Collect, Use and Swap attempt one source step. Linked Supply/Withdraw/Collect attempt one step per Tick, Direction 0 then Direction 1. Direct Repay/Close processes the target directly when it is the cursor. Otherwise attempt one cursor step before processing the target. A partial Repay keeps its sequence live and the cursor cannot advance past it. Automatic redirection never settles the destination recursively. Explicit `settle` progresses at most one sequence. Current-state previews need not project settlement. New ownership participates in subsequent funding/Close according to settlement-time ownership; historical funded gains are excluded by snapshots.
 
 ---
 
 # 26. Portfolio/indexing
 
-Current provider registry contains typed references `(tickId, linked)`; Linked references use canonical Direction 0 ID. Keep entries while positive principal/shares, Exit ownership, funded/fractional claims, vested credit or unsynchronized entitlements exist. Resolved Term Positions are removed with O(1) active-index maintenance. Events reconstruct historical activity; paginated reads should use a common block/slot. Discovery uses onchain Bitmap and optional event-derived metadata; indexers never determine economic validity.
+Current provider registry contains typed references `(tickId, linked)`; Linked references use canonical Direction 0 ID. Keep entries while positive principal/shares, Exit ownership, funded/fractional claims, vested credit or unsynchronized entitlements exist. Active Term Positions expose remaining Asset, locked Quote and the gross Yield to repay the balance at the read timestamp. At maturity the remaining Yield obligation is zero and Close settles the remaining escrow. Resolved Term Positions are removed with O(1) active-index maintenance. Events reconstruct historical activity; paginated reads should use a common block/slot. Discovery uses onchain Bitmap and optional event-derived metadata; indexers never determine economic validity.
 
 ---
 

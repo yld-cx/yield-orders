@@ -3,7 +3,7 @@ import { deployCore } from "./helpers/deploy.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { network } from "hardhat";
-import { encodeFunctionData, getContract, parseEventLogs, zeroAddress } from "viem";
+import { encodeFunctionData, getContract, parseEventLogs, zeroAddress, maxUint256 } from "viem";
 import { adversarialTokenAbi, reentrantTokenAbi } from "./abi/mocks.js";
 import { surplus } from "./helpers/custody.js";
 import { TickModel, fullTermYield } from "./reference.js";
@@ -414,7 +414,7 @@ describe("user liabilities and adversarial transfers", async () => {
             : action === "swap"
               ? market.write.swap([tick, 1000n, MAX, 0n, MAX, zeroAddress], { account: taker.account })
               : action === "repay"
-                ? market.write.repay([1n, MAX], { account: taker.account })
+                ? market.write.repay([1n, maxUint256, MAX], { account: taker.account })
                 : market.write.collect([tick, false], { account: supplier.account });
         if (!covered) {
           await assert.rejects(execute(), /Invariant/);
@@ -482,7 +482,7 @@ describe("user liabilities and adversarial transfers", async () => {
       model.withdraw(supplier.account.address, 80000n, await timestamp(withdrawal), days * 86400n);
       await check();
       await networkHelpers.time.increase(3600);
-      const repaid = await market.write.repay([positionId, MAX], { account: taker.account });
+      const repaid = await market.write.repay([positionId, maxUint256, MAX], { account: taker.account });
       const gross = (full * ((await timestamp(repaid)) - openedAt) + days * 86400n - 1n) / (days * 86400n);
       model.assetFees += gross / 100n;
       model.repay(40000n, gross - gross / 100n);

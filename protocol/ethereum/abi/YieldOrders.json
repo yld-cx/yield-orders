@@ -675,6 +675,12 @@
         "internalType": "struct YieldOrdersState.RepayResult",
         "name": "settlement",
         "type": "tuple"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "remainingAssetPrincipal",
+        "type": "uint256"
       }
     ],
     "name": "TermRepaid",
@@ -1479,9 +1485,19 @@
             "internalType": "uint64",
             "name": "maturity",
             "type": "uint64"
+          },
+          {
+            "internalType": "uint256",
+            "name": "originalAssetAmount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "remainingYieldAsset",
+            "type": "uint256"
           }
         ],
-        "internalType": "struct YieldOrdersState.Position",
+        "internalType": "struct YieldOrdersState.PositionView",
         "name": "",
         "type": "tuple"
       }
@@ -1743,6 +1759,11 @@
       {
         "internalType": "uint256",
         "name": "positionId",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "assetAmount",
         "type": "uint256"
       },
       {

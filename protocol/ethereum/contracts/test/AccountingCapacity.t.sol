@@ -44,6 +44,10 @@ contract AccountingCapacityTest {
             revert("swap counter overflow admitted liquidity");
         } catch {}
 
+        core.repay(loan, 1, 100);
+        core.repay(loan, 2, 100);
+        require(core.getPosition(loan).assetAmount == 27, "principal after consecutive repayments");
+        require(core.getTick(tick0).settleCursor == type(uint64).max - 1, "cursor remains on active term");
         vm.warp(core.getPosition(loan).maturity);
         core.close(loan);
         require(core.getTick(tick0).settleCursor == type(uint64).max, "cursor failed to resolve final term");

@@ -267,7 +267,7 @@ contract YieldMultiplyTest {
         bytes[] memory repayments = new bytes[](ids.length);
         uint256 locked;
         for (uint256 i; i < ids.length; ++i) {
-            repayments[i] = abi.encodeCall(yld.repay, (ids[i], 100));
+            repayments[i] = abi.encodeCall(yld.repay, (ids[i], type(uint256).max, 100));
             locked += yld.getPosition(ids[i]).quotePrincipal;
         }
         return
@@ -330,7 +330,7 @@ contract YieldMultiplyTest {
         calls = bytes.concat(
             swap(usdc, token, 1020, 1001),
             approval(address(token), address(yld), 1001),
-            entry(address(yld), abi.encodeCall(yld.repay, (rentalId(), 1))),
+            entry(address(yld), abi.encodeCall(yld.repay, (rentalId(), type(uint256).max, 1))),
             approval(address(token), address(yld), 0),
             metadata(0, 0, 0)
         );

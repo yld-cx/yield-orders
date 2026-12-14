@@ -251,7 +251,7 @@ describe("Linked shared pool", async () => {
       assert.notEqual(expected.exits[i] % UNIT, 0n);
       const id = BigInt(i + 1);
       const position = await core.read.getPosition([id]);
-      const repayment = await core.write.repay([id, deadlines], { account: buyer.account });
+      const repayment = await core.write.repay([id, maxUint256, deadlines], { account: buyer.account });
       const elapsed = (await timeOf(repayment)) - position.openedAt;
       const gross = ceil(position.fullTermYieldAsset * elapsed, DAY);
       const net = (gross - gross / 100n) * UNIT;
@@ -303,7 +303,7 @@ describe("Linked shared pool", async () => {
     await assert.rejects(
       core.write.swap([ticks[0], 1n, deadlines, 0n, deadlines, zeroAddress], { account: buyer.account }),
     );
-    await core.write.repay([2n, deadlines], { account: buyer.account });
+    await core.write.repay([2n, maxUint256, deadlines], { account: buyer.account });
     await core.write.supply([ticks[1], 3_000n, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: bob.account });
     await networkHelpers.time.increase(Number(DAY));
     const preview = await lens.read.previewWithdraw([aliceAddress, ticks[0], 1_000_000_000_000_000_000n, true]);
@@ -431,7 +431,7 @@ describe("Linked shared pool", async () => {
     await core.write.supply([ticks[0], 1_000_000n, true, 0n, deadlines, zeroAddress], { account: alice.account });
     await core.write.use([ticks[0], 800_000n, deadlines, deadlines, zeroAddress], { account: buyer.account });
     await networkHelpers.time.increase(32_123);
-    await core.write.repay([1n, deadlines], { account: buyer.account });
+    await core.write.repay([1n, maxUint256, deadlines], { account: buyer.account });
     const starting = await core.read.getEarnPosition([aliceAddress, ticks[0], true]);
     const shares = starting.shares / 3n;
     const before = await tokens[0].read.balanceOf([aliceAddress]);
@@ -478,7 +478,7 @@ describe("Linked shared pool", async () => {
       await core.write.use([ticks[0], 10_003n, deadlines, deadlines, zeroAddress], { account: buyer.account });
       const position = await core.read.getPosition([positionId]);
       await networkHelpers.time.increase(1_000);
-      const hash = await core.write.repay([positionId, deadlines], { account: buyer.account });
+      const hash = await core.write.repay([positionId, maxUint256, deadlines], { account: buyer.account });
       const gross = ceil(position.fullTermYieldAsset * ((await timeOf(hash)) - position.openedAt), DAY);
       model.fund(0, (gross - gross / 100n) * UNIT);
       await check();

@@ -22,7 +22,8 @@ contract FlashTest is IYieldOrdersFlashCallback {
         RunActions,
         ShortBalance,
         InboundUnderpayment,
-        OtherTokenDeficit
+        OtherTokenDeficit,
+        PartialRepay
     }
 
     YieldOrders private core;
@@ -66,12 +67,17 @@ contract FlashTest is IYieldOrdersFlashCallback {
             bytes[] memory actions = new bytes[](5);
             actions[0] = abi.encodeCall(core.supply, (tick, 300, false, 0, MAX, address(0)));
             actions[1] = abi.encodeCall(core.use, (tick, 250, MAX, MAX, address(0)));
-            actions[2] = abi.encodeCall(core.repay, (core.nextPositionId(), MAX));
+            actions[2] = abi.encodeCall(core.repay, (core.nextPositionId(), MAX, MAX));
             actions[3] = abi.encodeCall(core.swap, (tick, 1_000, MAX, 999, MAX, address(0)));
             actions[4] = abi.encodeCall(core.collect, (tick, false));
             core.multicall(actions);
             core.close(1);
             core.settle(otherTick);
+            require(asset.balanceOf(address(core)) < core.tokenLiability(address(asset)), "temporary credit");
+        }
+        if (mode == Mode.PartialRepay) {
+            (uint256 assetPaid, uint256 quoteUnlocked) = core.repay(1, 1_000, 1);
+            require(assetPaid == 1_001 && quoteUnlocked == 1_000, "partial repayment");
             require(asset.balanceOf(address(core)) < core.tokenLiability(address(asset)), "temporary credit");
         }
         if (mode == Mode.ShortBalance) asset.rebase(address(core), -int256(repayAmount));
@@ -100,6 +106,16 @@ contract FlashTest is IYieldOrdersFlashCallback {
         require(asset.balanceOf(address(core)) == core.tokenLiability(address(asset)) + 11, "Asset backing");
         require(quote.balanceOf(address(core)) == core.tokenLiability(address(quote)) + 1, "Quote backing");
         require(core.getUsePositions(address(this), 0, 3).length == 0, "Terms resolved");
+    }
+
+    function testPartialRepayDuringFlash() public {
+        core.use(tick, 5_000, MAX, MAX, address(0));
+        core.flash(address(asset), 10_000, abi.encode(Mode.PartialRepay));
+        require(core.getPosition(1).assetAmount == 4_000, "remaining Asset");
+        require(core.getPosition(1).quotePrincipal == 4_000, "remaining Quote");
+        require(core.getUsePositions(address(this), 0, 1)[0] == 1, "active term");
+        require(asset.balanceOf(address(core)) == core.tokenLiability(address(asset)) + 1, "Asset backing");
+        require(quote.balanceOf(address(core)) == core.tokenLiability(address(quote)), "Quote backing");
     }
 
     function testFlashInsideMulticallAndZeroRoundedFee() public {

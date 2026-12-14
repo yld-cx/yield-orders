@@ -6,7 +6,7 @@ import { surplus } from "./helpers/custody.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { network } from "hardhat";
-import { encodeAbiParameters, encodeFunctionData, getContract, keccak256, parseEventLogs, zeroAddress } from "viem";
+import { encodeAbiParameters, encodeFunctionData, getContract, keccak256, parseEventLogs, zeroAddress, maxUint256 } from "viem";
 import protocolAbiJson from "../abi/YieldOrders.json" with { type: "json" };
 import type { YieldOrders$Type } from "../artifacts/contracts/YieldOrders.sol/artifacts.js";
 import { mockERC20Abi } from "./abi/mocks.js";
@@ -58,7 +58,7 @@ describe("provider Yield vesting", async () => {
         account: taker.account,
       });
       await networkHelpers.time.increase(3_600);
-      await market.write.repay([(await market.read.nextPositionId()) - 1n, q.fullTermYieldAsset], {
+      await market.write.repay([(await market.read.nextPositionId()) - 1n, maxUint256, q.fullTermYieldAsset], {
         account: taker.account,
       });
     };
@@ -155,7 +155,7 @@ describe("provider Yield vesting", async () => {
     const [, full] = await market.read.quoteUse([tickId, 100n * E]);
     await market.write.use([tickId, 100n * E, full, await deadline(), zeroAddress], { account: taker.account });
     await networkHelpers.time.increase(12 * 3_600);
-    await market.write.repay([1n, full], { account: taker.account });
+    await market.write.repay([1n, maxUint256, full], { account: taker.account });
     const funded = await directionalEarn(market, client, alice.account.address, tickId);
     assert.equal(funded.timestamp, supplied.timestamp);
     assert.ok(funded.outstandingActiveYieldAsset > 0n);
@@ -299,7 +299,7 @@ describe("provider Yield vesting", async () => {
     assert.ok((await directionalEarn(market, client, bob.account.address, tickId)).outstandingActiveYieldAsset > 0n);
     await checkAsset();
     const p = await market.read.getPosition([2n]);
-    await market.write.repay([2n, p.fullTermYieldAsset], { account: taker.account });
+    await market.write.repay([2n, maxUint256, p.fullTermYieldAsset], { account: taker.account });
     assert.ok((await market.simulate.previewCollect([tickId, alice.account.address])).exitAsset > 0n);
     assert.ok((await directionalEarn(market, client, alice.account.address, tickId)).outstandingExitYieldAsset > 0n);
     await market.write.collect([tickId, false], { account: alice.account });

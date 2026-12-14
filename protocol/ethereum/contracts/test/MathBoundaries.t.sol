@@ -10,10 +10,20 @@ contract MathBoundariesTest {
         uint256 full = YieldMath.fullTermYield(1e66, 0, 1, 1e30);
         require(full == 2_575_000_000_000_000_000_000_000_000, "curve endpoint");
         require(
-            YieldMath.accruedRepayYield(full, 0, 86_400) == YieldMath.accruedRepayYield(full, 1, 86_400),
+            YieldMath.accruedRepayYield(full, 1, 1, 0, 86_400) ==
+                YieldMath.accruedRepayYield(full, 1, 1, 1, 86_400),
             "one second"
         );
-        require(YieldMath.accruedRepayYield(full, 86_400, 86_400) == full, "full term");
+        require(YieldMath.accruedRepayYield(full, 1, 1, 86_400, 86_400) == full, "full term");
+    }
+
+    function testPartialRepayYieldUsesOneCeilingAndAFullWidthProduct() public pure {
+        require(YieldMath.accruedRepayYield(3, 1, 2, 2, 3) == 1, "single ceiling");
+        require(YieldMath.accruedRepayYield(1, 1, 2, 0, 86_400) == 1, "minimum billable yield");
+        uint256 principal = 1e30;
+        uint256 term = 9_223_372_036_854_688_000;
+        uint256 part = principal - 1;
+        require(YieldMath.accruedRepayYield(principal, part, principal, term - 1, term) == part - part / term);
     }
 
     function testProductScaleBoundaryAndFractionalGain() public pure {

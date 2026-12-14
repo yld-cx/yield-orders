@@ -6,7 +6,7 @@ import { surplus } from "./helpers/custody.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { network } from "hardhat";
-import { encodeAbiParameters, getContract, keccak256, parseEventLogs, zeroAddress } from "viem";
+import { encodeAbiParameters, getContract, keccak256, parseEventLogs, zeroAddress, maxUint256 } from "viem";
 import protocolAbiJson from "../abi/YieldOrders.json" with { type: "json" };
 import type { YieldOrders$Type } from "../artifacts/contracts/YieldOrders.sol/artifacts.js";
 import { mockERC20Abi } from "./abi/mocks.js";
@@ -161,7 +161,7 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     assert.equal(w.availableAssetOut, 225_000_000n);
     assert.equal(w.workingToExit, 75_000_000n);
     const third = await market.read.getPosition([3n]);
-    const repaid = await market.write.repay([3n, third.fullTermYieldAsset], { account: taker.account });
+    const repaid = await market.write.repay([3n, maxUint256, third.fullTermYieldAsset], { account: taker.account });
     const r = parseEventLogs({
       abi,
       logs: (await client.getTransactionReceipt({ hash: repaid })).logs,
@@ -214,7 +214,7 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     });
     const opened = await time(useHash);
     await networkHelpers.time.increase(3_600);
-    const repayHash = await market.write.repay([1n, expectedFull], { account: taker.account });
+    const repayHash = await market.write.repay([1n, maxUint256, expectedFull], { account: taker.account });
     const elapsed = (await time(repayHash)) - opened;
     const gross = (expectedFull * elapsed + DAY - 1n) / DAY;
     const repayFee = gross / 100n;

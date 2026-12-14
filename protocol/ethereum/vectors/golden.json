@@ -49,6 +49,16 @@
     "exitYieldRaw": "58",
     "activeYieldRaw": "43"
   },
+  "partialRepay": {
+    "originalAssetRaw": "13",
+    "originalQuoteRaw": "5",
+    "originalFullTermYieldRaw": "4",
+    "actions": [
+      { "requestedAssetRaw": "1", "quoteUnlockedRaw": "0", "remainingAssetRaw": "12" },
+      { "requestedAssetRaw": "4", "quoteUnlockedRaw": "1", "remainingAssetRaw": "8" },
+      { "requestedAssetRaw": "9", "quoteUnlockedRaw": "4", "remainingAssetRaw": "0" }
+    ]
+  },
   "terminalRepay": {
     "positionId": "3",
     "tickSeq": "2",

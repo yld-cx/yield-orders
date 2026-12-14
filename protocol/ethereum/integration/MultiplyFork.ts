@@ -46,6 +46,7 @@ import {
   erc20Abi,
   getAddress,
   http,
+  maxUint256,
   parseAbi,
   parseAbiParameters,
   parseEventLogs,
@@ -65,6 +66,7 @@ import {
   validateAgentSwap,
   validateExactOutputSwap,
 } from "@yld-cx/sdk/uniswap";
+import { deployCore } from "../test/helpers/deploy.js";
 import { BASE_RPC_URL } from "../hardhat.config.js";
 import fixtures from "../../../product/tests/fixtures/safe-runtime.json" with { type: "json" };
 import resolver from "../deployments/resolver.json" with { type: "json" };
@@ -94,7 +96,9 @@ describe("Multiply with canonical Safe bytecode", async () => {
   }
   const usdc = await viem.deployContract("MockERC20", ["USDC", "USDC", 6]);
   const token = await viem.deployContract("MockERC20", ["Token", "TOKEN", 6]);
-  const yld = await viem.deployContract("YieldOrders", [relayer.account.address]);
+  const yld = await deployCore(viem, relayer.account.address);
+  const repayData = (positionId: bigint, maxYieldAsset: bigint) =>
+    encodeFunctionData({ abi: yld.abi, functionName: "repay", args: [positionId, maxUint256, maxYieldAsset] });
   const router = await viem.deployContract("MultiplySwapMock");
   const morpho = onBase
     ? getAddress(resolver.chains["8453"].morpho.toLowerCase())
@@ -123,7 +127,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
   const { result: tick } = await yld.simulate.createTick([pairId, direction, 0]);
   await yld.write.createTick([pairId, direction, 0]);
   await usdc.write.approve([yld.address, 500_000_000n]);
-  await yld.write.supply([tick, 500_000_000n, relayer.account.address]);
+  await yld.write.supply([tick, 500_000_000n, false, 0n, maxUint256, relayer.account.address]);
 
   async function snapshot(owner: Address): Promise<MultiplyState> {
     const block = await client.getBlock();
@@ -180,7 +184,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
     const ids = await yld.read.getUsePositions([account, 0n, 2n]);
     assert.equal(ids.length, 1);
     const [id] = ids;
-    return { ...(await sdk.getUsePosition(id)), id };
+    return { ...(await yld.read.getPosition([id])), id };
   }
   function pumpCalls(open: MultiplyExecution, state: MultiplyState) {
     const received = open.flashAmount;
@@ -253,7 +257,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
       multiplyApproval(usdc.address, yld.address, repayment),
       multiplyCall(
         yld.address,
-        actionData({ kind: "repay", positionId: position.id, maxYieldAsset: position.fullTermYieldAsset }),
+        repayData(position.id, position.fullTermYieldAsset),
       ),
       multiplyApproval(usdc.address, yld.address, 0n),
       ...swap(token.address, usdc.address, position.quotePrincipal, size + funding),
@@ -348,10 +352,11 @@ describe("Multiply with canonical Safe bytecode", async () => {
     assert.ok(ids.every((id) => id > unrelated.id));
     assert.equal(state.position.nonce, open.nonce + 1n);
     assert.equal(state.position.nonce, state.nonce);
-    const tickState = await sdk.getTick(tick);
-    const rentals = await Promise.all(
-      ids.map(async (id) => ({ ...(await sdk.getUsePosition(id)), id, tick: tickState })),
-    );
+    const tickState = await yld.read.getTick([tick]);
+    // The validator uses identity, status, timestamps and market tokens from these views.
+    const rentals = (await Promise.all(
+      ids.map(async (id) => ({ ...(await yld.read.getPosition([id])), id, tick: tickState })),
+    )) as unknown as Parameters<typeof validateMultiplyRentals>[0];
     assert.equal(validateMultiplyRentals(rentals, state.position, state.account, state.market, state.nonce), "pump");
 
     const [first, remaining] = rentals;
@@ -463,7 +468,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
       multiplyApproval(usdc.address, yld.address, repayment),
       multiplyCall(
         yld.address,
-        actionData({ kind: "repay", positionId: rental.id, maxYieldAsset: rental.fullTermYieldAsset }),
+        repayData(rental.id, rental.fullTermYieldAsset),
       ),
       multiplyApproval(usdc.address, yld.address, 0n),
       ...swap(token.address, usdc.address, rental.quotePrincipal, size),
@@ -540,11 +545,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
       multiplyApproval(usdc.address, yld.address, repayment),
       multiplyCall(
         yld.address,
-        actionData({
-          kind: "repay",
-          positionId: rental.id,
-          maxYieldAsset: rental.fullTermYieldAsset,
-        }),
+        repayData(rental.id, rental.fullTermYieldAsset),
       ),
       multiplyApproval(usdc.address, yld.address, 0n),
       ...swap(token.address, usdc.address, rental.quotePrincipal, size),
@@ -584,7 +585,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
           multiplyApproval(usdc.address, yld.address, repay),
           multiplyCall(
             yld.address,
-            actionData({ kind: "repay", positionId: rental.id, maxYieldAsset: rental.fullTermYieldAsset }),
+            repayData(rental.id, rental.fullTermYieldAsset),
           ),
           multiplyApproval(usdc.address, yld.address, 0n),
           ...swap(token.address, usdc.address, rental.quotePrincipal, target),
@@ -765,9 +766,9 @@ describe("Multiply with canonical Safe bytecode", async () => {
     const pumpDirection = BigInt(stable) < BigInt(weth) ? 0 : 1;
     const poolTick = (await yld.simulate.createTick([poolPair, pumpDirection, price.priceTick])).result;
     await yld.write.createTick([poolPair, pumpDirection, price.priceTick]);
-    await yld.write.supply([poolTick, maxFunding, relayer.account.address]);
+    await yld.write.supply([poolTick, maxFunding, false, 0n, maxUint256, relayer.account.address]);
     state = await stateForPool();
-    const [locked, fullYield] = await sdk.quoteUse(poolTick, flash);
+    const [locked, fullYield] = await yld.read.quoteUse([poolTick, flash]);
     assert.ok(locked < buy.minimum);
     const open = {
       ...order(state, multiplyKind.open),
@@ -803,7 +804,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
     closing.minimumReturn = sell.minimum - closing.flashAmount;
     const exit = authorizeMultiply(periphery.address, state, closing, [
       multiplyApproval(stable, yld.address, closing.flashAmount),
-      multiplyCall(yld.address, actionData({ kind: "repay", positionId: rental.id, maxYieldAsset: repaymentYield })),
+      multiplyCall(yld.address, repayData(rental.id, repaymentYield)),
       multiplyApproval(stable, yld.address, 0n),
       ...sell.calls,
       setMultiplyPosition(periphery.address, emptyMultiplyPosition),
@@ -836,11 +837,11 @@ describe("Multiply with canonical Safe bytecode", async () => {
     const depositAbi = parseAbi(["function deposit() payable"]);
     await wallet.writeContract({ address: weth, abi: depositAbi, functionName: "deposit", value: 10n * borrowed });
     await send(multiplyApproval(weth, yld.address, 10n * borrowed));
-    await yld.write.supply([dumpTick, 10n * borrowed, relayer.account.address]);
+    await yld.write.supply([dumpTick, 10n * borrowed, false, 0n, maxUint256, relayer.account.address]);
     await send(multiplyApproval(stable, periphery.address, funding));
 
     state = await stateForPool();
-    const [dumpLocked, dumpYield] = await sdk.quoteUse(dumpTick, borrowed);
+    const [dumpLocked, dumpYield] = await yld.read.quoteUse([dumpTick, borrowed]);
     const dumpOpen = {
       ...order(state, multiplyKind.open),
       deadline: dumpDeadline,
@@ -968,11 +969,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
       multiplyApproval(weth, yld.address, maximumDebt),
       multiplyCall(
         yld.address,
-        actionData({
-          kind: "repay",
-          positionId: dumpRental.id,
-          maxYieldAsset: maximumDebt - dumpRental.assetAmount,
-        }),
+        repayData(dumpRental.id, maximumDebt - dumpRental.assetAmount),
       ),
       multiplyApproval(weth, yld.address, 0n),
       setMultiplyPosition(periphery.address, emptyMultiplyPosition),

@@ -12,6 +12,7 @@ import {
   getContract,
   keccak256,
   parseEventLogs,
+  maxUint256,
   zeroAddress,
 } from "viem";
 import protocolAbiJson from "../abi/YieldOrders.json" with { type: "json" };
@@ -150,8 +151,8 @@ describe("Multicall product previews", async () => {
     assert.deepEqual(await market.read.getTick([tickId]), withdraw[2]);
 
     await networkHelpers.time.increase(3_600);
-    const repay = await simulate(taker, [call("repay", [newId, maximumYield]), call("getTick", [tickId])]);
-    const repayHash = await market.write.repay([newId, maximumYield], { account: taker.account });
+    const repay = await simulate(taker, [call("repay", [newId, maxUint256, maximumYield]), call("getTick", [tickId])]);
+    const repayHash = await market.write.repay([newId, maxUint256, maximumYield], { account: taker.account });
     const repayEvent = parseEventLogs({
       abi,
       logs: (await client.getTransactionReceipt({ hash: repayHash })).logs,
@@ -305,6 +306,6 @@ describe("Multicall product previews", async () => {
     assert.equal(result[1].fullTermYieldAsset, yieldLimit);
     await market.write.use([tickId, 10n * E, yieldLimit, await deadline(), zeroAddress], { account: taker.account });
     await networkHelpers.time.increase(Number(DAY));
-    await revertsAs(simulate(taker, [call("repay", [1n, MAX])]), /InvalidState/);
+    await revertsAs(simulate(taker, [call("repay", [1n, maxUint256, MAX])]), /InvalidState/);
   });
 });

@@ -6,7 +6,7 @@ import { surplus } from "./helpers/custody.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { network } from "hardhat";
-import { encodeAbiParameters, keccak256, parseEventLogs, zeroAddress } from "viem";
+import { encodeAbiParameters, keccak256, parseEventLogs, zeroAddress, maxUint256 } from "viem";
 
 const M = 10n ** 30n;
 const X = 10n ** 36n;
@@ -42,7 +42,7 @@ describe("Withdraw Unvested Yield fee reclassification across the accounting amo
       await market.write.use([id, M - 1n, M, UNLIMITED, zeroAddress], { account: taker.account });
       const p = await market.read.getPosition([positionId]);
       await networkHelpers.time.setNextBlockTimestamp(Number(p.openedAt + 299n * DAY));
-      await market.write.repay([positionId, M], { account: taker.account });
+      await market.write.repay([positionId, maxUint256, M], { account: taker.account });
     }
     await market.write.supply([id, 1n, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: alice.account });
     const position = await directionalEarn(market, client, alice.account.address, id);

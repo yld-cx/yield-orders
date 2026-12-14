@@ -51,7 +51,12 @@ describe("lifecycle gas", async () => {
     await record("Use", market.write.use([tick, 100n * E, MAX, MAX, zeroAddress], { account: taker.account }));
     const position = await market.read.getPosition([1n]);
     await networkHelpers.time.setNextBlockTimestamp(position.openedAt + 3600n);
-    await record("Repay", market.write.repay([1n, MAX], { account: taker.account }));
+    const snapshot = await networkHelpers.takeSnapshot();
+    await record("PartialRepay", market.write.repay([1n, 40n * E, MAX], { account: taker.account }));
+    await record("RemainingRepay", market.write.repay([1n, MAX, MAX], { account: taker.account }));
+    await snapshot.restore();
+    await networkHelpers.time.setNextBlockTimestamp(position.openedAt + 3600n);
+    await record("Repay", market.write.repay([1n, MAX, MAX], { account: taker.account }));
     await record(
       "WithdrawUnvested",
       market.write.withdraw([tick, 10n * E, false, 0n, 0n, MAX], { account: supplier.account }),
@@ -130,7 +135,11 @@ describe("lifecycle gas", async () => {
       "LinkedWithdraw",
       core.write.withdraw([tick0, shares / 3n, true, 0n, 0n, MAX], { account: supplier.account }),
     );
-    const repay = encodeFunctionData({ abi: core.abi, functionName: "repay", args: [1n, MAX] });
+    const repaySnapshot = await networkHelpers.takeSnapshot();
+    const partial = encodeFunctionData({ abi: core.abi, functionName: "repay", args: [1n, 200n * E, MAX] });
+    await record("MixedPartialRepayInFlash", borrower.write.borrowWithActions([token0.address, E, [partial]]));
+    await repaySnapshot.restore();
+    const repay = encodeFunctionData({ abi: core.abi, functionName: "repay", args: [1n, MAX, MAX] });
     await record("LinkedRepayInFlash", borrower.write.borrowWithActions([token0.address, E, [repay]]));
     await borrower.write.approve([token0.address, MAX]);
     await borrower.write.approve([token1.address, MAX]);
@@ -157,7 +166,7 @@ describe("lifecycle gas", async () => {
     await assert.rejects(borrower.write.borrowWithActions([token1.address, E, [close]]));
     await core.write.use([tick1, 100n * E, MAX, MAX, zeroAddress], { account: taker.account });
     await networkHelpers.time.increase(3_600);
-    await record("LinkedRepay", core.write.repay([4n, MAX], { account: taker.account }));
+    await record("LinkedRepay", core.write.repay([4n, MAX, MAX], { account: taker.account }));
     await record("LinkedCollect", core.write.collect([tick0, true], { account: supplier.account }));
     const fractional = await core.read.getEarnPosition([supplier.account.address, tick0, true]);
     assert.ok(fractional.legs.some((leg) => leg.outstandingYield.hi !== 0n || leg.outstandingYield.lo !== 0n));

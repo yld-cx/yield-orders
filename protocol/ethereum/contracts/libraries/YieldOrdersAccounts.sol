@@ -118,6 +118,20 @@ abstract contract YieldOrdersState {
         uint256 fullTermYieldAsset;
         uint64 openedAt;
         uint64 maturity;
+        uint128 originalAssetAmount;
+    }
+    struct PositionView {
+        uint256 tickId;
+        uint64 tickSeq;
+        address user;
+        Status status;
+        uint256 assetAmount;
+        uint256 quotePrincipal;
+        uint256 fullTermYieldAsset;
+        uint64 openedAt;
+        uint64 maturity;
+        uint256 originalAssetAmount;
+        uint256 remainingYieldAsset;
     }
     struct RepayResult {
         uint256 grossYieldAsset;
@@ -229,7 +243,8 @@ abstract contract YieldOrdersState {
         address indexed user,
         uint256 assetPrincipal,
         uint256 quoteUnlocked,
-        RepayResult settlement
+        RepayResult settlement,
+        uint256 remainingAssetPrincipal
     );
     event Closed(
         uint256 indexed positionId,

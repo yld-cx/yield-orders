@@ -797,9 +797,19 @@
                     "internalType": "uint64",
                     "name": "maturity",
                     "type": "uint64"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "originalAssetAmount",
+                    "type": "uint256"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "remainingYieldAsset",
+                    "type": "uint256"
                   }
                 ],
-                "internalType": "struct YieldOrdersState.Position",
+                "internalType": "struct YieldOrdersState.PositionView",
                 "name": "position",
                 "type": "tuple"
               }

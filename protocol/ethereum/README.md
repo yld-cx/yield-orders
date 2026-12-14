@@ -35,7 +35,7 @@ Both modes share actual Available liquidity and the same Use/Swap execution, Yie
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
 | **Supply**   | Deposit Asset at a grid price; choose Regular or Linked ownership.                                                                     |
 | **Use**      | Receive Asset now and lock 100% of Quote principal at the posted price. Full-term Asset Yield is fixed at opening.                     |
-| **Repay**    | Before maturity, return Asset plus elapsed Asset Yield and unlock all Quote. Only the position's user can Repay.                       |
+| **Repay**    | Before maturity, the position owner can return some or all Asset plus elapsed Yield and unlock the corresponding Quote.                 |
 | **Swap**     | Pay Quote and receive net available Asset immediately. Regular proceeds become claims; Linked proceeds are reinvested.                 |
 | **Close**    | At or after maturity, the user keeps the Asset and locked Quote settles. Anyone may Close. No Asset Yield or keeper reward is paid.    |
 | **Withdraw** | Redeem Regular principal or Linked shares. Available principal returns immediately; In Use becomes **Resolving** until Repay or Close. |
@@ -243,7 +243,7 @@ async function supplyAsset(tickId: bigint, assetAmount: bigint, linked: boolean,
 
 #### Use Asset and recover the confirmed position ID
 
-`quoteUse(tickId, assetAmount)` returns Quote principal and full-term Asset Yield before approval. **Only Quote principal is locked on Use; Asset Yield is paid on Repay.** Full-term Yield is determined by the utilization curve, not a supplier-selected rate. Repay prorates this fixed Yield by elapsed seconds, rounded up to raw Asset units, with a minimum of one billable second.
+`quoteUse(tickId, assetAmount)` returns Quote principal and full-term Asset Yield before approval. **Only Quote principal is locked on Use; Asset Yield is paid on Repay.** Full-term Yield is determined by the utilization curve, not a supplier-selected rate. Repay prorates the original Yield by both the repaid fraction of the original principal and the elapsed fraction of the term. The calculation uses at least one billable second and rounds up once to raw Asset units.
 
 Choose an acceptable maximum Yield and a short deadline. This example accepts exactly the quoted Yield, so an increase before submission causes `Slippage`.
 
@@ -297,13 +297,15 @@ Follow the same **simulate → review → submit → receipt** flow. `referrer` 
 | `supply(tickId, amount, linked, minOwnershipOut, deadline, referrer)`    | Asset                          | Returns raw principal added (Regular) or shares minted (Linked).                                                                                         |
 | `withdraw(tickId, amount, linked, minAssetOut, minQuoteOut, deadline)`   | None                           | Withdraws Regular raw principal or Linked shares. Returns actual Asset and Quote out, including vested Yield. Minimums protect immediate principal only. |
 | `collect(tickId, linked)`                                                | None                           | Returns actual Asset and Quote payouts; resets applicable vesting timestamp.                                                                             |
-| `repay(positionId, maxYieldAsset)`                                       | Asset principal + gross Yield  | Returns `(assetPaid, quoteUnlocked)`; only the position owner before maturity. Cap limits gross Yield, not principal.                                    |
+| `repay(positionId, assetAmount, maxYieldAsset)`                          | Asset repaid + gross Yield     | Returns `(assetPaid, quoteUnlocked)`. Asset amount must be positive and is capped at the remaining principal. The position owner can call before maturity. |
 | `swap(tickId, assetAmount, maxQuoteIn, minAssetOut, deadline, referrer)` | Quote                          | Returns `(quoteIn, assetOut)`; gross Asset consumed minus raw Taker fee is actual Asset output. Maker fee is allocated by ownership domain.              |
 | `close(positionId)`                                                      | None                           | Anyone may Close at or after maturity. No return value; detailed settlement is in `Closed` event.                                                        |
 | `settle(tickId)`                                                         | None                           | Advances at most one cursor sequence (removed entry or mature position); does not drain the queue.                                                       |
 | `flash(token, amount, data)`                                             | Repayment approval in callback | Borrow and repay amount plus 0.01% fee within one atomic transaction.                                                                                    |
 
 For provider actions, Asset/Quote outputs and minimums follow the supplied directional Tick, even when Linked. Regular withdrawal's immediate Quote principal output is zero. Withdraw is permitted only when blockchain timestamp is **strictly later** than the applicable position's last Supply or Collect. Use `maxUint256` to withdraw complete Regular X36 principal or all provider shares. Fractional Available payout remains a funded claim. Zero minimums permit even a fully Resolving withdrawal; show that outcome before signing. `multicall` supports `withdraw + collect` and `settle + collect`. Resolved claims do not require another Withdraw.
+
+Use `maxUint256` for full Repay. `maxYieldAsset` caps the gross Yield for this action. Each repayment unlocks `floor(lockedQuote * assetRepaid / remainingAsset)`, using both balances from before that action. A small repayment can unlock zero Quote. Full Repay unlocks the entire residual escrow. At maturity, Close settles only the remaining principal and Quote.
 
 ### Flash integration
 
@@ -319,13 +321,15 @@ An indexer is **not required** to show current orders:
 | `getEarnPositions(owner, offset, limit)`                           | Page through typed `{tickId, linked}` provider references (Linked uses canonical direction 0).                                   |
 | `getEarnPosition(owner, tickId, linked)`                           | Synchronized ownership, timestamp, one Regular leg or two canonical Linked legs with exact principal, Exit and claims.           |
 | `getUsePositions(owner, offset, limit)`                            | Page through active Use position IDs.                                                                                            |
-| `getPosition(positionId)`                                          | User, Tick, Asset principal, locked Quote, full-term Yield, opening time and maturity.                                           |
+| `getPosition(positionId)`                                          | User, Tick, remaining Asset and locked Quote, current gross Yield obligation, opening principal and Yield, opening time and maturity. |
 | `lens.getPortfolio(owner, offset, limit)`                          | Bounded Earn and Use views together.                                                                                             |
 | `lens.getReference(pairId)`, `getMarket`, `getMarkets`, `getTicks` | Onchain market discovery.                                                                                                        |
 
 Lens caps market queries at 64 levels per side, 16 markets and 256 total levels; portfolio pages contain up to 32 entries per category. Pin paginated reads to one block because positions can be removed and indices reordered. For a provider's collectible amounts use `lens.previewCollect(owner, tickId, linked)` or simulate actual Collect. Active principal is **Withdrawn**, not Collected. Exact wide X36 values are `{hi, lo}`; decode as `(hi << 256n) + lo`, and divide by `10n ** 36n` only when converting to whole raw units.
 
-Repay and Close remove the active Use position; subsequent `getPosition` calls revert `NotFound`. For history, index `UseOpened`, `TermRepaid`, `Closed`, `Supplied`, `Withdrawn`, `Collected`, `Swapped` and `Flash` events. Canonical settlement logs include detailed domain allocations; compact economic returns do not include every internal field.
+Partial Repay keeps the position ID, tick sequence, owner and maturity. It stays in `getUsePositions` and the Lens portfolio. `getPosition` returns the remaining `assetAmount` and `quotePrincipal`. `remainingYieldAsset` is the gross Yield to repay all remaining Asset at the read timestamp and is zero at or after maturity. `originalAssetAmount` and `fullTermYieldAsset` describe the opening rate.
+
+`TermRepaid` includes the Asset principal repaid, Quote unlocked, settlement allocations and `remainingAssetPrincipal`. A zero remainder marks full Repay. Full Repay and Close remove the active position, after which `getPosition` reverts `NotFound`. For history, index `UseOpened`, `TermRepaid`, `Closed`, `Supplied`, `Withdrawn`, `Collected`, `Swapped` and `Flash`.
 
 **Do not hide a supplier's claims just because displayed Active principal is zero.** Internal fractional principal or pending historical claims may still exist. Linked shares remain internal ownership units; display both underlying token balances. See the [EVM specification](https://github.com/yld-cx/yield-orders/blob/main/spec/ethereum.md).
 
@@ -333,7 +337,7 @@ Repay and Close remove the active Use position; subsequent `getPosition` calls r
 
 | Activity                   |         Immutable protocol fee |
 | -------------------------- | -----------------------------: |
-| Repay                      |        1% of gross Asset Yield |
+| Repay                      |        1% of gross Asset Yield per repayment |
 | Swap taker                 |            0.1% of gross Asset |
 | Regular Swap / Close maker |  0.1% of allocated gross Quote |
 | Linked Swap / Close maker  | 0.01% of allocated gross Quote |

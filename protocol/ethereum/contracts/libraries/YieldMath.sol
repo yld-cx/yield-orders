@@ -41,10 +41,18 @@ library YieldMath {
 
     function accruedRepayYield(
         uint256 fullTermYieldAsset,
+        uint256 assetAmount,
+        uint256 originalAssetAmount,
         uint256 elapsedSeconds,
         uint256 termSeconds
     ) internal pure returns (uint256) {
-        return (fullTermYieldAsset * Math.max(1, elapsedSeconds) + termSeconds - 1) / termSeconds;
+        // Principal is bounded by 1e30 and term seconds by the signed 64-bit time domain.
+        return Math.mulDiv(
+            fullTermYieldAsset,
+            assetAmount * Math.max(1, elapsedSeconds),
+            originalAssetAmount * termSeconds,
+            Math.Rounding.Ceil
+        );
     }
 
     uint256 private constant SHARE_UNIT = 1e18;

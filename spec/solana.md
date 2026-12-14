@@ -246,9 +246,10 @@ position_seq
 tick
 user
 rent_payer
-asset_amount
-quote_principal
-full_term_yield_asset
+asset_amount           // remaining Asset
+quote_principal       // remaining locked Quote
+original_asset_amount
+full_term_yield_asset // original full-term Yield
 opened_at
 maturity
 bump
@@ -256,10 +257,10 @@ bump
 
 No frozen Close fee or terminal history is retained. Existence of a valid program-owned TermPosition at the canonical PDA means the position is ACTIVE.
 
-`rent_payer` funds creation of this TermPosition PDA and receives reclaimed lamports on successful Repay; payer MAY equal the user.
+`rent_payer` funds creation of this TermPosition PDA and receives reclaimed lamports on full Repay. The payer may be the user.
 
 ```text
-Repay before maturity
+Full Repay before maturity
 → TermPosition lamports → stored rent_payer
 
 Close at/after maturity
@@ -325,13 +326,15 @@ Validate signer, deadline, positive amount, available liquidity, Quote Principal
 
 # 16. repay instruction
 
-Only the ACTIVE user before maturity. Process required cursor accounts. Transfer Asset principal plus gross elapsed Yield; 1% of gross Yield becomes surplus. Resolve Exit first, fund its Asset/Yield and deplete Exit Product; fund Regular and Linked net Yield using exact canonical X36 allocation. Return Active principal into Available. Release full locked Quote from mint vault, decrease escrow/Working and update liabilities. No `FEE_TO` account needed. Close target TermPosition PDA after all effects and terminal event fields; reclaimed lamports go to stored `rent_payer`. A non-cursor Repay can close at most one cursor PDA plus the target PDA.
+Only the ACTIVE user before maturity. Accept a positive raw Asset amount and a maximum gross Yield. Cap the request at remaining Asset and use `u64::MAX` for full repayment. Process required cursor accounts. Use the canonical partial Repay amounts in `protocol.md` §14 with original principal and full-term Yield. Transfer actual Asset principal plus gross elapsed Yield. Floor the 1% fee on each action and leave it in surplus. Resolve Exit first, fund its Asset/Yield and deplete Exit Product. Fund Regular and Linked net Yield using canonical X36 allocation. Return the Active portion to Available, transfer the unlocked Quote from the mint vault, decrease escrow and Working, and update liabilities.
+
+Emit the settled amounts and remaining Asset principal. Partial Repay updates the two remaining principals, keeps the PDA live and preserves the sequence and cursor entry. Full Repay releases all remaining Quote and closes the target PDA, returning lamports to `rent_payer`. A non-cursor Repay can also close at most one cursor PDA through the usual settlement step.
 
 ---
 
 # 17. close instruction
 
-At/after maturity, permissionless signer. Process cursor accounts as required. Compute canonical Exit-first X36 principal and Quote allocation, then fees on actual Regular/Exit (0.1%) and Linked (0.01%) gross Quote. Fund scalar Quote before depletion; redirect net Linked Quote into counterpart Available and Linked principal without changing shares or physically transferring fractions. Release source escrow and consume destination reservation. Decrease Working/Exit, update Bitmap and exact liabilities atomically. No recursive destination settlement, Asset Yield, taker fee or treasury transfer. Emit terminal allocation and close target TermPosition PDA; reclaimed lamports go to closing signer. A non-cursor Close can close at most one cursor PDA plus target PDA.
+At/after maturity, permissionless signer. Process cursor accounts as required. Compute canonical Exit-first X36 allocation using remaining Asset principal and locked Quote, then fees on actual Regular/Exit (0.1%) and Linked (0.01%) gross Quote. Fund scalar Quote before depletion; redirect net Linked Quote into counterpart Available and Linked principal without changing shares or physically transferring fractions. Release source escrow and consume destination reservation. Decrease Working/Exit, update Bitmap and exact liabilities atomically. No recursive destination settlement, Asset Yield, taker fee or treasury transfer. Emit terminal allocation and close target TermPosition PDA; reclaimed lamports go to closing signer. A non-cursor Close can close at most one cursor PDA plus target PDA.
 
 ---
 
@@ -414,7 +417,7 @@ In addition to the canonical reference vectors and protocol adversarial tests:
 - Regular and Linked single/mixed ownership, directional minting, full/partial burn, checkpoint remainder, empty-pool reopening, and shared Exit snapshots with independent clocks.
 - Wide arithmetic parity, scale jumps, stale scale/generation account bundles, skipped scales, funded dust, compute/account limits and transaction size.
 - Use admission bounds, escrow reservation, zero Yield rejection, maturity, Swap/Repay/Close allocation, actual domain fees and exact token transfers.
-- TermPosition exists only while ACTIVE; Repay refunds stored rent payer; Close and automatic Close recover lamports to caller; rent never affects token settlement.
+- TermPosition stays ACTIVE after partial Repay. Full Repay refunds the stored rent payer. Close and automatic Close recover lamports to the caller. Rent recovery is independent of token settlement.
 - Wrong/omitted cursor PDA rejected; removed cursor advances once; canonical two-Tick order; no recursive destination settlement.
 - SPL/Token-2022 rejection matrix, immutable treasury validation, fee collection isolated from ordinary actions, vault deficits and underpayment rejection.
 - Fractional Max withdrawal, funded claims with zero Active ownership, vesting reset, cooldown, exact combined payouts.

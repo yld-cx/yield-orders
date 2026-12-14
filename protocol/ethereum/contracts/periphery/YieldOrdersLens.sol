@@ -61,7 +61,7 @@ contract YieldOrdersLens {
 
     struct TermEntry {
         uint256 positionId;
-        YieldOrders.Position position;
+        YieldOrders.PositionView position;
     }
 
     struct Portfolio {
