@@ -8,6 +8,7 @@ import {
   bookRate,
   ceil,
   directions,
+  Fraction,
   LinkedReference,
   MAX_AMOUNT,
   other,
@@ -171,6 +172,85 @@ describe("Linked shared pool", async () => {
     assert.equal((await core.read.getEarnPosition([bobAddress, ticks[0], true])).shares, 7n * SHARE_UNIT);
   });
 
+  it("bounds cumulative allocation rounding across alternating extreme-price conversions", async () => {
+    const { core, tokens, create } = await networkHelpers.loadFixture(setup);
+    const { ticks } = await create(-680_000);
+    const [low, high] = await Promise.all(ticks.map(async (id) => (await core.read.getTick([id])).priceX128));
+    assert.ok(high > 3n * 10n ** 29n * Q128);
+    const model = new LinkedReference([low, high]);
+    for (const [direction, linked, regular] of [
+      [1, 299n, 97n],
+      [0, 10n ** 28n, 10n ** 28n],
+    ] as const) {
+      const supply = await core.write.supply([ticks[direction], linked, true, 0n, deadlines, zeroAddress], {
+        account: alice.account,
+      });
+      model.supply(aliceAddress, direction, linked, await timeOf(supply));
+      await core.write.supply([ticks[direction], regular, false, 0n, deadlines, zeroAddress], { account: bob.account });
+      model.supplyRegular(direction, regular);
+    }
+
+    const accumulatedError = [new Fraction(0n), new Fraction(0n)];
+    const accumulatedBound = [0n, 0n];
+    const convert = async (direction: Direction, amount: bigint) => {
+      const linked = model.principal[direction];
+      const total = linked + model.regular[direction];
+      const gross = ceil(amount * model.prices[direction], Q128);
+      const expected = model.swap(direction, amount);
+      const hash = await core.write.swap([ticks[direction], amount, gross, 0n, deadlines, zeroAddress], {
+        account: buyer.account,
+      });
+      const [
+        {
+          args: { swap },
+        },
+      ] = parseEventLogs({
+        abi: core.abi,
+        logs: (await client.getTransactionReceipt({ hash })).logs,
+        eventName: "Swapped",
+      });
+      assert.equal(swap.quoteIn, gross);
+      assert.equal(swap.conversion.fillX36.linked, expected.linkedFill);
+      assert.equal(swap.conversion.proceedsX36.linked, expected.redirected);
+      assert.equal(swap.conversion.fees.linked, expected.fee);
+      const { proceedsX36, fees } = swap.conversion;
+      assert.equal(proceedsX36.regular + proceedsX36.linked + (fees.regular + fees.linked) * UNIT, gross * UNIT);
+
+      // Compare with rational Linked ownership at each trade's pre-conversion balances.
+      // Principal loses less than one X36 quantum. Quote values it at gross / amount
+      // and the Linked Quote ceiling adds less than one X36 quantum in the other direction.
+      const actualGross = proceedsX36.linked + fees.linked * UNIT;
+      const errorNumerator = actualGross * total - gross * UNIT * linked;
+      assert.ok(errorNumerator < total && errorNumerator * amount > -gross * total);
+      const absolute = errorNumerator < 0n ? -errorNumerator : errorNumerator;
+      accumulatedError[direction] = accumulatedError[direction].add(new Fraction(absolute, total));
+      const bound = ceil(gross, amount);
+      assert.ok(bound <= UNIT / 1_000_000n);
+      accumulatedBound[direction] += bound;
+      return proceedsX36.linked / UNIT;
+    };
+
+    for (let step = 0; step < 32; ++step) {
+      const redirected = await convert(1, BigInt(1 + (step % 2)));
+      await convert(0, redirected);
+      const basket = await pool(core, ticks);
+      assert.deepEqual([basket.principal0X36, basket.principal1X36], model.principal);
+      for (const direction of directions) {
+        assert.equal((await core.read.getTick([ticks[direction]])).availableX36, model.available[direction]);
+        assert.ok(
+          (await tokens[direction].read.balanceOf([core.address])) >=
+            (await core.read.tokenLiability([tokens[direction].address])),
+        );
+      }
+    }
+    assert.ok(accumulatedError[1].numerator > 0n);
+    for (const direction of directions) {
+      const { numerator, denominator } = accumulatedError[direction];
+      assert.ok(numerator < accumulatedBound[direction] * denominator);
+      assert.ok(accumulatedBound[direction] < UNIT / 10_000n);
+    }
+  });
+
   it("prices single-token joins inside the full Bid–Ask interval and enforces share and deadline limits", async () => {
     const { core, create, tokens, lens } = await networkHelpers.loadFixture(setup);
     const { ticks, price1 } = await create(0, false);
@@ -285,6 +365,197 @@ describe("Linked shared pool", async () => {
       assert.equal(after.legs[i].exitPrincipalX36, 0n);
     }
     assert.equal((await core.read.getEarnPosition([bobAddress, ticks[0], false])).legs[0].principalX36, UNIT);
+  });
+
+  it("reconciles all provider claims through partial repayments, new shares, withdrawals and final settlement", async () => {
+    const { core, tokens, create } = await networkHelpers.loadFixture(setup);
+    const { ticks } = await create();
+    const [price0, price1] = await Promise.all(ticks.map(async (id) => (await core.read.getTick([id])).priceX128));
+    const model = new LinkedReference([price0, price1]);
+    const reserves = [0n, 0n];
+    const escrow = [0n, 0n];
+    const exactLiability = async (direction: Direction) =>
+      wide(await core.read.tokenLiabilityX36([tokens[direction].address]));
+    const providerClaims = async (checkLinkedModel = false) => {
+      const claims = [0n, 0n];
+      for (const owner of [aliceAddress, bobAddress]) {
+        const linked = await core.read.getEarnPosition([owner, ticks[0], true]);
+        const provider = model.provider(owner);
+        if (checkLinkedModel) assert.equal(linked.shares, provider.shares);
+        for (const i of directions) {
+          if (checkLinkedModel) {
+            assert.equal(wide(linked.legs[i].outstandingYield), provider.owed[i]);
+            assert.equal(linked.legs[i].vestedCredit, provider.credit[i]);
+          }
+          const regular = (await core.read.getEarnPosition([owner, ticks[i], false])).legs[0];
+          for (const leg of [linked.legs[i], regular]) {
+            claims[i] += wide(leg.outstandingYield) + leg.vestedCredit;
+            claims[i] += wide(leg.exitClaimsX36.asset) + wide(leg.exitClaimsX36.yield);
+            claims[other(i)] += wide(leg.activeQuoteX36) + wide(leg.exitClaimsX36.quote);
+          }
+        }
+      }
+      return claims;
+    };
+    const check = async () => {
+      const claims = await providerClaims(true);
+      for (const i of directions) {
+        const tick = await core.read.getTick([ticks[i]]);
+        assert.equal(tick.availableX36, model.available[i]);
+        assert.equal(tick.linkedPrincipalX36, model.principal[i]);
+        assert.equal(tick.regularPrincipalX36, model.regular[i]);
+        assert.equal(tick.exitWorkingX36, model.exitWorking[i]);
+        assert.equal(tick.workingSupply * UNIT, model.working[i]);
+        const liability = model.available[i] + reserves[i] + escrow[other(i)] * UNIT;
+        assert.equal(await exactLiability(i), liability);
+        assert.ok(claims[i] <= reserves[i], `provider claims exceed funded reserves for token ${i}`);
+        assert.ok((await tokens[i].read.balanceOf([core.address])) >= ceil(liability, UNIT));
+      }
+    };
+    const checkResolvedReserves = async () => {
+      const claims = await providerClaims();
+      for (const i of directions) {
+        const tick = await core.read.getTick([ticks[i]]);
+        const liability = await exactLiability(i);
+        assert.equal(tick.workingSupply, 0n);
+        assert.equal(tick.exitWorkingX36, 0n);
+        assert.ok(claims[i] <= liability - tick.availableX36);
+        assert.ok((await tokens[i].read.balanceOf([core.address])) >= ceil(liability, UNIT));
+      }
+    };
+    const supply = async (i: Direction, amount: bigint, who: typeof alice) => {
+      const expected = model.mint(i, amount);
+      const hash = await core.write.supply([ticks[i], amount, true, expected, deadlines, zeroAddress], {
+        account: who.account,
+      });
+      const [{ args }] = parseEventLogs({
+        abi: core.abi,
+        logs: (await client.getTransactionReceipt({ hash })).logs,
+        eventName: "Supplied",
+      });
+      assert.equal(args.ownershipOut, expected);
+      model.supply(who.account.address, i, amount, await timeOf(hash));
+    };
+
+    for (const i of directions) {
+      await core.write.supply([ticks[i], 120_000n, false, 0n, deadlines, zeroAddress], { account: bob.account });
+      model.supplyRegular(i, 120_000n);
+      await supply(i, 300_000n, alice);
+      const principal = 170_000n - 40_000n * BigInt(i);
+      await core.write.use([ticks[i], principal, deadlines, deadlines, zeroAddress], { account: buyer.account });
+      model.use(i, principal);
+      escrow[i] = ceil(principal * model.prices[i], Q128);
+    }
+    await core.write.withdraw([ticks[0], 8_400n, false, 0n, 0n, deadlines], { account: bob.account });
+    model.regular[0] -= 8_400n * UNIT;
+    model.available[0] -= 5_000n * UNIT;
+    model.exitWorking[0] += 3_400n * UNIT;
+
+    const positions = await Promise.all([core.read.getPosition([1n]), core.read.getPosition([2n])]);
+    await networkHelpers.time.increase(28_800);
+    let splitRepay = false;
+    for (const [step, amount] of [2_000n, 17_000n, 21_000n, 13_000n].entries()) {
+      const who = step % 2 === 0 ? alice : bob;
+      const provider = model.provider(who.account.address);
+      const burn = provider.shares / 19n;
+      const hash = await core.write.withdraw([ticks[0], burn, true, 0n, 0n, deadlines], { account: who.account });
+      const expected = model.withdraw(who.account.address, burn, await timeOf(hash), DAY);
+      const [{ args: withdrawal }] = parseEventLogs({
+        abi: core.abi,
+        logs: (await client.getTransactionReceipt({ hash })).logs,
+        eventName: "Withdrawn",
+      });
+      assert.deepEqual([withdrawal.assetExitX36, withdrawal.quoteExitX36], expected.exits);
+      assert.deepEqual(
+        [withdrawal.assetOut, withdrawal.quoteOut],
+        expected.assets.map((out, i) => out + expected.yields[i]),
+      );
+      assert.deepEqual([wide(withdrawal.assetForfeitedX36), wide(withdrawal.quoteForfeitedX36)], expected.forfeited);
+      for (const i of directions) {
+        reserves[i] += (expected.availableOut[i] % UNIT) - expected.forfeited[i] - expected.yields[i] * UNIT;
+      }
+      await check();
+
+      for (const i of directions) {
+        const position = positions[i];
+        const part = amount + BigInt(i);
+        const hash = await core.write.repay([BigInt(i + 1), part, deadlines], { account: buyer.account });
+        const [{ args }] = parseEventLogs({
+          abi: core.abi,
+          logs: (await client.getTransactionReceipt({ hash })).logs,
+          eventName: "TermRepaid",
+        });
+        const elapsed = (await timeOf(hash)) - position.openedAt;
+        const gross = ceil(position.fullTermYieldAsset * elapsed * part, DAY * position.originalAssetAmount);
+        const fee = gross / 100n;
+        const net = (gross - fee) * UNIT;
+        const unlocked = (escrow[i] * part * UNIT) / model.working[i];
+        const { exitFill, funded } = model.repay(i, part, net);
+        assert.deepEqual(args.settlement, {
+          grossYieldAsset: gross,
+          yieldFeeAsset: fee,
+          exitFillX36: exitFill,
+          fundedYieldX36: funded,
+        });
+        assert.equal(args.quoteUnlocked, unlocked);
+        assert.equal(args.remainingAssetPrincipal * UNIT, model.working[i]);
+        escrow[i] -= unlocked;
+        reserves[i] += exitFill + net;
+        splitRepay ||= funded.exit > 0n && funded.regular > 0n && funded.linked > 0n;
+        await check();
+      }
+      await supply((step % 2) as Direction, 4_003n + BigInt(step), step % 2 === 0 ? bob : alice);
+      await check();
+    }
+    assert.ok(splitRepay, "one repayment funds all three ownership domains");
+
+    await networkHelpers.time.increaseTo(positions[1].maturity);
+    for (const i of directions) {
+      const before = await exactLiability(other(i));
+      const hash = await core.write.settle([ticks[i]]);
+      const [{ args }] = parseEventLogs({
+        abi: core.abi,
+        logs: (await client.getTransactionReceipt({ hash })).logs,
+        eventName: "Closed",
+      });
+      assert.equal(args.quotePrincipal, escrow[i]);
+      assert.equal(args.conversion.fillX36.exit, model.exitWorking[i]);
+      const { regular, linked, exit } = args.conversion.fees;
+      assert.equal(await exactLiability(other(i)), before - (regular + linked + exit) * UNIT);
+      assert.equal((await core.read.getTick([ticks[i]])).settleCursor, 1n);
+    }
+    assert.deepEqual(await core.read.getUsePositions([buyer.account.address, 0n, 2n]), []);
+    await checkResolvedReserves();
+    for (const who of [alice, bob]) {
+      await core.write.withdraw([ticks[0], deadlines, true, 0n, 0n, deadlines], { account: who.account });
+      await checkResolvedReserves();
+    }
+    for (const i of directions) {
+      await core.write.withdraw([ticks[i], deadlines, false, 0n, 0n, deadlines], { account: bob.account });
+    }
+    for (const [who, i, linked] of [
+      [alice, 0, true],
+      [bob, 0, true],
+      [bob, 0, false],
+      [bob, 1, false],
+    ] as const) {
+      const before = await Promise.all([exactLiability(i), exactLiability(other(i))]);
+      const hash = await core.write.collect([ticks[i], linked], { account: who.account });
+      const [{ args }] = parseEventLogs({
+        abi: core.abi,
+        logs: (await client.getTransactionReceipt({ hash })).logs,
+        eventName: "Collected",
+      });
+      assert.ok(args.assetOut + args.quoteOut > 0n);
+      assert.equal(await exactLiability(i), before[0] - args.assetOut * UNIT);
+      assert.equal(await exactLiability(other(i)), before[1] - args.quoteOut * UNIT);
+      await checkResolvedReserves();
+    }
+    const ended = await pool(core, ticks);
+    assert.equal(ended.totalShares + ended.principal0X36 + ended.principal1X36, 0n);
+    for (const i of directions) {
+      assert.ok((await exactLiability(i)) < 8n * UNIT, "only funded rounding dust remains");
+    }
   });
 
   it("reserves destination capacity from outstanding rentals and consumes it on Close", async () => {

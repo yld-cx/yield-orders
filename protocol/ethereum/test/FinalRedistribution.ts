@@ -12,6 +12,7 @@ import type { YieldOrders$Type } from "../artifacts/contracts/YieldOrders.sol/ar
 import { mockERC20Abi } from "./abi/mocks.js";
 import { TickModel, X } from "./reference.js";
 import vectors from "../vectors/golden.json" with { type: "json" };
+import type {} from "../artifacts/contracts/test/YieldMathHarness.sol/artifacts.js";
 
 const abi = protocolAbiJson as unknown as YieldOrders$Type["abi"];
 const MAX = 2n ** 256n - 1n;
@@ -34,31 +35,47 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
   const [fee, alice, bob, taker] = await viem.getWalletClients();
   const client = await viem.getPublicClient();
 
-  it("publishes reproducible raw-unit parity vectors", () => {
+  it("matches the X36 withdrawal and Exit-first Repay vectors against compiled YieldMath", async () => {
+    const math = await viem.deployContract("YieldMathHarness");
+    assert.equal(BigInt(vectors.principalPrecision), X);
     const v = vectors.withdrawal;
-    const attributable = (BigInt(v.owedActiveYieldRaw) * BigInt(v.withdrawRaw) * X) / BigInt(v.providerBeforeX36);
-    const paid = (attributable * BigInt(v.elapsedSeconds)) / BigInt(v.durationSeconds);
-    const unvested = attributable - paid;
-    assert.equal(attributable, BigInt(v.yieldForWithdrawRaw));
-    assert.equal(paid, BigInt(v.yieldOutRaw));
-    assert.equal(unvested, BigInt(v.unvestedYieldRaw));
-    assert.equal(BigInt(v.providerBeforeX36) - BigInt(v.withdrawRaw) * X, BigInt(v.remainingProviderX36));
-    assert.equal(unvested, BigInt(v.assetFeeRaw));
-    assert.equal(BigInt(v.yieldSumIncrement), 0n);
-    for (const direction of vectors.directions) {
-      const numerator = BigInt(direction.assetRaw) * 10_001n ** BigInt(direction.priceTick);
-      const denominator = 10_000n ** BigInt(direction.priceTick);
-      assert.equal(BigInt(direction.quotePrincipalRaw), (numerator + denominator - 1n) / denominator);
-      assert.equal(BigInt(direction.regularMakerFeeRaw), BigInt(direction.quotePrincipalRaw) / 1000n);
-    }
+    const initial = BigInt(v.providerBeforeX36);
+    const burn = BigInt(v.withdrawPrincipalX36);
+    const owed = BigInt(v.owedActiveYieldX36);
+    const credit = BigInt(v.priorVestedCreditX36);
+    const [remaining, remainingCredit, forfeiture, payout] = await math.read.withdrawYield([
+      owed,
+      credit,
+      burn,
+      initial,
+      BigInt(v.elapsedSeconds),
+      BigInt(v.durationSeconds),
+    ]);
+    assert.equal(initial - burn, BigInt(v.remainingProviderX36));
+    assert.equal(wide(remaining), BigInt(v.remainingActiveYieldX36));
+    assert.equal(owed - wide(remaining), BigInt(v.attributableYieldX36));
+    assert.equal(payout * X + remainingCredit - credit, BigInt(v.vestedYieldX36));
+    assert.equal(remainingCredit, BigInt(v.remainingVestedCreditX36));
+    assert.equal(wide(forfeiture), BigInt(v.forfeitedYieldX36));
+    assert.equal(payout, BigInt(v.yieldOutRaw));
+
     const exit = vectors.exitFirstRepay;
-    assert.equal(BigInt(exit.exitFillRaw), BigInt(exit.exitWorkingRaw));
-    assert.equal(BigInt(exit.activeReturnRaw), BigInt(exit.returnedAssetRaw) - BigInt(exit.exitFillRaw));
-    assert.equal(
-      BigInt(exit.exitYieldRaw),
-      (BigInt(exit.netYieldRaw) * BigInt(exit.exitFillRaw)) / BigInt(exit.returnedAssetRaw),
-    );
-    assert.equal(BigInt(exit.activeYieldRaw), BigInt(exit.netYieldRaw) - BigInt(exit.exitYieldRaw));
+    const fill = BigInt(exit.returnedAssetRaw) * X;
+    const [exitFill, funded] = await math.read.repayAllocation([
+      BigInt(exit.netYieldRaw) * X,
+      fill,
+      BigInt(exit.exitWorkingX36),
+      BigInt(exit.linkedPrincipalX36),
+      BigInt(exit.activePrincipalX36),
+    ]);
+    assert.equal(exitFill, BigInt(exit.exitFillX36));
+    assert.equal(fill - exitFill, BigInt(exit.activeReturnX36));
+    assert.deepEqual(funded, {
+      exit: BigInt(exit.exitYieldX36),
+      linked: BigInt(exit.linkedYieldX36),
+      regular: BigInt(exit.regularYieldX36),
+    });
+    assert.equal(funded.linked + funded.regular, BigInt(exit.activeYieldX36));
   });
 
   async function setup() {
@@ -96,13 +113,16 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     const { market, ast, quo, deadline } = await networkHelpers.loadFixture(setup);
     const [pairId] = await market.read.getPair([ast.address, quo.address, 100, 1n]);
     const ids: bigint[] = [];
-    for (const direction of [0, 1] as const) {
+    for (const { direction, priceTick } of vectors.directions) {
       const id = BigInt(
         keccak256(
-          encodeAbiParameters([{ type: "uint256" }, { type: "uint8" }, { type: "int32" }], [pairId, direction, 1_000]),
+          encodeAbiParameters(
+            [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }],
+            [pairId, direction, priceTick],
+          ),
         ),
       );
-      await market.write.createTick([pairId, direction, 1_000]);
+      await market.write.createTick([pairId, direction, priceTick]);
       ids.push(id);
       await market.write.supply([id, 1_000_000_000n, false, 0n, (1n << 256n) - 1n, zeroAddress], {
         account: alice.account,
@@ -123,20 +143,26 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     const quotes = await Promise.all(ids.map((id) => market.read.quoteUse([id, 100_000_000n])));
     assert.deepEqual(quotes[0], quotes[1]);
     assert.ok(quotes[0][0] > 100_000_000n);
-    for (const id of ids) {
-      const hash = await market.write.swap([id, 100_000_000n, quotes[0][0], 0n, await deadline(), zeroAddress], {
-        account: taker.account,
-      });
+    for (const [i, id] of ids.entries()) {
+      const vector = vectors.directions[i];
+      const hash = await market.write.swap(
+        [id, BigInt(vector.assetRaw), BigInt(vector.quotePrincipalRaw), 0n, await deadline(), zeroAddress],
+        {
+          account: taker.account,
+        },
+      );
       const actual = parseEventLogs({
         abi,
         logs: (await client.getTransactionReceipt({ hash })).logs,
         eventName: "Swapped",
       })[0].args;
-      assert.equal(actual.swap.quoteIn, quotes[0][0]);
-      assert.equal(actual.swap.conversion.fees.regular, quotes[0][0] / 1000n);
+      assert.equal(actual.swap.quoteIn, BigInt(vector.quotePrincipalRaw));
+      assert.equal(actual.swap.conversion.fees.regular, BigInt(vector.regularMakerFeeRaw));
+      assert.equal(actual.swap.takerFee, BigInt(vector.takerFeeRaw));
+      assert.equal(actual.swap.assetOut, BigInt(vector.netAssetOutRaw));
     }
-    assert.equal(await surplus(market, ast), quotes[0][0] / 1000n + 100_000n);
-    assert.equal(await surplus(market, quo), quotes[0][0] / 1000n + 100_000n);
+    assert.equal(await surplus(market, ast), 2_105n);
+    assert.equal(await surplus(market, quo), 2_105n);
   });
 
   it("resolves out-of-order Repay and Close through the pooled Exit before advancing the cursor", async () => {

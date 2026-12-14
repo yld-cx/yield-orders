@@ -137,18 +137,39 @@ export class LinkedReference {
     }
   }
 
+  repay(direction: Direction, amount: bigint, netYield: bigint) {
+    const fill = amount * UNIT;
+    const exitFill = this.exitWorking[direction] < fill ? this.exitWorking[direction] : fill;
+    const exit = new Fraction(netYield * exitFill, fill).floor();
+    const active = netYield - exit;
+    const linkedPrincipal = this.principal[direction];
+    const linked =
+      linkedPrincipal === 0n
+        ? 0n
+        : new Fraction(active * linkedPrincipal, linkedPrincipal + this.regular[direction]).floor();
+    this.fund(direction, linked);
+    this.exitWorking[direction] -= exitFill;
+    this.fundedExitAsset[direction] += exitFill;
+    this.working[direction] -= fill;
+    this.available[direction] += fill - exitFill;
+    return { exitFill, funded: { exit, linked, regular: active - linked } };
+  }
+
   withdraw(owner: string, shares: bigint, time: bigint, duration: bigint) {
     const p = this.provider(owner);
     const sharesBefore = this.totalShares;
     const elapsed = time - p.timestamp > duration ? duration : time - p.timestamp;
     const principal = empty();
     const assets = empty();
+    const availableOut = empty();
     const exits = empty();
     const yields = empty();
+    const forfeited = empty();
     for (const i of directions) {
       const active = this.principal[i] + this.regular[i];
       principal[i] = (this.principal[i] * shares) / sharesBefore;
       const available = active === 0n ? 0n : (principal[i] * this.available[i]) / active;
+      availableOut[i] = available;
       assets[i] = available / UNIT;
       exits[i] = principal[i] - available;
       this.principal[i] -= principal[i];
@@ -164,10 +185,11 @@ export class LinkedReference {
       p.credit[i] += vested;
       yields[i] = p.credit[i] / UNIT;
       p.credit[i] %= UNIT;
-      this.fundedYield[i] -= attributed - vested + yields[i] * UNIT;
+      forfeited[i] = attributed - vested;
+      this.fundedYield[i] -= forfeited[i] + yields[i] * UNIT;
     }
     p.shares -= shares;
     if (p.shares === 0n) p.remainder = empty();
-    return { principal, assets, exits, yields };
+    return { principal, assets, availableOut, exits, yields, forfeited };
   }
 }
