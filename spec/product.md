@@ -155,7 +155,7 @@ The official UI uses `7D` markets for Supply, Use and Yield Book discovery.
 
 Protocol supports positive whole-number day durations. Duration and grid spacing are immutable Pair configuration; both Linked legs share them.
 
-Use freezes the maximum full-term Asset Yield quote.
+Use freezes the original full-term Asset Yield quote. Partial Repay preserves the opening rate and maturity.
 
 Actual Repay Yield:
 
@@ -348,31 +348,33 @@ Yield paid now              0
 
 Exit / Resolving never disables Use when sufficient active Available exists, subject to protocol admission and capacity bounds. Ownership mode does not change the taker's Use action.
 
-On Solana, opening a Use creates a temporary TermPosition PDA and therefore locks a small SOL account deposit. The preview MUST surface that deposit separately from Quote Principal and protocol fees. It is returned to the stored rent payer on Repay; if the position expires and is Closed, the reclaimed SOL goes to the caller who performs settlement.
+On Solana, opening a Use creates a temporary TermPosition PDA and therefore locks a small SOL account deposit. The preview MUST surface that deposit separately from Quote Principal and protocol fees. It is returned to the stored rent payer on full Repay; if the position expires and is Closed, the reclaimed SOL goes to the caller who performs settlement.
 
 ---
 
 # 12. Repay
 
-Before maturity:
+Before maturity, choose an Asset amount to repay (partial or Max):
 
 ```text
 Return Asset
 Current Yield Due
 Total Asset to Return
 Unlock Quote
+Remaining Asset
+Remaining locked Quote
 ```
 
 The taker transfers:
 
 ```text
-Asset principal
-+ gross accrued Asset Yield
+Selected Asset principal
++ gross accrued Asset Yield for that amount
 ```
 
-The protocol fee is 1% of gross Yield.
+The protocol fee is 1% of gross Yield per Repay, rounded down to raw units.
 
-Full Quote Principal unlocks.
+Quote unlocks proportionally to the current remaining Asset and locked Quote, rounded down to raw units. Small partial repayments may unlock zero Quote; full Repay unlocks all remaining Quote. Gross Yield uses the original Asset principal and full-term Yield, prorated by the repaid amount and elapsed time as defined in `spec/protocol.md` §14. Max selects the entire remaining Asset using the native full-repayment sentinel.
 
 Product wording:
 
@@ -380,9 +382,9 @@ Product wording:
 
 Principal itself is never charged a protocol fee.
 
-After successful Repay the ACTIVE Use position disappears from current Orders state. Historical Repay activity is event / transaction history.
+Partial Repay keeps the ACTIVE Use position in Orders with the same identity and maturity and reduced Asset and locked Quote. Full Repay removes it. Historical Repay activity is event / transaction history.
 
-On Solana, closing the TermPosition PDA returns its SOL account deposit to the stored rent payer.
+On Solana, partial Repay retains the TermPosition PDA and its deposit. Full Repay closes the PDA and returns its SOL account deposit to the stored rent payer.
 
 ---
 
@@ -397,8 +399,8 @@ Expired / Closeable
 Preview:
 
 ```text
-Asset remains with Use user
-Locked Quote settles
+Remaining Asset stays with Use user
+Remaining locked Quote settles
 Asset Yield due      0
 Maker fee            0.1% Regular / Exit, 0.01% Linked
 Provider Net
@@ -496,7 +498,7 @@ Swapped               6,000 USDC
 [Collect]
 ```
 
-Regular `Your Active Liquidity` is the current compounded directional principal. Linked shows one position with both prices and both underlying balances, Available / In Use per leg, Resolving, and claimable amounts in both tokens. Linked Active conversion proceeds appear in Active balances, not in `Swapped` collectible Quote.
+Regular `Your Active Liquidity` is the current compounded directional principal. Linked shows one position with both prices and both underlying balances, Available / In Use per leg, Resolving, and claimable amounts in both tokens. Linked Active conversion proceeds appear in Active balances, not in `Swapped` collectible Quote. Completed profitable trading cycles can grow the underlying principal without Collect or additional Supply. Rental Yield remains separately collectible; principal growth and profit are not guaranteed. Optional range P&L uses current holdings and claims, historical deposits and payouts, and reference prices; current balances alone do not establish profit.
 
 Hide internal sub-raw principal and mathematical remainder; retain positions with fractional ownership or funded claims even when whole-raw display is zero. Show ownership mode where it matters; use one Provide list.
 
@@ -601,12 +603,12 @@ ACTIVE Use:
 ```text
 Market
 Side
-Asset received
-Quote locked
+Remaining Asset
+Remaining locked Quote
 
 Current Yield
 Current Yield Due
-Max Yield
+Max Yield (opening rate, remaining Asset)
 
 Opened
 Maturity
@@ -627,7 +629,7 @@ At/after maturity:
 
 Close is permissionless.
 
-Orders — Use is current-state only. Once Repay or Close succeeds, the resolved position is removed rather than displayed with a terminal status. Historical activity may be shown by an optional event / transaction-history surface.
+Orders — Use is current-state only. Partial Repay updates the current balances without removing the position. Once full Repay or Close succeeds, the resolved position is removed rather than displayed with a terminal status. Historical activity may be shown by an optional event / transaction-history surface.
 
 ---
 
@@ -660,11 +662,14 @@ Solana  → TermPosition PDA / sequence
 
 Provider identity includes directional/canonical Tick and ownership mode. Linked is a single two-leg position, not two duplicate Orders entries.
 
+The product MAY group Linked positions across multiple canonical Ticks by network, owner, Pair and shared timestamp to display a single range. Regular positions remain individual. Grouping is presentation only, not a permanent position identity; Supply and Collect reset timestamps, so group membership can change or merge. Group-wide actions MAY be composed atomically where supported; preserve Withdraw before Collect and the identity of each underlying position.
+
 Position IDs / sequences are never reused, but resolved Term Position state is removed:
 
 ```text
-Repay → disappears from Orders
-Close → disappears from Orders
+Partial Repay → remains in Orders with reduced balances
+Full Repay    → disappears from Orders
+Close         → disappears from Orders
 ```
 
 Historical Repaid / Closed activity belongs to optional transaction / event history, not canonical Orders state.
@@ -685,11 +690,11 @@ EVM Lens exposes current-state `previewSupply`, `previewWithdraw`, `previewColle
 | `previewWithdraw` | Immediate principal outputs, Working moved to Exit, vested Yield, remaining claims; both tokens for Linked |
 | `previewCollect` | Actual/estimated Asset and Quote payouts and remaining claims |
 | `previewUse` | Quote Principal, full-term Yield, maturity and resulting ACTIVE position |
-| `previewRepay` | Gross Yield, Asset fee, total Asset in and full Quote unlocked |
+| `previewRepay` | Repaid Asset, gross Yield, Asset fee, total Asset in, Quote unlocked and remaining Asset/Quote |
 | `previewSwap` | Quote required, gross/net Asset, Taker fee and domain proceeds |
 | `previewClose` | Exit/Regular/Linked allocations and expected net proceeds |
 
-Core actions have compact returns: Supply returns ownership output; Withdraw/Collect return actual Asset/Quote; Use returns ID; Repay returns Asset paid and Quote unlocked; Swap returns Quote in and net Asset out; Close has no return value. Use shared read math for estimates and canonical receipt logs for executed allocations; ordinary `eth_call` returns are not receipt logs. Do not read a resolved Term Position after Repay/Close. For Use read the new ID or use `nextPositionId` before a fixed-block simulation.
+Core actions have compact returns: Supply returns ownership output; Withdraw/Collect return actual Asset/Quote; Use returns ID; Repay returns Asset paid and Quote unlocked; Swap returns Quote in and net Asset out; Close has no return value. Use shared read math for estimates and canonical receipt logs for executed allocations; ordinary `eth_call` returns are not receipt logs. After partial Repay, read the remaining Term Position; do not read a resolved Term Position after full Repay/Close. For Use read the new ID or use `nextPositionId` before a fixed-block simulation.
 
 Use `quoteUse(tickId, assetAmount)` before approval for current-state Quote and Yield. Quote, simulation and inclusion may differ. Preserve `minOwnershipOut`, both Withdraw minimum principal outputs, `maxFullTermYieldAsset`, `maxYieldAsset`, `maxQuoteIn`, `minAssetOut` and applicable deadlines. Decode each multicall result with its actual ABI. Decode wide X36 integers exactly; do not use JS floating point for economic arithmetic.
 
@@ -697,7 +702,7 @@ The Solana adapter simulates canonical program instructions and required PDA/acc
 
 ```text
 TermPosition PDA creation deposit on Use
-deposit refund destination on Repay
+deposit refund destination on full Repay
 deposit recovery by caller on mature Close / automatic settlement
 required ScaleState account creation cost
 changed settlement-account bundle / rebuild requirement
@@ -740,7 +745,7 @@ close
 settleTick
 ```
 
-Supply, Withdraw, Collect and provider reads accept the ownership mode. Adapters resolve the canonical Linked pool automatically and keep token ordering consistent with the requested Tick.
+Repay and its preview accept a positive Asset amount capped at the remaining principal, with the native maximum selecting full Repay. Supply, Withdraw, Collect and provider reads accept the ownership mode. Adapters resolve the canonical Linked pool automatically and keep token ordering consistent with the requested Tick.
 
 Adapters hide:
 
@@ -900,11 +905,13 @@ Use:
 receive Asset
 lock Quote
 freeze full-term Yield
-Repay before maturity
+Partial Repay before maturity (optional, repeatable)
+→ remaining Asset and locked Quote reduced
+Full Repay before maturity
 → active position removed
 or
 Close at/after maturity
-→ active position removed
+→ remaining position settled and removed
 
 Swap:
 pay Quote
