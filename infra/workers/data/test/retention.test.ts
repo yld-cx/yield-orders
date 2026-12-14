@@ -90,7 +90,8 @@ test("bounded cleanup resumes over later batches without modifying token metadat
   assert.equal(await cleanupEvents(db.db, 8453, cutoff, 2), 0);
   assert.equal(db.rows("SELECT * FROM tokens").length, 1);
   assert.equal(
-    db.rows(`SELECT meta FROM state WHERE key='${eventKeyPrefix}8453'`)[0]!.meta,
+    db.rows(`SELECT meta FROM state WHERE key='${eventKeyPrefix}8453'`)[0]!
+      .meta,
     saved,
   );
 });

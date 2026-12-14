@@ -159,7 +159,10 @@ test(
         },
         logs: async (from, to) => {
           ranges.push([from, to]);
-          assert.equal(progress(db)[`${eventKeyPrefix}8453`], Number(from - 1n));
+          assert.equal(
+            progress(db)[`${eventKeyPrefix}8453`],
+            Number(from - 1n),
+          );
           return [];
         },
         block: async () => assert.fail("Empty ranges have no timestamp reads"),
@@ -431,8 +434,15 @@ test("Linked events refresh both directional ticks at the checkpoint block", asy
       ...fakeRpc(31n, [linked]),
       ticks: async (ids, block) => {
         requested.push({ ids, block });
-        return ids.map((id) => id === 123n ? primary
-          : { ...tickState(15n), direction: opposite.direction, priceTick: opposite.priceTick });
+        return ids.map((id) =>
+          id === 123n
+            ? primary
+            : {
+                ...tickState(15n),
+                direction: opposite.direction,
+                priceTick: opposite.priceTick,
+              },
+        );
       },
     }),
   });
@@ -448,7 +458,10 @@ test("logs without affected ticks keep their timestamps and skip Multicall", asy
   const reads: bigint[] = [];
   const entry = {
     ...supplied(),
-    data: encodeAbiParameters([{ type: "uint16" }, { type: "uint64" }], [100, 7n]),
+    data: encodeAbiParameters(
+      [{ type: "uint16" }, { type: "uint64" }],
+      [100, 7n],
+    ),
     topics: encodeEventTopics({
       abi,
       eventName: "PairCreated",
@@ -481,9 +494,12 @@ test("logs without affected ticks keep their timestamps and skip Multicall", asy
 test("first runs pin each deployment block and wait for confirmations", async () => {
   const db = new TestDatabase();
   const env = { ...environment(db), NETWORK_CONFIG: "{}" };
-  const expected = Object.fromEntries(supportedNetworks.map((n) => [
-    `${eventKeyPrefix}${n.chainId}`, Number(n.deploymentBlock - 1n),
-  ]));
+  const expected = Object.fromEntries(
+    supportedNetworks.map((n) => [
+      `${eventKeyPrefix}${n.chainId}`,
+      Number(n.deploymentBlock - 1n),
+    ]),
+  );
   for (let index = 0; index < supportedNetworks.length; index++)
     await synchronize(env, index * 60_000, {
       rpc: (n) => ({
@@ -503,23 +519,37 @@ test("first runs pin each deployment block and wait for confirmations", async ()
         },
       }),
     });
-  assert.deepEqual(ranges, supportedNetworks.map((n) => n.deploymentBlock));
-  assert.deepEqual(progress(db), Object.fromEntries(supportedNetworks.map((n) => [
-    `${eventKeyPrefix}${n.chainId}`, Number(n.deploymentBlock + 10n),
-  ])));
+  assert.deepEqual(
+    ranges,
+    supportedNetworks.map((n) => n.deploymentBlock),
+  );
+  assert.deepEqual(
+    progress(db),
+    Object.fromEntries(
+      supportedNetworks.map((n) => [
+        `${eventKeyPrefix}${n.chainId}`,
+        Number(n.deploymentBlock + 10n),
+      ]),
+    ),
+  );
 });
 
 test("concurrent first runs share the pinned deployment block", async () => {
   const db = new TestDatabase();
   const env = { ...environment(db), NETWORK_CONFIG: "{}" };
-  await Promise.all([100n, 110n].map((head) =>
-    synchronize(env, 0, { rpc: () => fakeRpc(head) }),
-  ));
+  await Promise.all(
+    [100n, 110n].map((head) =>
+      synchronize(env, 0, { rpc: () => fakeRpc(head) }),
+    ),
+  );
   const [saved] = db.rows(
     `SELECT meta FROM state WHERE key LIKE '${eventKeyPrefix}%'`,
   );
   assert.ok(saved);
-  assert.equal(JSON.parse(String(saved.meta)).startBlock, Number(supportedNetworks[0]!.deploymentBlock));
+  assert.equal(
+    JSON.parse(String(saved.meta)).startBlock,
+    Number(supportedNetworks[0]!.deploymentBlock),
+  );
 });
 
 test("failed initial head retrieval does not persist a guessed start block", async () => {

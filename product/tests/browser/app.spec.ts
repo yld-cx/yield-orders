@@ -1644,7 +1644,7 @@ async function transactionRpc(
     pendingAllowance: undefined as bigint | undefined,
     batches: [] as {
       atomicRequired?: boolean;
-      capabilities?: { dataSuffix?: { value: Hex } };
+      capabilities?: { dataSuffix?: { value: Hex; optional?: boolean } };
       calls: { to: string; data: Hex }[];
     }[],
   };
@@ -2004,7 +2004,13 @@ async function transactionRpc(
         const batch = item.params[0] as {
           atomicRequired?: boolean;
           calls: { to: string; data: Hex }[];
+          capabilities?: { dataSuffix?: { value: Hex; optional?: boolean } };
         };
+        if (
+          batch.capabilities?.dataSuffix &&
+          !batch.capabilities.dataSuffix.optional
+        )
+          return error("Unsupported non-optional capability", 5700);
         state.batches.push(batch);
         state.writes.push(
           batch.calls.flatMap((c) => {
@@ -2716,10 +2722,10 @@ test("all withdrawal percentages use fresh principal and submit zero minimum imm
       dialog.getByRole("button", { name: "Confirm Withdraw", exact: true }),
     ).toBeVisible();
     for (const label of [
-      "Withdraw Asset",
       "Receive Asset now",
-      "Move to Resolving",
-      "Unvested Yield",
+      "Receive Quote now",
+      "Minimum Asset now",
+      "In-use liquidity moves to Resolving.",
     ])
       await expect(dialog.getByText(label, { exact: true })).toBeVisible();
     expect(state.simulations.length - simulations).toBe(1);
@@ -2729,10 +2735,11 @@ test("all withdrawal percentages use fresh principal and submit zero minimum imm
     await expect(
       dialog.getByRole("button", { name: "Done", exact: true }),
     ).toBeVisible();
-    expect(state.withdrawals.at(-1)?.slice(0, 3)).toEqual([
+    expect(state.withdrawals.at(-1)?.slice(0, 4)).toEqual([
       id7,
       percentage === 100 ? max : (101n * BigInt(percentage)) / 100n,
       false,
+      0n,
     ]);
     await dialog.getByRole("button", { name: "Close", exact: true }).click();
   }
@@ -2908,9 +2915,9 @@ test("reopening Withdraw prepares fresh principal and simulates again before con
   await expect(
     dialog
       .locator("dl")
-      .filter({ has: page.getByText("Withdraw Asset", { exact: true }) })
+      .filter({ has: page.getByText("Receive Asset now", { exact: true }) })
       .locator("dd"),
-  ).toHaveText("100 WETH");
+  ).toHaveText("40 WETH");
   const simulations = state.simulations.length;
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
   state.provider.principalX36 = 50n * 10n ** 18n * unit;
@@ -2918,9 +2925,9 @@ test("reopening Withdraw prepares fresh principal and simulates again before con
   await expect(
     dialog
       .locator("dl")
-      .filter({ has: page.getByText("Withdraw Asset", { exact: true }) })
+      .filter({ has: page.getByText("Receive Asset now", { exact: true }) })
       .locator("dd"),
-  ).toHaveText("50 WETH");
+  ).toHaveText("20 WETH");
   await expect(
     dialog.getByRole("button", { name: "Confirm Withdraw", exact: true }),
   ).toBeVisible();
@@ -3510,9 +3517,10 @@ test("pending atomic batch waits for wallet execution", async ({ page }) => {
   expect(linkBounds!.y).toBe(detailsBounds!.y);
   expect(await done.boundingBox()).toEqual(waitingBounds);
   expect(state.batches).toHaveLength(1);
-  expect(state.batches.at(-1)?.capabilities?.dataSuffix?.value).toBe(
-    DATA_SUFFIX[8453],
-  );
+  expect(state.batches.at(-1)?.capabilities?.dataSuffix).toEqual({
+    value: DATA_SUFFIX[8453],
+    optional: true,
+  });
 });
 test("batch rejection permits a deliberate retry and reverted batch requires a new preview", async ({
   page,

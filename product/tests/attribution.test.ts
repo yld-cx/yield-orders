@@ -49,7 +49,7 @@ describe.each([base, mainnet, robinhood])("Builder Code on $name", (chain) => {
     expect(configureWalletClient(wallet)).toBe(wallet);
   });
 
-  it("uses the wallet's native ERC-5792 suffix capability", async () => {
+  it("requests the wallet's optional native ERC-5792 suffix capability", async () => {
     const request = vi.fn(async (_request: unknown) => ({ id: hash }));
     const wallet = configureWalletClient(
       createWalletClient({ chain, account, transport: custom({ request }) }),
@@ -73,7 +73,7 @@ describe.each([base, mainnet, robinhood])("Builder Code on $name", (chain) => {
     ]);
     if (configured)
       expect(envelope.params[0].capabilities).toMatchObject({
-        dataSuffix: { value: suffix },
+        dataSuffix: { value: suffix, optional: true },
       });
     else expect(envelope.params[0].capabilities).toBeUndefined();
   });

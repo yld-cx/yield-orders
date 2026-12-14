@@ -234,7 +234,6 @@ function TransactionSession({
     return client.sendCalls({
       ...request,
       calls,
-      ...(suffix && { capabilities: { dataSuffix: { value: suffix } } }),
     });
   };
   useEffect(() => {

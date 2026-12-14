@@ -263,7 +263,8 @@ test("superseded revisions cannot write events or tick rows", async () => {
   );
   assert.equal(db.rows("SELECT meta FROM ticks")[0]!.meta, tick.meta);
   assert.equal(
-    db.rows(`SELECT meta FROM state WHERE key='${eventKeyPrefix}8453'`)[0]!.meta,
+    db.rows(`SELECT meta FROM state WHERE key='${eventKeyPrefix}8453'`)[0]!
+      .meta,
     next,
   );
 });
@@ -299,8 +300,7 @@ test("HTTP routing handles CORS, invalid inputs, methods and database failures",
   );
   assert.equal((await worker.fetch(request(eventsPath), env)).status, 400);
   assert.equal(
-    (await worker.fetch(request(eventsPath, { method: "POST" }), env))
-      .status,
+    (await worker.fetch(request(eventsPath, { method: "POST" }), env)).status,
     405,
   );
   response = await worker.fetch(

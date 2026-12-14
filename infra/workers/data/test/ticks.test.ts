@@ -40,10 +40,16 @@ function testDatabase() {
       .run(
         `${chainId}:${id}`,
         chainId,
-        JSON.stringify({ ...state, tickId: id, active, pairId: pairIdFor(state.asset, state.quote),
-          direction: state.asset.toLowerCase() < state.quote.toLowerCase() ? 0 : 1,
-        }, (_, value) =>
-          typeof value === "bigint" ? value.toString() : value,
+        JSON.stringify(
+          {
+            ...state,
+            tickId: id,
+            active,
+            pairId: pairIdFor(state.asset, state.quote),
+            direction:
+              state.asset.toLowerCase() < state.quote.toLowerCase() ? 0 : 1,
+          },
+          (_, value) => (typeof value === "bigint" ? value.toString() : value),
         ),
         timestamp,
       );
@@ -286,7 +292,9 @@ test("/ticks canonicalizes valid queries, caches results and preserves uint256 s
     "page=0&page=1",
     "where=anything",
   ]) {
-    const invalid = await request(new URL(`${PROTOCOL_DATA_PATH}/ticks?${query}`, raw));
+    const invalid = await request(
+      new URL(`${PROTOCOL_DATA_PATH}/ticks?${query}`, raw),
+    );
     assert.equal(invalid.status, 400, query);
     assert.equal(invalid.headers.get("cache-control"), "no-store");
   }

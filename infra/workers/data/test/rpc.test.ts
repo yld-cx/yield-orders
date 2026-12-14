@@ -366,8 +366,9 @@ test("log fallback failure stops at the last committed range and resumes at the 
   const saved = () =>
     JSON.parse(
       String(
-        db.rows(`SELECT meta FROM state WHERE key = '${eventKeyPrefix}8453'`)[0]!
-          .meta,
+        db.rows(
+          `SELECT meta FROM state WHERE key = '${eventKeyPrefix}8453'`,
+        )[0]!.meta,
       ),
     );
   await synchronize(env, 60_000);
