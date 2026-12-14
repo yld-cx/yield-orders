@@ -15,7 +15,7 @@ The current v0.5 contract is deployed at **`0x00005bb92400ff0D6FF5683aF63C61FBE5
 | Network         | Chain ID | Explorer                                                                                        |
 | --------------- | -------- | ----------------------------------------------------------------------------------------------- |
 | Ethereum        | `1`      | [Etherscan](https://etherscan.io/address/0x00005bb92400ff0D6FF5683aF63C61FBE56f29b0#code)       |
-| Base            | `8453`   | [BaseScan](https://basescan.or/address/0x00005bb92400ff0D6FF5683aF63C61FBE56f29b0#code)         |
+| Base            | `8453`   | [BaseScan](https://basescan.org/address/0x00005bb92400ff0D6FF5683aF63C61FBE56f29b0#code)        |
 | Robinhood Chain | `4663`   | [RobinScan](https://robin.etherscan.io/address/0x00005bb92400ff0D6FF5683aF63C61FBE56f29b0#code) |
 
 **Each chain has independent liquidity and positions.** Identify markets and positions by chain ID, Core address, and ID. A common address does not bridge funds between chains. Verify the configured contracts and runtime hashes on the selected network before integration; a manifest entry alone does not establish a live deployment.
