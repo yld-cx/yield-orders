@@ -7,10 +7,8 @@ import resolver from "../deployments/resolver.json" with { type: "json" };
 import manifest from "../deployments/multiply.json" with { type: "json" };
 import { multiplyConstructorArgs } from "./multiply-deployment.js";
 
-// Production deployment is deferred until this consumer is migrated to v0.5.
 const core = await readManifest();
-if (core.version === "0.5") throw new Error("Periphery deployment is deferred for Yield Orders v0.5");
-if (!core.address || !core.runtimeCodeHash) throw new Error("v0.5 Core deployment is unavailable");
+if (!core.address || !core.runtimeCodeHash) throw new Error("Core deployment is unavailable");
 
 const { viem, networkName } = await network.create();
 const client = await viem.getPublicClient();
