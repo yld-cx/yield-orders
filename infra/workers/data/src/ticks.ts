@@ -101,7 +101,7 @@ export async function getTicks(
         ${
           grouped
             ? `, ROW_NUMBER() OVER (
-          PARTITION BY chain_id, ${assetColumn}, ${quoteColumn}
+          PARTITION BY chain_id, json_extract(meta, '$.pairId'), json_extract(meta, '$.direction')
           ORDER BY ${sortBy(field)}, id
         ) AS market_rank`
             : ""

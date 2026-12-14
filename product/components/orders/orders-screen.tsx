@@ -92,7 +92,8 @@ function OrdersForWallet({ network }: { network: NetworkSlug }) {
   const filteredProviders = providers.filter(
     (p) =>
       matches(p.tick) &&
-      (filter !== OrderFilter.Active || p.position.activePrincipalX36 > 0n),
+      (filter !== OrderFilter.Active ||
+        p.position.legs.some((leg) => leg.principalX36 > 0n)),
   );
   const filteredUses = uses.filter((p) => matches(p.tick));
   return (

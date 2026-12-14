@@ -12,6 +12,7 @@ import { dataInputs } from "./data.ts";
 
 export const Operation = {
   Provide: "provide",
+  Grid: "grid",
   Rent: "rent",
   Swap: "swap",
   MarketSwap: "market_swap",
@@ -149,11 +150,14 @@ const operation = {
   maxYieldAsset: decimal
     .optional()
     .describe("Required for Repay. Maximum accrued yield in Asset units."),
-  minImmediateAssetOut: decimal
-    .optional()
-    .describe(
-      "Required for Withdraw. Minimum immediate Asset returned, possibly zero.",
-    ),
+  minAssetOut: decimal.optional().describe("Minimum Asset output for Swap or Withdraw"),
+  minQuoteOut: decimal.optional().describe("Minimum Quote output for Withdraw"),
+  linked: z.boolean().optional().describe("Use Linked liquidity"),
+  shares: uint.optional().describe("Raw Linked shares to withdraw"),
+  minOwnershipOut: uint.optional().describe("Minimum ownership returned by Supply, in raw protocol units"),
+  prices: z.array(decimal).min(2).max(16).optional().describe("Grid level prices"),
+  amounts: z.array(decimal).min(2).max(16).optional().describe("Asset input for each grid price"),
+
 };
 export function commandInputsFor(defaultChain: string) {
   const chain = z
@@ -224,6 +228,7 @@ export function commandInputsFor(defaultChain: string) {
       asset: operation.asset,
       price: operation.price,
       durationDays: operation.durationDays,
+      linked: operation.linked,
     }),
     prepare: z.strictObject({ chain, account, ...operation }),
     simulate: z.strictObject({
@@ -236,6 +241,23 @@ export function commandInputsFor(defaultChain: string) {
         .describe(
           "Use eth_simulateV1 to include unsigned ERC-20 approval calls in the simulation.",
         ),
+    }),
+    multiply: z.strictObject({
+      chain,
+      account,
+      token: address,
+      action: z.enum(["state", "open", "close"]).default("state"),
+      side: z.enum(["pump", "dump"]).optional(),
+      amount: decimal.optional().describe("Additional capital in the market USD token"),
+      multiplier: integer.min(2).optional(),
+      baseTick: referenceInput.baseTick,
+    }),
+    flash: z.strictObject({
+      chain,
+      token: address,
+      amount,
+      callback: address.describe("Deployed contract implementing onYieldOrdersFlash"),
+      data: z.string().regex(/^0x(?:[0-9a-fA-F]{2})*$/).max(32770).default("0x").transform((data) => data as Hex),
     }),
     status: z
       .strictObject({
@@ -265,6 +287,8 @@ export type ParsedInput<K extends Command> = z.output<
   (typeof commandInputs)[K]
 >;
 export const descriptions: Record<Command, string> = {
+  multiply: "Read a Multiply Position Account or simulate and build its owner-authorized wallet batch.",
+  flash: "Encode and simulate a Flash for a deployed callback contract.",
   protocol:
     "Understand Yield Orders, execution constraints and how positions resolve.",
   networks:

@@ -2,10 +2,14 @@
 pragma solidity ^0.8.38;
 
 import {YieldOrders} from "../YieldOrders.sol";
-import {ResolverTestCore} from "./ResolverTestCore.sol";
-import {YieldResolver, IMorphoFlashLoanCallback} from "../periphery/YieldResolver.sol";
+import {YieldResolverBase as YieldResolver, IMorphoFlashLoanCallback} from "../periphery/YieldResolver.sol";
 import {MockERC20} from "./MockERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
+contract YieldResolverHarness is YieldResolver {
+    constructor(address yld, address morpho, address router, address permit2)
+        YieldResolver(yld, morpho, router, permit2) {}
+}
 
 contract ResolverMorphoMock {
     uint256 public attack;
@@ -154,14 +158,14 @@ contract YieldResolverTest {
     uint256 private tick;
     address private constant TO = address(0xbeef);
     function setUp() public {
-        yld = new ResolverTestCore(address(0xf00));
+        yld = new YieldOrders(address(0xf00));
         a = new MockERC20("Asset", "A", 18);
         q = new MockERC20("Quote", "Q", 18);
         f = new MockERC20("Flash", "F", 18);
         morpho = new ResolverMorphoMock();
         permit2 = new ResolverPermit2Mock();
         router = new ResolverRouterMock(permit2);
-        resolver = new YieldResolver(address(yld), address(morpho), address(router), address(permit2));
+        resolver = new YieldResolverHarness(address(yld), address(morpho), address(router), address(permit2));
         uint256 pair = yld.createPair(address(a), address(q), 100, 7);
         tick = yld.createTick(pair, address(a) < address(q) ? 0 : 1, 0);
         a.mint(address(this), 10000);
@@ -240,6 +244,21 @@ contract YieldResolverTest {
     function testQuoteFirst() public {
         require(run(order(0)) == 1);
         require(q.balanceOf(TO) == 100 && q.balanceOf(address(morpho)) == 10000);
+        clean();
+    }
+    function testRoutesUseNetAssetAfterSwapFee() public {
+        YieldResolver.Execution memory quoteFirst = order(0);
+        quoteFirst.amount = 1000;
+        quoteFirst.flashAmount = 1000;
+        quoteFirst.postSwapData = route(address(a), address(q), 999, address(resolver));
+        require(run(quoteFirst) == 1 && q.balanceOf(TO) == 998);
+
+        YieldResolver.Execution memory assetFirst = order(1);
+        assetFirst.amount = 1000;
+        assetFirst.flashAmount = 999;
+        assetFirst.preSwapData = route(address(a), address(q), 999, address(resolver));
+        require(run(assetFirst) == 1 && q.balanceOf(TO) == 1996);
+        require(a.balanceOf(address(morpho)) == 10000);
         clean();
     }
     function testAssetFirstSurplusIsQuote() public {

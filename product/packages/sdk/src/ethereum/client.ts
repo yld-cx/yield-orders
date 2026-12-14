@@ -11,10 +11,10 @@ import {
   type WalletClient,
   type TransactionReceipt,
   type ContractFunctionReturnType,
+  maxUint256,
 } from "viem";
 import { waitForCallsStatus, waitForTransactionReceipt } from "viem/actions";
 import type {
-  Duration,
   EconomicAction,
   EvmNetwork,
   ProviderPosition,
@@ -26,7 +26,13 @@ import type {
 } from "../types/index.ts";
 import {
   DISCOVERY_DEFAULTS,
-  DISCOVERY_BATCH_SIZE,
+  MAX_LENS_LEVELS,
+  MIN_TICK,
+  MAX_TICK,
+  DEFAULT_DURATION,
+  FLASH_FEE_DIVISOR,
+  MAX_AMOUNT,
+  TICK_SPACING,
   MAX_DISCOVERY_LEVELS,
   PORTFOLIO_DEFAULTS,
   MAX_PORTFOLIO_PAGE_SIZE,
@@ -36,12 +42,18 @@ import {
   TRANSACTION_CONFIRMATIONS,
 } from "../constants.ts";
 import { canonicalPair } from "../registry/addresses.ts";
-import { protocolAbi } from "./abi.ts";
-import { deploymentFor, getNetwork } from "./networks.ts";
-import { pairIdFor, tickCandidates, tickIdFor } from "./math.ts";
+import { lensAbi, protocolAbi } from "./abi.ts";
+import { DATA_SUFFIX, deploymentFor, getNetwork } from "./networks.ts";
+import {
+  accruedRepayYield,
+  candidateLevels,
+  linkedCounterpart,
+  pairIdFor,
+  tickIdFor,
+} from "./math.ts";
 import { contractRevert, protocolErrorName } from "./errors.ts";
 import { type WalletCall, type BatchSender } from "./operations.ts";
-type Return<N extends "withdraw" | "collect" | "repay" | "swap" | "close"> =
+type Return<N extends "withdraw" | "collect" | "repay" | "swap"> =
   ContractFunctionReturnType<typeof protocolAbi, "nonpayable", N>;
 export interface InputRequirement {
   token: Address;
@@ -75,11 +87,24 @@ export interface Preview {
   collect?: Return<"collect">;
   repay?: Return<"repay">;
   swap?: Return<"swap">;
-  close?: Return<"close">;
+
   input?: InputRequirement;
   gas: bigint;
   walletCalls?: readonly WalletCall[];
 }
+export function flashFee(amount: bigint) {
+  return amount / FLASH_FEE_DIVISOR;
+}
+
+export function flashData(token: Address, amount: bigint, data: Hex) {
+  if (amount <= 0n) throw new Error("Flash amount must be positive");
+  return encodeFunctionData({
+    abi: protocolAbi,
+    functionName: "flash",
+    args: [token, amount, data],
+  });
+}
+
 export type DiscoveryRead =
   | { identity: TickIdentity; status: "exists"; tick: Tick }
   | { identity: TickIdentity; status: "missing" }
@@ -91,13 +116,45 @@ export interface DiscoveryResult {
   complete: boolean;
 }
 export interface PortfolioPage {
-  providers: { tickId: bigint; position: ProviderPosition; tick: TickState }[];
+  providers: {
+    tickId: bigint;
+    linked: boolean;
+    position: ProviderPosition;
+    tick: TickState;
+  }[];
   uses: { positionId: bigint; position: UsePosition; tick: TickState }[];
   blockNumber: bigint;
   timestamp: bigint;
   offset: number;
   hasMore: boolean;
 }
+export function groupPortfolio(
+  page: Pick<PortfolioPage, "providers" | "uses">,
+) {
+  const groups = new Map<
+    bigint,
+    {
+      pairId: bigint;
+      regular: bigint[];
+      linked: bigint[];
+      rentals: bigint[];
+    }
+  >();
+  const group = (pairId: bigint) => {
+    let entry = groups.get(pairId);
+    if (!entry) {
+      entry = { pairId, regular: [], linked: [], rentals: [] };
+      groups.set(pairId, entry);
+    }
+    return entry;
+  };
+  for (const { tick, linked, tickId } of page.providers)
+    group(tick.pairId)[linked ? "linked" : "regular"].push(tickId);
+  for (const { tick, positionId } of page.uses)
+    group(tick.pairId).rentals.push(positionId);
+  return [...groups.values()];
+}
+
 export const enum TransactionStatus {
   Verifying = "verifying",
   ApprovingReset = "approving-reset",
@@ -116,24 +173,31 @@ export function actionData(action: EconomicAction): Hex {
       return encodeFunctionData({
         abi: protocolAbi,
         functionName: "createPair",
-        args: [action.tokenA, action.tokenB],
+        args: [
+          action.tokenA,
+          action.tokenB,
+          action.stepTicks,
+          BigInt(action.durationDays),
+        ],
       });
     case "createTick":
       return encodeFunctionData({
         abi: protocolAbi,
         functionName: "createTick",
-        args: [
-          action.pairId,
-          action.direction,
-          action.priceTick,
-          BigInt(action.durationDays),
-        ],
+        args: [action.pairId, action.direction, action.priceTick],
       });
     case "supply":
       return encodeFunctionData({
         abi: protocolAbi,
         functionName: "supply",
-        args: [action.tickId, action.amount, action.referrer ?? zeroAddress],
+        args: [
+          action.tickId,
+          action.amount,
+          action.linked ?? false,
+          action.minOwnershipOut ?? 0n,
+          action.deadline ?? maxUint256,
+          action.referrer ?? zeroAddress,
+        ],
       });
     case "withdraw":
       return encodeFunctionData({
@@ -142,7 +206,9 @@ export function actionData(action: EconomicAction): Hex {
         args: [
           action.tickId,
           action.amount,
-          action.minImmediateAssetOut,
+          action.linked ?? false,
+          action.minAssetOut,
+          action.minQuoteOut ?? 0n,
           action.deadline,
         ],
       });
@@ -150,7 +216,7 @@ export function actionData(action: EconomicAction): Hex {
       return encodeFunctionData({
         abi: protocolAbi,
         functionName: "collect",
-        args: [action.tickId],
+        args: [action.tickId, action.linked ?? false],
       });
     case "settle":
       return encodeFunctionData({
@@ -178,6 +244,7 @@ export function actionData(action: EconomicAction): Hex {
           action.tickId,
           action.amount,
           action.maxQuoteIn,
+          action.minAssetOut,
           action.deadline,
           action.referrer ?? zeroAddress,
         ],
@@ -186,7 +253,7 @@ export function actionData(action: EconomicAction): Hex {
       return encodeFunctionData({
         abi: protocolAbi,
         functionName: "repay",
-        args: [action.positionId, action.maxYieldAsset],
+        args: [action.positionId, action.amount, action.maxYieldAsset],
       });
     case "close":
       return encodeFunctionData({
@@ -203,14 +270,14 @@ function supplyIdentity(
   if (!action.initialize) return undefined;
   const identity = action.initialize;
   const tokens = canonicalPair(network, identity.tokenA, identity.tokenB);
-  const pairId = pairIdFor(identity.tokenA, identity.tokenB);
+  const pairId = pairIdFor(
+    identity.tokenA,
+    identity.tokenB,
+    TICK_SPACING,
+    identity.durationDays,
+  );
   if (
-    tickIdFor(
-      pairId,
-      identity.direction,
-      identity.priceTick,
-      identity.durationDays,
-    ) !== action.tickId
+    tickIdFor(pairId, identity.direction, identity.priceTick) !== action.tickId
   )
     throw new Error("Supply identity does not match the selected price level");
   return { pairId, asset: tokens[identity.direction] as Address };
@@ -218,16 +285,17 @@ function supplyIdentity(
 export class EthereumClient {
   readonly address: Address;
   readonly chainId: number;
+  readonly lens: Address;
   readonly runtimeCodeHash: Hex;
   private readonly activeWallets = new Set<string>();
-  // Only verified identities are cached. Liquidity is always freshly read.
-  readonly knownTicks = new Map<bigint, TickIdentity>();
   constructor(
     readonly publicClient: PublicClient,
     readonly network: EvmNetwork,
     verification?: { address: Address; runtimeCodeHash: Hex },
   ) {
-    const config = verification ?? deploymentFor(network);
+    const deployment = deploymentFor(network);
+    const config = verification ?? deployment;
+    this.lens = deployment.lens;
     this.address = config.address;
     this.runtimeCodeHash = config.runtimeCodeHash;
     this.chainId = getNetwork(network).chain.id;
@@ -248,12 +316,17 @@ export class EthereumClient {
         "Protocol runtime does not match the deployment manifest. Writes are disabled.",
       );
   }
-  getPair(a: Address, b: Address, blockNumber?: bigint) {
+  getPair(
+    a: Address,
+    b: Address,
+    durationDays: number | bigint = DEFAULT_DURATION,
+    blockNumber?: bigint,
+  ) {
     return this.publicClient.readContract({
       address: this.address,
       abi: protocolAbi,
       functionName: "getPair",
-      args: [a, b],
+      args: [a, b, TICK_SPACING, BigInt(durationDays)],
       blockNumber,
     });
   }
@@ -274,12 +347,17 @@ export class EthereumClient {
       blockNumber,
     });
   }
-  getEarnPosition(owner: Address, id: bigint, blockNumber?: bigint) {
+  getEarnPosition(
+    owner: Address,
+    id: bigint,
+    linked: boolean,
+    blockNumber?: bigint,
+  ) {
     return this.publicClient.readContract({
       address: this.address,
       abi: protocolAbi,
       functionName: "getEarnPosition",
-      args: [owner, id],
+      args: [owner, id, linked],
       blockNumber,
     });
   }
@@ -344,113 +422,199 @@ export class EthereumClient {
       listed: false,
     };
   }
+  quoteSwap(id: bigint, amount: bigint, blockNumber?: bigint) {
+    return this.publicClient.readContract({
+      address: this.lens,
+      abi: lensAbi,
+      functionName: "previewSwap",
+      args: [id, amount],
+      blockNumber,
+    });
+  }
+
+  quoteSupply(
+    id: bigint,
+    amount: bigint,
+    linked: boolean,
+    blockNumber?: bigint,
+  ) {
+    return this.publicClient.readContract({
+      address: this.lens,
+      abi: lensAbi,
+      functionName: "previewSupply",
+      args: [id, amount, linked],
+      blockNumber,
+    });
+  }
+
+  quoteWithdraw(
+    owner: Address,
+    id: bigint,
+    amount: bigint,
+    linked: boolean,
+    blockNumber?: bigint,
+  ) {
+    return this.publicClient.readContract({
+      address: this.lens,
+      abi: lensAbi,
+      functionName: "previewWithdraw",
+      args: [owner, id, amount, linked],
+      blockNumber,
+    });
+  }
+
+  quoteCollect(
+    owner: Address,
+    id: bigint,
+    linked: boolean,
+    blockNumber?: bigint,
+  ) {
+    return this.publicClient.readContract({
+      address: this.lens,
+      abi: lensAbi,
+      functionName: "previewCollect",
+      args: [owner, id, linked],
+      blockNumber,
+    });
+  }
+
+  getMarket(
+    pairId: bigint,
+    radius: number,
+    limit: number,
+    blockNumber?: bigint,
+  ) {
+    return this.publicClient.readContract({
+      address: this.lens,
+      abi: lensAbi,
+      functionName: "getMarket",
+      args: [pairId, radius, limit],
+      blockNumber,
+    });
+  }
+
   async discover(
     pairId: bigint,
     config: {
-      /** Optional explicit canonical window; does not restrict protocol grids. */
       canonicalTicks?: readonly number[];
+      includeEmpty?: boolean;
       baseTick?: number;
-      stepTicks?: number;
       radius?: number;
-      /** Defaults to weekly discovery. */
-      duration?: number;
-      /** Omit to read both sides. */
       direction?: TickIdentity["direction"];
-      /** Share a snapshot across multiple markets without another head read. */
       blockNumber?: bigint;
-      /** Stop discovery between RPC batches when the caller's selection changes. */
       signal?: AbortSignal;
     } = {},
   ): Promise<DiscoveryResult> {
     config.signal?.throwIfAborted();
     const radius = config.radius ?? DISCOVERY_DEFAULTS.radius;
+    const window =
+      config.canonicalTicks ??
+      (config.baseTick === undefined
+        ? undefined
+        : candidateLevels(config.baseTick, TICK_SPACING, radius));
     if (
-      config.canonicalTicks &&
-      (config.canonicalTicks.length > MAX_DISCOVERY_LEVELS ||
-        new Set(config.canonicalTicks).size !== config.canonicalTicks.length)
+      window &&
+      (window.length === 0 ||
+        window.length > MAX_DISCOVERY_LEVELS ||
+        new Set(window).size !== window.length ||
+        window.some(
+          (tick) =>
+            tick < MIN_TICK || tick > MAX_TICK || tick % TICK_SPACING !== 0,
+        ))
     )
       throw new Error("Invalid discovery window");
-    const identities = config.canonicalTicks
-      ? config.canonicalTicks.flatMap((tick) =>
-          tickCandidates(
-            pairId,
-            tick,
-            config.stepTicks ?? 1,
-            0,
-            config.duration,
-            config.direction,
-          ),
-        )
-      : tickCandidates(
-          pairId,
-          config.baseTick,
-          config.stepTicks,
-          radius,
-          config.duration,
-          config.direction,
-        );
     const blockNumber =
       config.blockNumber ?? (await this.publicClient.getBlockNumber());
-    const reads: DiscoveryRead[] = [];
-    for (let i = 0; i < identities.length; i += DISCOVERY_BATCH_SIZE) {
-      config.signal?.throwIfAborted();
-      const batch = identities.slice(i, i + DISCOVERY_BATCH_SIZE);
-      try {
-        const results = await this.publicClient.multicall({
-          contracts: batch.map((t) => ({
-            address: this.address,
-            abi: protocolAbi,
-            functionName: "getTick" as const,
-            args: [t.id] as const,
-          })),
-          allowFailure: true,
-          blockNumber,
-          batchSize: 0,
-        });
-        for (let j = 0; j < batch.length; j++) {
-          const identity = batch[j],
-            result = results[j];
-          if (result.status === "success") {
-            this.knownTicks.set(identity.id, identity);
-            reads.push({
-              identity,
-              status: "exists",
-              tick: { ...identity, state: result.result },
-            });
-          } else if (protocolErrorName(result.error) === "NotFound") {
-            reads.push({ identity, status: "missing" });
-          } else
-            reads.push({
-              identity,
-              status: "failed",
-              error: result.error.message,
-            });
+    const pair = await this.publicClient.readContract({
+      address: this.address,
+      abi: protocolAbi,
+      functionName: "pairs",
+      args: [pairId],
+      blockNumber,
+    });
+    const directions =
+      config.direction === undefined ? ([0, 1] as const) : [config.direction];
+    const sides = await Promise.all(
+      directions.map(async (direction) => {
+        const wanted = window?.map((t) => (direction === 0 ? t : -t));
+        const lower = wanted ? Math.min(...wanted) : MIN_TICK;
+        const upper = wanted ? Math.max(...wanted) : MAX_TICK;
+        const discovered: number[] = [];
+        if (!config.includeEmpty || !wanted) {
+          let cursor = lower;
+          while (cursor <= upper) {
+            config.signal?.throwIfAborted();
+            const [levels, next, hasMore] =
+              await this.publicClient.readContract({
+                address: this.lens,
+                abi: lensAbi,
+                functionName: "getTicks",
+                args: [pairId, direction, cursor, upper, MAX_LENS_LEVELS],
+                blockNumber,
+              });
+            discovered.push(...levels.map((level) => level.priceTick));
+            if (!hasMore) break;
+            cursor = next;
+          }
         }
-      } catch (error) {
-        for (const identity of batch)
-          reads.push({ identity, status: "failed", error: String(error) });
-      }
-    }
+        // Explicit grid levels include empty ticks so providers can still select them.
+        const prices =
+          config.includeEmpty && wanted
+            ? wanted
+            : discovered.filter((price) => !wanted || wanted.includes(price));
+        const reads: DiscoveryRead[] = [];
+        for (let i = 0; i < prices.length; i += MAX_LENS_LEVELS) {
+          config.signal?.throwIfAborted();
+          const batch = prices
+            .slice(i, i + MAX_LENS_LEVELS)
+            .map((priceTick) => ({
+              id: tickIdFor(pairId, direction, priceTick),
+              pairId,
+              direction,
+              priceTick,
+              durationDays: Number(pair[3]),
+            }));
+          const results = await this.publicClient.multicall({
+            contracts: batch.map(({ id }) => ({
+              address: this.address,
+              abi: protocolAbi,
+              functionName: "getTick" as const,
+              args: [id] as const,
+            })),
+            allowFailure: true,
+            blockNumber,
+          });
+          for (const [j, identity] of batch.entries()) {
+            const result = results[j];
+            if (result.status === "success")
+              reads.push({
+                identity,
+                status: "exists",
+                tick: { ...identity, state: result.result },
+              });
+            else if (protocolErrorName(result.error) === "NotFound")
+              reads.push({ identity, status: "missing" });
+            else
+              reads.push({
+                identity,
+                status: "failed",
+                error: result.error.message,
+              });
+          }
+        }
+        return reads;
+      }),
+    );
     config.signal?.throwIfAborted();
+    const reads = sides.flat();
     return {
       reads,
       blockNumber,
       radius,
-      complete: reads.every((r) => r.status !== "failed"),
+      complete: reads.every((read) => read.status !== "failed"),
     };
   }
-  async refreshKnownTicks(pairId: bigint): Promise<Tick[]> {
-    const identities = [...this.knownTicks.values()].filter(
-      (t) => t.pairId === pairId,
-    );
-    const blockNumber = await this.publicClient.getBlockNumber();
-    return Promise.all(
-      identities.map(async (t) => ({
-        ...t,
-        state: await this.getTick(t.id, blockNumber),
-      })),
-    );
-  }
+
   async portfolio(
     owner: Address,
     offset: number = PORTFOLIO_DEFAULTS.offset,
@@ -469,22 +633,13 @@ export class EthereumClient {
       atBlock ? { blockNumber: atBlock } : {},
     );
     const blockNumber = block.number;
-    const [earnIds, useIds] = await Promise.all([
-      this.publicClient.readContract({
-        address: this.address,
-        abi: protocolAbi,
-        functionName: "getEarnPositions",
-        args: [owner, BigInt(offset), BigInt(limit + 1)],
-        blockNumber,
-      }),
-      this.publicClient.readContract({
-        address: this.address,
-        abi: protocolAbi,
-        functionName: "getUsePositions",
-        args: [owner, BigInt(offset), BigInt(limit + 1)],
-        blockNumber,
-      }),
-    ]);
+    const page = await this.publicClient.readContract({
+      address: this.lens,
+      abi: lensAbi,
+      functionName: "getPortfolio",
+      args: [owner, BigInt(offset), limit],
+      blockNumber,
+    });
     // Share tick reads within this block-pinned page; viem batches the RPC calls.
     const ticks = new Map<bigint, ReturnType<EthereumClient["getTick"]>>();
     const readTick = (id: bigint) => {
@@ -497,23 +652,18 @@ export class EthereumClient {
     };
     const [providers, uses] = await Promise.all([
       Promise.all(
-        earnIds.slice(0, limit).map(async (tickId) => {
-          const [position, tick] = await Promise.all([
-            this.getEarnPosition(owner, tickId, blockNumber),
-            readTick(tickId),
-          ]);
-          return { tickId, position, tick };
-        }),
+        page.earn.map(async ({ provider, position }) => ({
+          ...provider,
+          position,
+          tick: await readTick(provider.tickId),
+        })),
       ),
       Promise.all(
-        useIds.slice(0, limit).map(async (positionId) => {
-          const position = await this.getUsePosition(positionId, blockNumber);
-          return {
-            positionId,
-            position,
-            tick: await readTick(position.tickId),
-          };
-        }),
+        page.terms.map(async ({ positionId, position }) => ({
+          positionId,
+          position,
+          tick: await readTick(position.tickId),
+        })),
       ),
     ]);
     // Enumeration is authoritative, including positions with only hidden fractional claims.
@@ -523,7 +673,7 @@ export class EthereumClient {
       blockNumber,
       timestamp: block.timestamp,
       offset,
-      hasMore: earnIds.length > limit || useIds.length > limit,
+      hasMore: page.hasMore,
     };
   }
   /** Only an explicit protocol NotFound proves absence; transport errors propagate. */
@@ -538,6 +688,7 @@ export class EthereumClient {
       const pair = await this.getPair(
         identity.tokenA,
         identity.tokenB,
+        identity.durationDays,
         blockNumber,
       );
       if (!pair[3]) {
@@ -546,28 +697,33 @@ export class EthereumClient {
             kind: "createPair",
             tokenA: identity.tokenA,
             tokenB: identity.tokenB,
-          }),
-        );
-      }
-      let exists = false;
-      if (pair[3]) {
-        try {
-          await this.getTick(action.tickId, blockNumber);
-          exists = true;
-        } catch (error) {
-          if (protocolErrorName(error) !== "NotFound") throw error;
-        }
-      }
-      if (!exists)
-        calls.push(
-          actionData({
-            kind: "createTick",
-            pairId,
-            direction: identity.direction,
-            priceTick: identity.priceTick,
+            stepTicks: TICK_SPACING,
             durationDays: identity.durationDays,
           }),
         );
+      }
+      const levels = [{ id: action.tickId, ...identity }];
+      if (action.linked) {
+        const opposite = linkedCounterpart(
+          pairId,
+          identity.direction,
+          identity.priceTick,
+        );
+        levels.push({ ...identity, ...opposite });
+      }
+      for (const { id, direction, priceTick } of levels) {
+        if (pair[3]) {
+          try {
+            await this.getTick(id, blockNumber);
+            continue;
+          } catch (error) {
+            if (protocolErrorName(error) !== "NotFound") throw error;
+          }
+        }
+        calls.push(
+          actionData({ kind: "createTick", pairId, direction, priceTick }),
+        );
+      }
     }
     calls.push(actionData(action));
     return { calls };
@@ -612,11 +768,18 @@ export class EthereumClient {
       };
     if (action.kind === "use" || action.kind === "swap") {
       const tick = await this.getTick(action.tickId, atBlock?.number);
-      const [quote] = await this.quoteUse(
-        action.tickId,
-        action.amount,
-        atBlock?.number,
-      );
+      const quote =
+        action.kind === "use"
+          ? (
+              await this.quoteUse(action.tickId, action.amount, atBlock?.number)
+            )[0]
+          : (
+              await this.quoteSwap(
+                action.tickId,
+                action.amount,
+                atBlock?.number,
+              )
+            )[0].quoteIn;
       return {
         token: tick.quote,
         amount: quote,
@@ -628,14 +791,16 @@ export class EthereumClient {
       const p = await this.getUsePosition(action.positionId, block.number);
       if (block.timestamp >= p.maturity)
         throw new Error("Position has matured. Refresh and review Close.");
-      const elapsed =
-        block.timestamp > p.openedAt ? block.timestamp - p.openedAt : 1n;
-      const term = p.maturity - p.openedAt;
-      const accruedYield = (p.fullTermYieldAsset * elapsed + term - 1n) / term;
+      const amount =
+        action.amount < p.assetAmount ? action.amount : p.assetAmount;
+      const accruedYield =
+        amount === p.assetAmount
+          ? p.remainingYieldAsset
+          : accruedRepayYield(p, amount, block.timestamp);
       return {
         token: (await this.getTick(p.tickId, block.number)).asset,
-        amount: p.assetAmount + accruedYield,
-        allowanceAmount: p.assetAmount + action.maxYieldAsset,
+        amount: amount + accruedYield,
+        allowanceAmount: amount + action.maxYieldAsset,
       };
     }
     return undefined;
@@ -657,6 +822,56 @@ export class EthereumClient {
         return this.simulatePreview(action, account, options);
       throw error;
     }
+  }
+
+  async prepareGrid(
+    levels: readonly (Extract<EconomicAction, { kind: "supply" }> & {
+      initialize: NonNullable<
+        Extract<EconomicAction, { kind: "supply" }>["initialize"]
+      >;
+    })[],
+    account: Address,
+  ) {
+    if (levels.length < 2 || levels.length > 16)
+      throw new Error("A grid must contain 2–16 levels");
+    const [, block] = await Promise.all([
+      this.verifyDeployment(),
+      this.publicClient.getBlock(),
+    ]);
+    const first = supplyIdentity(levels[0], this.network)!;
+    const mode = levels[0].linked ?? false;
+    const seen = new Set<bigint>();
+    const setup = new Set<Hex>();
+    const supplies: Hex[] = [];
+    let amount = 0n;
+    for (const level of levels) {
+      const current = supplyIdentity(level, this.network)!;
+      if (
+        current.pairId !== first.pairId ||
+        current.asset !== first.asset ||
+        (level.linked ?? false) !== mode ||
+        seen.has(level.tickId) ||
+        level.amount <= 0n ||
+        level.amount > MAX_AMOUNT
+      )
+        throw new Error(
+          "Grid levels must be unique and share a pair, asset and liquidity mode",
+        );
+      seen.add(level.tickId);
+      amount += level.amount;
+      const { calls } = await this.transactionPlan(level, block.number);
+      calls.slice(0, -1).forEach((call) => setup.add(call));
+      supplies.push(calls.at(-1)!);
+    }
+    const plan = { calls: [...setup, ...supplies] };
+    const input = { token: first.asset, amount, allowanceAmount: amount };
+    return {
+      plan,
+      input,
+      walletCalls: await this.walletCalls(plan, account, block, input, false),
+      blockNumber: block.number,
+      timestamp: block.timestamp,
+    };
   }
 
   async prepareWalletCalls(action: EconomicAction, account: Address) {
@@ -705,12 +920,7 @@ export class EthereumClient {
       tickId = (await this.getUsePosition(action.positionId, blockNumber))
         .tickId;
     if (action.kind === "createTick")
-      tickId = tickIdFor(
-        action.pairId,
-        action.direction,
-        action.priceTick,
-        action.durationDays,
-      );
+      tickId = tickIdFor(action.pairId, action.direction, action.priceTick);
     if (
       action.kind === "supply" ||
       action.kind === "withdraw" ||
@@ -721,23 +931,33 @@ export class EthereumClient {
         encodeFunctionData({
           abi: protocolAbi,
           functionName: "getEarnPosition",
-          args: [account, action.tickId],
+          args: [account, action.tickId, action.linked ?? false],
         }),
       );
     }
+    let readPositionId: bigint | undefined;
     if (action.kind === "use") {
-      const id = await this.publicClient.readContract({
+      readPositionId = await this.publicClient.readContract({
         address: this.address,
         abi: protocolAbi,
         functionName: "nextPositionId",
         blockNumber,
       });
+    } else if (action.kind === "repay") {
+      const position = await this.getUsePosition(
+        action.positionId,
+        blockNumber,
+      );
+      if (action.amount < position.assetAmount)
+        readPositionId = action.positionId;
+    }
+    if (readPositionId !== undefined) {
       includePosition = true;
       calls.push(
         encodeFunctionData({
           abi: protocolAbi,
           functionName: "getPosition",
-          args: [id],
+          args: [readPositionId],
         }),
       );
     }
@@ -862,16 +1082,8 @@ export class EthereumClient {
           data: result[plan.calls.length - 1],
         });
         break;
-      case "close":
-        preview.close = decodeFunctionResult({
-          abi: protocolAbi,
-          functionName: "close",
-          data: result[plan.calls.length - 1],
-        });
-        break;
     }
-    if (preview.repay && preview.input)
-      preview.input.amount = preview.repay.totalAssetIn;
+    if (preview.repay && preview.input) preview.input.amount = preview.repay[0];
     return preview;
   }
   async assertWallet(wallet: WalletClient, account: Address) {
@@ -1014,7 +1226,10 @@ export class EthereumClient {
           account,
         });
         await this.assertWallet(wallet, account);
-        const hash = await wallet.writeContract(request);
+        const hash = await wallet.writeContract({
+          ...request,
+          dataSuffix: DATA_SUFFIX[this.chainId],
+        });
         onStatus?.(TransactionStatus.Submitted, hash);
         const receipt = await this.waitForReceipt(hash, wallet, onStatus);
         minBlock = receipt.blockNumber;
@@ -1139,7 +1354,10 @@ export class EthereumClient {
           );
         hash = batch.receipts[0].transactionHash;
       } else {
-        hash = await wallet.writeContract(request!);
+        hash = await wallet.writeContract({
+          ...request!,
+          dataSuffix: DATA_SUFFIX[this.chainId],
+        });
         onStatus?.(TransactionStatus.Submitted, hash);
       }
       const receipt = await this.waitForReceipt(hash, wallet, onStatus);
@@ -1166,17 +1384,7 @@ export class EthereumClient {
       logs,
       eventName: "TickCreated",
     })[0];
-    if (created) {
-      result.tickId = created.args.tickId;
-      const identity = {
-        id: created.args.tickId,
-        pairId: created.args.pairId,
-        direction: created.args.direction as 0 | 1,
-        priceTick: created.args.priceTick,
-        durationDays: Number(created.args.durationDays) as Duration,
-      };
-      this.knownTicks.set(identity.id, identity);
-    }
+    if (created) result.tickId = created.args.tickId;
     const pair = parseEventLogs({
       abi: protocolAbi,
       logs,

@@ -1,27 +1,6 @@
 [
   {
-    "inputs": [
-      {
-        "internalType": "address",
-        "name": "yld",
-        "type": "address"
-      },
-      {
-        "internalType": "address",
-        "name": "morpho",
-        "type": "address"
-      },
-      {
-        "internalType": "address",
-        "name": "router",
-        "type": "address"
-      },
-      {
-        "internalType": "address",
-        "name": "permit2",
-        "type": "address"
-      }
-    ],
+    "inputs": [],
     "stateMutability": "nonpayable",
     "type": "constructor"
   },
@@ -54,6 +33,11 @@
   {
     "inputs": [],
     "name": "Unauthorized",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "UnsupportedChain",
     "type": "error"
   },
   {
@@ -286,7 +270,7 @@
             "type": "bytes"
           }
         ],
-        "internalType": "struct YieldResolver.Execution[]",
+        "internalType": "struct YieldResolverBase.Execution[]",
         "name": "orders",
         "type": "tuple[]"
       },
@@ -347,7 +331,7 @@
             "type": "bytes"
           }
         ],
-        "internalType": "struct YieldResolver.Execution",
+        "internalType": "struct YieldResolverBase.Execution",
         "name": "order",
         "type": "tuple"
       },

@@ -1,4 +1,5 @@
 "use client";
+import { UNIT } from "@yld-cx/sdk";
 import { Badge } from "@yld-cx/ui/components/ui/badge";
 import { Card, CardContent } from "@yld-cx/ui/components/ui/card";
 import { Button } from "@yld-cx/ui/components/ui/button";
@@ -188,7 +189,11 @@ export function YieldBook({
                 selection.kind === "tick" &&
                 selection.canonicalTick === canonicalTick;
               const available = level.state?.availableSupply ?? 0n,
-                inUse = level.state?.activeWorking ?? 0n;
+                inUse = level.state
+                  ? (level.state.workingSupply * UNIT -
+                      level.state.exitWorkingX36) /
+                    UNIT
+                  : 0n;
               const utilization =
                 available + inUse > 0n
                   ? Number((inUse * 10000n) / (available + inUse)) / 100

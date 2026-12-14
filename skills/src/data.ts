@@ -1,3 +1,4 @@
+import { PROTOCOL_DATA_PATH } from "@yld-cx/sdk/endpoints";
 import { networkChainIds } from "@yld-cx/sdk/ethereum";
 import { boundedJson } from "@yld-cx/sdk/uniswap";
 import { isAddress, type Address } from "viem";
@@ -46,7 +47,7 @@ export const dataInputs = {
     tickId: uint.optional(),
     positionId: uint.optional(),
     pairId: uint.optional(),
-    supplier: address.optional(),
+    owner: address.optional(),
     user: address.optional(),
     taker: address.optional(),
     referrer: address.optional(),
@@ -123,7 +124,7 @@ export function dataOperations({
       string | number | readonly (string | number)[] | undefined
     >,
   ) {
-    const url = new URL(`/${name}`, dataOrigin);
+    const url = new URL(`${name === "tokens" ? "" : PROTOCOL_DATA_PATH}/${name}`, dataOrigin);
     url.search = dataQuery(input).toString();
     const response = await dataFetch(
       new Request(url, {

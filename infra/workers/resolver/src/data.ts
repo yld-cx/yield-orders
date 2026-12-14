@@ -1,3 +1,4 @@
+import { PROTOCOL_DATA_PATH } from "@yld-cx/sdk/endpoints";
 import { boundedJson } from "@yld-cx/sdk/uniswap";
 import { dataQuery } from "../../../../skills/src/data-query.ts";
 import type { Env } from "./shared.ts";
@@ -12,7 +13,10 @@ export async function readData(
 ) {
   if (!env.DATA || !env.DATA_ORIGIN)
     throw new Error("Data Worker binding unavailable");
-  const url = new URL(path, env.DATA_ORIGIN);
+  const url = new URL(
+    path === "/ticks" ? `${PROTOCOL_DATA_PATH}${path}` : path,
+    env.DATA_ORIGIN,
+  );
   url.search = dataQuery(input).toString();
   deadline.throwIfAborted();
   subrequests.charge();

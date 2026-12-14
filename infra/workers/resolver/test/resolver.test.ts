@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { isAddress, type Address, type PublicClient } from "viem";
 import { getNetwork } from "@yld-cx/sdk/ethereum";
-import manifest from "@yld-cx/ethereum-protocol/deployments/resolver.json" with { type: "json" };
+import { resolverDeployments as manifest } from "@yld-cx/sdk/ethereum";
 import { chainConfig } from "../src/config.ts";
 import {
   quotePrincipal,
@@ -92,8 +92,8 @@ test("live execution requires a valid signing key before contacting RPC", async 
   const saved = structuredClone(config);
   t.after(() => Object.assign(config, saved));
   Object.assign(config, {
-    resolver: A,
-    resolverCodeHash: `0x${"a".repeat(64)}`,
+    deploymentBlock: 1,
+    runtimeCodeHash: `0x${"a".repeat(64)}`,
   });
   const env = { DRY_RUN: "false" } as Env;
   await assert.rejects(

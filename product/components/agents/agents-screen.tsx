@@ -1,5 +1,9 @@
 "use client";
 
+import {
+  configureWalletClient,
+  rawTransactionData,
+} from "@yld-cx/sdk/ethereum";
 import { useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useConnection, useWalletClient } from "wagmi";
@@ -28,6 +32,7 @@ import {
   readSafeAgentSigner,
   safeDeployment,
   safeEntryPointDeposit,
+  safeNativeDeposit,
   safeFactoryAbi,
   safeOwnerChange,
   safeOwnerExecution,
@@ -467,7 +472,10 @@ function WalletAction({
   const rpc = sdk.publicClient;
   const { chain } = network;
   const { connector } = useConnection();
-  const wallet = useWalletClient({ chainId: chain.id });
+  const wallet = useWalletClient({
+    chainId: chain.id,
+    query: { select: configureWalletClient },
+  });
   const [amount, setAmount] = useState("");
   const [asset, setAsset] = useState("");
   const [fundingAsset, setFundingAsset] = useState<
@@ -512,7 +520,12 @@ function WalletAction({
         return;
       }
       const client = wallet.data;
-      if (!client || !isAddressEqual(client.account.address, main))
+      const walletAccount = client?.account;
+      if (
+        !client ||
+        !walletAccount ||
+        !isAddressEqual(walletAccount.address, main)
+      )
         throw new Error("Reconnect the wallet that owns this Agent Wallet");
       if ((await client.getChainId()) !== chain.id)
         throw new Error(`Switch your connected wallet to ${network.name}`);
@@ -521,10 +534,14 @@ function WalletAction({
         onConfirmed: (receipt: TransactionReceipt) => void | Promise<void>,
         ownerExecution = false,
       ) => {
-        const simulation = await rpc.call({ account: main, ...call });
+        const simulation = await rpc.call({
+          account: main,
+          ...call,
+          data: rawTransactionData(chain.id, call.data),
+        });
         if (ownerExecution) assertSafeExecutionResult(simulation.data);
         const tx = await client.sendTransaction({
-          account: client.account,
+          account: walletAccount,
           chain,
           ...call,
         });
@@ -630,7 +647,9 @@ function WalletAction({
         const transfer = fromEntryPoint
           ? safeWithdrawDeposit(main, raw)
           : native
-            ? { to: destination, value: raw, data: "0x" as const }
+            ? action === "Deposit"
+              ? safeNativeDeposit(chain.id, destination, raw)
+              : { to: destination, value: raw, data: "0x" as const }
             : {
                 to: asset as Address,
                 value: 0n,

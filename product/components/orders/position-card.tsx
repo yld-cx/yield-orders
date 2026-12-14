@@ -1,6 +1,7 @@
 "use client";
 import {
   PERCENT_SCALE,
+  UNIT,
   WITHDRAW_PERCENTAGES,
   TRANSACTION_DEFAULTS,
 } from "@yld-cx/sdk";
@@ -17,6 +18,9 @@ import type {
 } from "@yld-cx/sdk";
 import {
   getNetwork,
+  wideValue,
+  tokenAmount,
+  accruedRepayYield,
   explainError,
   type NetworkSlug,
 } from "@yld-cx/sdk/ethereum";
@@ -29,7 +33,8 @@ import { priceText, tickPrice } from "@/lib/market-values";
 import { Metric, Message } from "@/components/forms/financial-fields";
 import LoadingScreen from "@/components/layout/loading-screen";
 import { TransactionFlow } from "@/components/transactions/transaction-flow";
-import { Progress } from "@yld-cx/ui/components/ui/progress";
+import { maxUint256 } from "viem";
+import { useQuery } from "@tanstack/react-query";
 import { Button } from "@yld-cx/ui/components/ui/button";
 
 function PositionCardLayout({
@@ -134,11 +139,13 @@ function PositionLoading() {
 export function ProviderCard({
   network,
   tickId,
+  linked,
   position,
   tick,
 }: {
   network: NetworkSlug;
   tickId: bigint;
+  linked: boolean;
   position: ProviderPosition;
   tick: TickState;
 }) {
@@ -146,6 +153,19 @@ export function ProviderCard({
     quoteQuery = useToken(network, tick.quote),
     account = useConnection();
   const [percent, setPercent] = useState<number>(PERCENT_SCALE);
+  const collection = useQuery({
+    queryKey: [
+      "collect",
+      network,
+      account.address,
+      tickId.toString(),
+      linked,
+      position.timestamp.toString(),
+    ],
+    queryFn: () =>
+      getSdk(network).quoteCollect(account.address!, tickId, linked),
+    enabled: !!account.address,
+  });
   if (assetQuery.isError || quoteQuery.isError)
     return (
       <Message error>
@@ -154,29 +174,23 @@ export function ProviderCard({
     );
   if (!assetQuery.data || !quoteQuery.data) return <PositionLoading />;
   const asset = assetQuery.data,
-    quote = quoteQuery.data,
-    a = (n: bigint) => `${amountText(n, asset.decimals)} ${asset.symbol}`,
-    q = (n: bigint) => `${amountText(n, quote.decimals)} ${quote.symbol}`,
-    exactAsset = (n: bigint) =>
-      `${amountText(n, asset.decimals, asset.decimals)} ${asset.symbol}`,
-    exactYield = (n: bigint) =>
-      withYieldSign(n, exactAsset(n), YIELD_SIGN.earned),
-    exactQuote = (n: bigint) =>
-      `${amountText(n, quote.decimals, quote.decimals)} ${quote.symbol}`;
-  const totalYield =
-      position.outstandingActiveYieldAsset + position.outstandingExitYieldAsset,
-    collectibleYield =
-      position.claimableActiveYieldAsset + position.claimableExitYieldAsset,
-    collectibleQuote =
-      position.claimableActiveQuote + position.claimableExitQuote,
-    selectedAmount =
-      (position.activePrincipal * BigInt(percent)) / BigInt(PERCENT_SCALE),
-    hasCollectible =
-      collectibleYield + position.claimableExitAsset + collectibleQuote > 0n,
-    // Collect also advances automatic settlement, including fractional positions.
-    canResolve =
-      tick.workingSupply > 0n &&
-      (position.activePrincipalX36 > 0n || position.exitPrincipalX36 > 0n);
+    quote = quoteQuery.data;
+  const a = (n: bigint) => `${amountText(n, asset.decimals)} ${asset.symbol}`;
+  const q = (n: bigint) => `${amountText(n, quote.decimals)} ${quote.symbol}`;
+  const [leg, opposite] = position.legs;
+  const principal = leg?.principalX36 ?? 0n;
+  const active = tick.regularPrincipalX36 + tick.linkedPrincipalX36;
+  const available = active ? (principal * tick.availableX36) / active : 0n;
+  const ownership = linked ? position.shares : principal / UNIT;
+  const selectedAmount =
+    percent === PERCENT_SCALE
+      ? ownership || principal
+      : (ownership * BigInt(percent)) / BigInt(PERCENT_SCALE);
+  const [collectAsset, collectQuote, pending] = collection.data ?? [
+    0n,
+    0n,
+    false,
+  ];
   return (
     <PositionCardLayout
       network={network}
@@ -185,24 +199,13 @@ export function ProviderCard({
       quote={quote}
       metrics={
         <>
-          <Metric label="Available">{a(position.activeAvailable)}</Metric>
-          <Metric label="In Use">{a(position.activeWorking)}</Metric>
-          <Metric label="Resolving">{a(position.resolvingPrincipal)}</Metric>
+          <Metric label="Available">{a(available / UNIT)}</Metric>
+          <Metric label="In Use">{a((principal - available) / UNIT)}</Metric>
+          <Metric label="Resolving">
+            {a((leg?.exitPrincipalX36 ?? 0n) / UNIT)}
+          </Metric>
           <Metric label="Collectible">
-            <span className="block">
-              {withYieldSign(
-                collectibleYield,
-                a(collectibleYield),
-                YIELD_SIGN.earned,
-              )}{" "}
-              Yield
-            </span>
-            <span className="block">{q(collectibleQuote)} proceeds</span>
-            {position.claimableExitAsset > 0n && (
-              <span className="block">
-                {a(position.claimableExitAsset)} principal
-              </span>
-            )}
+            {a(collectAsset)} · {q(collectQuote)}
           </Metric>
         </>
       }
@@ -234,24 +237,36 @@ export function ProviderCard({
             quote={quote}
             disabled={selectedAmount === 0n}
             prepare={async () => {
-              const sdk = getSdk(network),
-                current = await sdk.getEarnPosition(account.address!, tickId),
-                amount =
-                  (current.activePrincipal * BigInt(percent)) /
-                  BigInt(PERCENT_SCALE);
+              const sdk = getSdk(network);
+              const block = await sdk.publicClient.getBlock();
+              const current = await sdk.getEarnPosition(
+                account.address!,
+                tickId,
+                linked,
+                block.number,
+              );
+              const units = linked
+                ? current.shares
+                : (current.legs[0]?.principalX36 ?? 0n) / UNIT;
+              const hasPrincipal = linked
+                ? current.shares > 0n
+                : (current.legs[0]?.principalX36 ?? 0n) > 0n;
+              const amount =
+                percent === PERCENT_SCALE && hasPrincipal
+                  ? maxUint256
+                  : (units * BigInt(percent)) / BigInt(PERCENT_SCALE);
               if (amount === 0n)
                 throw new Error(
                   "No transferable principal for this percentage",
                 );
-              const deadline =
-                (await sdk.publicClient.getBlock()).timestamp +
-                TRANSACTION_DEFAULTS.deadlineSeconds;
               return {
                 kind: "withdraw",
                 tickId,
                 amount,
-                minImmediateAssetOut: 0n,
-                deadline,
+                linked,
+                minAssetOut: 0n,
+                deadline:
+                  block.timestamp + TRANSACTION_DEFAULTS.deadlineSeconds,
               };
             }}
           />
@@ -261,72 +276,58 @@ export function ProviderCard({
             label="Preview Collect"
             asset={asset}
             quote={quote}
-            disabled={!hasCollectible && !canResolve}
-            prepare={async () => ({ kind: "collect", tickId })}
+            disabled={
+              collection.isSuccess &&
+              collectAsset === 0n &&
+              collectQuote === 0n &&
+              !pending
+            }
+            prepare={async () => ({ kind: "collect", tickId, linked })}
             validatePreview={async (preview) => {
               if (
                 !preview.collect ||
-                preview.collect.totalAssetOut > 0n ||
-                preview.collect.totalQuoteOut > 0n
+                preview.collect.some((amount) => amount > 0n)
               )
                 return;
-              // A zero-output Collect is useful only if it advances the settlement cursor.
-              const before = await getSdk(network).getTick(
-                tickId,
-                preview.blockNumber,
-              );
+              const sdk = getSdk(network);
+              const before = await sdk.getTick(tickId, preview.blockNumber);
+              if (preview.tick?.settleCursor !== before.settleCursor) return;
               if (
-                !preview.tick ||
-                preview.tick.settleCursor === before.settleCursor
+                linked &&
+                (
+                  await sdk.quoteCollect(
+                    preview.account,
+                    tickId,
+                    true,
+                    preview.blockNumber,
+                  )
+                )[2]
               )
-                throw new Error(
-                  "Nothing to collect yet. Wait for Yield to vest or liquidity to resolve.",
-                );
+                return;
+              throw new Error(
+                "Nothing to collect yet. Wait for Yield to vest or liquidity to resolve.",
+              );
             }}
           />
         </>
       }
     >
+      <Metric label="Liquidity mode">{linked ? "Linked" : "Regular"}</Metric>
       <Metric label="Active Asset">
-        {exactAsset(position.activePrincipal)}
+        {amountText(principal / UNIT, asset.decimals, asset.decimals)}{" "}
+        {asset.symbol}
       </Metric>
-      <Metric label="Available Asset">
-        {exactAsset(position.activeAvailable)}
-      </Metric>
-      <Metric label="In Use Asset">{exactAsset(position.activeWorking)}</Metric>
-      <Metric label="Resolving Asset">
-        {exactAsset(position.resolvingPrincipal)}
-      </Metric>
-      {totalYield > 0n && (
-        <>
-          <Metric label="Outstanding Yield">{exactYield(totalYield)}</Metric>
-          <Metric label="Collectible Yield">
-            {exactYield(collectibleYield)}
-          </Metric>
-          <Metric label="Unvested Yield">
-            {exactYield(totalYield - collectibleYield)}
-          </Metric>
-          <Metric label="Fully collectible at">
-            {timestampText(
-              position.timestamp + position.vestingDurationSeconds,
-            )}
-          </Metric>
-          <div className="py-2 sm:col-span-2">
-            <Progress
-              aria-label="Yield vesting progress"
-              max={Number(position.vestingDurationSeconds) || 1}
-              value={Number(position.vestingElapsedSeconds)}
-            />
-          </div>
-        </>
+      {opposite && (
+        <Metric label="Active Quote">{q(opposite.principalX36 / UNIT)}</Metric>
       )}
-      {position.claimableExitAsset > 0n && (
-        <Metric label="Collectible principal">
-          {exactAsset(position.claimableExitAsset)}
+      {leg && (
+        <Metric label="Outstanding Yield">
+          {a(
+            (wideValue(leg.outstandingYield) +
+              wideValue(leg.exitClaimsX36.yield)) /
+              UNIT,
+          )}
         </Metric>
-      )}
-      {collectibleQuote > 0n && (
-        <Metric label="Quote proceeds">{exactQuote(collectibleQuote)}</Metric>
       )}
     </PositionCardLayout>
   );
@@ -348,6 +349,7 @@ export function UseCard({
   const assetQuery = useToken(network, tick.asset),
     quoteQuery = useToken(network, tick.quote),
     mature = timestamp >= position.maturity;
+  const [repayAmount, setRepayAmount] = useState("");
   if (assetQuery.isError || quoteQuery.isError)
     return (
       <Message error>
@@ -360,13 +362,7 @@ export function UseCard({
     a = (n: bigint) => `${amountText(n, asset.decimals)} ${asset.symbol}`,
     rentalYield = (n: bigint) =>
       withYieldSign(n, a(n), mature ? undefined : YIELD_SIGN.paid),
-    term = position.maturity - position.openedAt,
-    elapsed =
-      timestamp > position.openedAt ? timestamp - position.openedAt : 1n,
-    // YieldMath.accruedRepayYield: ceil(fullTermYield * max(1, elapsed) / term).
-    accrued = mature
-      ? position.fullTermYieldAsset
-      : (position.fullTermYieldAsset * elapsed + term - 1n) / term,
+    accrued = position.remainingYieldAsset,
     remaining = position.maturity - timestamp;
   return (
     <PositionCardLayout
@@ -393,23 +389,51 @@ export function UseCard({
         </>
       }
       actions={
-        <TransactionFlow
-          key={`${positionId}/${mature}`}
-          network={network}
-          showNetworkGuard={false}
-          label={mature ? "Preview Close" : "Preview Repay"}
-          asset={asset}
-          quote={quote}
-          prepare={async () =>
-            mature
-              ? { kind: "close", positionId }
-              : {
+        <>
+          {!mature && (
+            <label className="text-sm">
+              Asset to repay
+              <input
+                className="ml-2 w-28 rounded border px-2 py-1"
+                inputMode="decimal"
+                placeholder="Full balance"
+                value={repayAmount}
+                onChange={(event) => setRepayAmount(event.target.value)}
+              />
+            </label>
+          )}
+          <TransactionFlow
+            key={`${positionId}/${mature}/${repayAmount}`}
+            network={network}
+            showNetworkGuard={false}
+            label={mature ? "Preview Close" : "Preview Repay"}
+            asset={asset}
+            quote={quote}
+            prepare={async () => {
+              if (mature) return { kind: "close", positionId };
+              if (!repayAmount)
+                return {
                   kind: "repay",
                   positionId,
+                  amount: maxUint256,
                   maxYieldAsset: position.fullTermYieldAsset,
-                }
-          }
-        />
+                };
+              const amount = tokenAmount(repayAmount, asset.decimals);
+              if (amount > position.assetAmount)
+                throw new Error("Amount exceeds remaining rental principal");
+              return {
+                kind: "repay",
+                positionId,
+                amount,
+                maxYieldAsset: accruedRepayYield(
+                  position,
+                  amount,
+                  position.maturity,
+                ),
+              };
+            }}
+          />
+        </>
       }
     >
       <Metric label="Full-term Yield">

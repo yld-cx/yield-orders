@@ -1,3 +1,4 @@
+import { viemNetworkConfig } from "@yld-cx/sdk/ethereum";
 import {
   createPublicClient,
   encodeFunctionData,
@@ -12,7 +13,14 @@ import {
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { estimateL1Fee } from "viem/op-stack";
-import { deploymentFor, getNetwork, protocolAbi } from "@yld-cx/sdk/ethereum";
+import {
+  deploymentFor,
+  getNetwork,
+  protocolAbi,
+  rawTransactionData,
+  resolverDeploymentFor,
+  swapAssetOut,
+} from "@yld-cx/sdk/ethereum";
 import {
   createRpcFallbackTransport,
   createRpcHttpTransport,
@@ -27,8 +35,6 @@ import {
   type SwapPriceResult,
 } from "@yld-cx/sdk/uniswap";
 
-import manifest from "@yld-cx/ethereum-protocol/deployments/resolver.json" with { type: "json" };
-import core from "@yld-cx/ethereum-protocol/deployments/config.json" with { type: "json" };
 import { chainConfig, LIMITS } from "./config.ts";
 import { rpcUrls, rpcErrorDetails, type NetworkName } from "../../rpc.ts";
 import {
@@ -46,13 +52,6 @@ import { Quotes } from "./quotes.ts";
 import { abi, simulate } from "./simulate.ts";
 import { errorKind, log, setting, type Candidate, type Env } from "./shared.ts";
 
-interface Deployment {
-  morpho: Address;
-  permit2: Address;
-  router: Address;
-  resolver: Address | null;
-  resolverCodeHash: Hex | null;
-}
 export function netPositive(gross: bigint, gas: bigint, threshold = 0n) {
   return gross - gas > threshold;
 }
@@ -71,26 +70,18 @@ export async function resolveChain(
   stage("configuration");
   const network = getNetwork(slug),
     chainId = network.chain.id as SwapChain;
-  const config = manifest.chains[
-    String(chainId) as keyof typeof manifest.chains
-  ] as Deployment;
-  if (
-    config.router.toLowerCase() !== swapNetwork(chainId).router.toLowerCase() ||
-    config.permit2.toLowerCase() !== swapNetwork(chainId).permit2.toLowerCase()
-  )
-    throw new Error("Uniswap configuration mismatch");
-  const dryRun = env.DRY_RUN !== "false";
-  if (!config.resolver) {
+  const config = resolverDeploymentFor(chainId);
+  if (!config) {
     log({ type: "resolver_gated", chainId });
     return;
   }
-  if (!config.resolverCodeHash) throw new Error("Resolver code hash missing");
+  const dryRun = env.DRY_RUN !== "false";
   const signer = env.RESOLVER_SIGNING_KEY
     ? privateKeyToAccount(env.RESOLVER_SIGNING_KEY)
     : undefined;
   if (!dryRun && !signer) throw new Error("Resolver signing key missing");
   const bot = signer?.address ?? "0x000000000000000000000000000000000000dEaD";
-  const beneficiary = address(core.feeTo);
+  const beneficiary = address(deploymentFor(network.id).feeTo);
   const assets = chainConfig[chainId];
   const {
     accountingToken: accounting,
@@ -122,7 +113,7 @@ export async function resolveChain(
     });
   const client = (dependencies.client ??
     createPublicClient({
-      chain: network.chain,
+      ...viemNetworkConfig(network.chain),
       transport: rpcTransport(subrequests.fetch),
     })) as PublicClient;
   stage("rpc_chain_check");
@@ -133,7 +124,7 @@ export async function resolveChain(
   const submissionClient =
     !dryRun && signer
       ? (createPublicClient({
-          chain: network.chain,
+          ...viemNetworkConfig(network.chain),
           transport: createRpcHttpTransport(http, urls[0]!, {
             signal,
             fetchFn: subrequests.fetch,
@@ -508,8 +499,8 @@ export async function resolveChain(
         const direct =
           flashBalance(tick.quote) >= cost
             ? ([tick.quote, cost] as const)
-            : flashBalance(tick.asset) >= amount
-              ? ([tick.asset, amount] as const)
+            : flashBalance(tick.asset) >= swapAssetOut(amount)
+              ? ([tick.asset, swapAssetOut(amount)] as const)
               : undefined;
         const funding: (readonly [Address, bigint])[] = direct ? [direct] : [];
         if (!direct)
@@ -561,7 +552,7 @@ export async function resolveChain(
                     chain: network.chain,
                     account: bot,
                     to: config.resolver,
-                    data: candidateData,
+                    data: rawTransactionData(chainId, candidateData),
                   })
                 : 0n;
             const nativeCost =
@@ -616,11 +607,14 @@ export async function resolveChain(
     beneficiary,
     orders,
   );
-  const data = encodeFunctionData({
-    abi,
-    functionName: "execute",
-    args: final.args,
-  });
+  const data = rawTransactionData(
+    chainId,
+    encodeFunctionData({
+      abi,
+      functionName: "execute",
+      args: final.args,
+    }),
+  );
   stage("profitability");
   const fees = await client.estimateFeesPerGas();
   const gas = final.gas;

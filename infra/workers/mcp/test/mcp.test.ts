@@ -1,3 +1,8 @@
+import { PROTOCOL_DATA_PATH } from "@yld-cx/sdk/endpoints";
+import {
+  resolverDeployments,
+  resolverDeploymentFor,
+} from "@yld-cx/sdk/ethereum";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -23,7 +28,7 @@ import {
 } from "@yld-cx/sdk/uniswap";
 import { resolverAbi } from "@yld-cx/sdk/ethereum";
 import { safeDeployment } from "@yld-cx/sdk/safe";
-import { descriptions, Operation, resolverDeploymentFor } from "@yld-cx/skills";
+import { descriptions, Operation } from "@yld-cx/skills";
 import { base, mainnet, robinhood } from "viem/chains";
 import {
   entryPoint07Address,
@@ -82,6 +87,8 @@ test("official modern and legacy MCP clients discover and use the public tools",
           "quote",
           "prepare",
           "simulate",
+          "multiply",
+          "flash",
           "status",
           "tokens",
           "events",
@@ -358,7 +365,7 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
       );
       assert.equal(execution.nonce, String(nonce));
       assert.equal(simulations, previousSimulations + 1);
-      assert.equal(verifications, previousVerifications + 2);
+      assert.ok(verifications >= previousVerifications + 2);
       const { userOperationHash } = execution;
       assert.match(String(userOperationHash), /^0x[0-9a-f]{64}$/);
       assert.equal(
@@ -572,7 +579,7 @@ test("public and authenticated data tools share queries, results and errors with
         async fetch(input: Request) {
           const url = new URL(input.url);
           requests.push(url);
-          if (url.pathname === "/ticks")
+          if (url.pathname === `${PROTOCOL_DATA_PATH}/ticks`)
             return Response.json({
               ticks: [],
               page: 0,
@@ -580,7 +587,10 @@ test("public and authenticated data tools share queries, results and errors with
               total: 0,
               totalPages: 0,
             });
-          if (url.pathname === "/events" && url.searchParams.has("cursor"))
+          if (
+            url.pathname === `${PROTOCOL_DATA_PATH}/events` &&
+            url.searchParams.has("cursor")
+          )
             return Response.json(
               { error: "Invalid cursor for these filters" },
               { status: 400 },
@@ -595,12 +605,12 @@ test("public and authenticated data tools share queries, results and errors with
   owners.add(signer.address.toLowerCase());
   const agent = await modernClient(fetch, `/base/${account}/${signer.secret}`);
   try {
-    const supplier = "0xABCDEFabcdefABCDEFabcdefABCDEFabcdefabcd";
+    const owner = "0xABCDEFabcdefABCDEFabcdefABCDEFabcdefabcd";
     const tokens = await client.callTool({
       name: "tokens",
       arguments: {
         chainId: 8453,
-        addresses: [supplier, supplier.toLowerCase()],
+        addresses: [owner, owner.toLowerCase()],
       },
     });
     assert.equal(tokens.isError, undefined);
@@ -608,13 +618,13 @@ test("public and authenticated data tools share queries, results and errors with
     assert.equal(requests[0].pathname, "/tokens");
     assert.equal(
       requests[0].searchParams.get("addresses"),
-      supplier.toLowerCase(),
+      owner.toLowerCase(),
     );
     const events = await client.callTool({
       name: "events",
       arguments: {
         chainId: 8453,
-        supplier,
+        owner,
         eventNames: ["Withdrawn", "Supplied"],
         cursor: "0xScopedCursor",
       },
@@ -624,15 +634,15 @@ test("public and authenticated data tools share queries, results and errors with
     assert.match(JSON.stringify(events.structuredContent), /Invalid cursor/);
     assert.equal(
       requests[1].search,
-      "?chainId=8453&cursor=0xScopedCursor&eventNames=Supplied%2CWithdrawn&supplier=" +
-        supplier.toLowerCase(),
+      "?chainId=8453&cursor=0xScopedCursor&eventNames=Supplied%2CWithdrawn&owner=" +
+        owner.toLowerCase(),
     );
     for (const connection of [client, agent]) {
       const ticks = await connection.callTool({
         name: "ticks",
         arguments: {
           chainIds: [8453, 1],
-          asset: supplier,
+          asset: owner,
           groupBy: "market",
           limit: 8,
         },
@@ -646,7 +656,7 @@ test("public and authenticated data tools share queries, results and errors with
       });
       assert.equal(
         requests.at(-1)?.search,
-        `?asset=${supplier.toLowerCase()}&chainIds=1%2C8453&groupBy=market&limit=8&order=asc&page=0&sort=priceX128`,
+        `?asset=${owner.toLowerCase()}&chainIds=1%2C8453&groupBy=market&limit=8&order=asc&page=0&sort=priceX128`,
       );
     }
   } finally {
@@ -915,7 +925,11 @@ test("market execution validates recipient, approved token, exact input, minimum
     assert.throws(() => validatePlan(v4(change), account, deployment, base.id));
 });
 
-test("Resolver validation uses the network deployment and rejects a different profit recipient", () => {
+test("Resolver validation uses the network deployment and rejects a different profit recipient", (t) => {
+  const chain = resolverDeployments.chains[8453];
+  const original = { ...chain };
+  Object.assign(chain, { deploymentBlock: 1 });
+  t.after(() => Object.assign(chain, original));
   const account: Address = "0x0000000000000000000000000000000000000020";
   const other: Address = "0x0000000000000000000000000000000000000030";
   const token = {

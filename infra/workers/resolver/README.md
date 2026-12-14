@@ -24,7 +24,7 @@ Run checks with `npm run check` and bundle locally with `npm run build`.
 
 ## Deployment
 
-Deploy `yld-data` first to publish `/ticks`. Then deploy Resolver in the same Cloudflare account with the `DATA` Service Binding from Wrangler. Remove any manually managed Resolver `DB` binding. Set `UNISWAP_API_KEY` and `RESOLVER_SIGNING_KEY` as runtime secrets and fund the signing wallet before enabling live execution. [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
+Deploy `yld-data` first. Then deploy Resolver in the same Cloudflare account with the `DATA` Service Binding from Wrangler. Set `UNISWAP_API_KEY` and `RESOLVER_SIGNING_KEY` as runtime secrets and fund the signing wallet before enabling live execution. [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
 
 ```sh
 npx wrangler login
@@ -39,14 +39,14 @@ Resolver checks confirmed and pending nonces before evaluating a batch and again
 
 Create `yld-resolver` in Cloudflare Workers & Pages and connect `yld-cx/yield-orders` through GitHub. [Cloudflare Git integration](https://developers.cloudflare.com/workers/ci-cd/builds/)
 
-| Setting        | Value                              |
-| -------------- | ---------------------------------- |
-| Branch         | `main`                             |
-| Preview builds | Disabled                           |
-| Root directory | `infra/workers/resolver`           |
+| Setting        | Value                                                                                                    |
+| -------------- | -------------------------------------------------------------------------------------------------------- |
+| Branch         | `main`                                                                                                   |
+| Preview builds | Disabled                                                                                                 |
+| Root directory | `infra/workers/resolver`                                                                                 |
 | Watch paths    | `infra/workers/resolver/*`, `infra/workers/rpc.ts`, `product/packages/sdk/*`, `skills/src/data-query.ts` |
-| Build command  | `npm run setup`                    |
-| Deploy command | `npx wrangler deploy`              |
-| Node version   | 24 (`NODE_VERSION` build variable) |
+| Build command  | `npm run setup`                                                                                          |
+| Deploy command | `npx wrangler deploy`                                                                                    |
+| Node version   | 24 (`NODE_VERSION` build variable)                                                                       |
 
 Give the build token Workers deployment access. Append `--var DRY_RUN:true` to the deploy command while testing. The checked-in configuration enables live execution. [Cloudflare build tokens](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/#api-token)

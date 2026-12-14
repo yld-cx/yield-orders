@@ -40,11 +40,7 @@ import {
 import { protocolAbi } from "./abi.ts";
 import type { EthereumClient } from "./client.ts";
 import { getNetwork, type NetworkChainId } from "./networks.ts";
-import {
-  morphoDeployments,
-  multiplyAbi,
-  multiplyDeployments,
-} from "./multiply.generated.ts";
+import { multiplyAbi, multiplyDeployments } from "./multiply.generated.ts";
 import { Duration } from "../constants.ts";
 
 export { multiplyAbi };
@@ -82,11 +78,15 @@ export function canRecoverMultiply(state: MultiplyState) {
 }
 
 export function multiplyNetwork(chainId: NetworkChainId) {
-  return multiplyDeployments.chains[chainId] as {
-    usdToken: Address;
-    usdSymbol: string;
-    multiply: Address | null;
-    codeHash: Hex | null;
+  const config = multiplyDeployments.chains[chainId];
+  return {
+    ...config,
+    usdToken: config.usdToken as Address,
+    multiply:
+      config.deploymentBlock == null
+        ? null
+        : (multiplyDeployments.address as Address),
+    codeHash: config.runtimeCodeHash as Hex,
   };
 }
 
@@ -536,7 +536,7 @@ export async function findMultiplyFundingSlot(
   referenceBalance?: bigint,
 ) {
   const address = market.quoteToken;
-  const holder = morphoDeployments[market.chainId];
+  const holder = multiplyNetwork(market.chainId).morpho;
   const actual =
     referenceBalance ??
     (await sdk.publicClient.readContract({

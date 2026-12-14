@@ -1,11 +1,24 @@
-import test from "node:test";
+import { PROTOCOL_DATA_PATH } from "@yld-cx/sdk/endpoints";
+import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { experimental_readRawConfig } from "wrangler";
 import { fileURLToPath, URL as NodeURL } from "node:url";
-import manifest from "@yld-cx/ethereum-protocol/deployments/resolver.json" with { type: "json" };
+import { resolverDeployments as manifest } from "@yld-cx/sdk/ethereum";
 import { scheduled } from "../src/scheduled.ts";
 import { LIMITS } from "../src/config.ts";
 import type { Env } from "../src/shared.ts";
+
+const deploymentBlocks = Object.values(manifest.chains).map(
+  ({ deploymentBlock }) => deploymentBlock,
+);
+beforeEach(() => {
+  for (const chain of Object.values(manifest.chains))
+    Object.assign(chain, { deploymentBlock: 1 });
+});
+afterEach(() => {
+  for (const [index, chain] of Object.values(manifest.chains).entries())
+    Object.assign(chain, { deploymentBlock: deploymentBlocks[index] });
+});
 
 const controller = {
   cron: "2-59/5 * * * *",
@@ -102,11 +115,16 @@ test("unknown networks are rejected before starting any chain", async () => {
 });
 
 test("scheduled time selects a single global page and routes each tick to its chain", async (t) => {
-  const { resolver, resolverCodeHash } = manifest.chains[8453];
   const old = structuredClone(manifest.chains[1]);
-  Object.assign(manifest.chains[1], { resolver, resolverCodeHash });
+  const base = structuredClone(manifest.chains[8453]);
+  const robinhood = structuredClone(manifest.chains[4663]);
+  Object.assign(manifest.chains[4663], { deploymentBlock: null });
+  Object.assign(manifest.chains[1], { deploymentBlock: 1 });
+  Object.assign(manifest.chains[8453], { deploymentBlock: 1 });
   t.after(() => {
     Object.assign(manifest.chains[1], old);
+    Object.assign(manifest.chains[8453], base);
+    Object.assign(manifest.chains[4663], robinhood);
   });
   const requests: URL[] = [];
   const env: Env = {
@@ -114,7 +132,7 @@ test("scheduled time selects a single global page and routes each tick to its ch
       const url = new URL(request.url);
       requests.push(url);
       assert.equal(url.origin, dataOrigin);
-      assert.equal(url.pathname, "/ticks");
+      assert.equal(url.pathname, `${PROTOCOL_DATA_PATH}/ticks`);
       assert.equal(url.searchParams.get("chainIds"), "1,8453");
       const page = url.searchParams.get("page");
       const ids =

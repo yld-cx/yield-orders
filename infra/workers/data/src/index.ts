@@ -1,3 +1,4 @@
+import { PROTOCOL_DATA_PATH } from "@yld-cx/sdk/endpoints";
 import { getTokens } from "./tokens.ts";
 import { getTokenImage } from "./token-images.ts";
 import { getEvents } from "./events.ts";
@@ -70,16 +71,16 @@ export default {
         }
         return tokenResponse;
       }
-      if (url.pathname === "/events") {
+      if (url.pathname === `${PROTOCOL_DATA_PATH}/events`) {
         const events = await getEvents(url.searchParams, env);
         headers.set("cache-control", "public, max-age=300, s-maxage=300");
         return response(events);
       }
-      if (url.pathname === "/ticks") {
+      if (url.pathname === `${PROTOCOL_DATA_PATH}/ticks`) {
         const query = tickQuery(url.searchParams);
         const canonical = canonicalTicks(query);
         if (url.search !== `?${canonical}`) {
-          headers.set("location", `/ticks?${canonical}`);
+          headers.set("location", `${PROTOCOL_DATA_PATH}/ticks?${canonical}`);
           return new Response(null, { status: 308, headers });
         }
         const ticks = await getTicks(query, env);

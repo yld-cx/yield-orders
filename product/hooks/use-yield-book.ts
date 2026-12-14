@@ -49,9 +49,8 @@ export function useYieldBook(
     queryFn: () =>
       getSdk(network).discover(pairId, {
         canonicalTicks,
+        includeEmpty: true,
         direction,
-        duration: PRODUCT_MARKET.duration,
-        stepTicks: PRODUCT_MARKET.stepTicks,
       }),
     enabled,
     staleTime: QUERY_TIMING.marketRefresh,

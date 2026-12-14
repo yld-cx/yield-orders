@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { network } from "hardhat";
 import {
+  DATA_SUFFIX,
   actionData,
   accruedMultiplyYield,
   authorizeMultiply,
@@ -103,7 +104,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
   const morpho = onBase
     ? getAddress(resolver.chains["8453"].morpho.toLowerCase())
     : (await viem.deployContract("ResolverMorphoMock")).address;
-  const executor = await viem.deployContract("YieldMultiply", [
+  const executor = await viem.deployContract("YieldMultiplyHarness", [
     yld.address,
     morpho,
     usdc.address,
@@ -158,7 +159,13 @@ describe("Multiply with canonical Safe bytecode", async () => {
     };
   }
   const send = async (call: SafeCall, signer = wallet) => {
-    const hash = await signer.sendTransaction(call);
+    const dataSuffix = call.data === "0x" ? undefined : DATA_SUFFIX[chainId];
+    const hash = await signer.sendTransaction({ ...call, dataSuffix });
+    if (dataSuffix)
+      assert.equal(
+        (await client.getTransaction({ hash })).input.toLowerCase(),
+        (call.data + dataSuffix.slice(2)).toLowerCase(),
+      );
     const receipt = await client.waitForTransactionReceipt({ hash });
     assert.equal(receipt.status, "success");
     return receipt;
@@ -255,10 +262,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
     const close = { ...order(state, multiplyKind.close), flashAmount: repayment, minimumReturn: funding };
     const closeCalls = [
       multiplyApproval(usdc.address, yld.address, repayment),
-      multiplyCall(
-        yld.address,
-        repayData(position.id, position.fullTermYieldAsset),
-      ),
+      multiplyCall(yld.address, repayData(position.id, position.fullTermYieldAsset)),
       multiplyApproval(usdc.address, yld.address, 0n),
       ...swap(token.address, usdc.address, position.quotePrincipal, size + funding),
       setMultiplyPosition(executor.address, emptyMultiplyPosition),
@@ -466,10 +470,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
     const close = { ...order(active, multiplyKind.close), flashAmount: repayment };
     const exit = authorizeMultiply(executor.address, active, close, [
       multiplyApproval(usdc.address, yld.address, repayment),
-      multiplyCall(
-        yld.address,
-        repayData(rental.id, rental.fullTermYieldAsset),
-      ),
+      multiplyCall(yld.address, repayData(rental.id, rental.fullTermYieldAsset)),
       multiplyApproval(usdc.address, yld.address, 0n),
       ...swap(token.address, usdc.address, rental.quotePrincipal, size),
       setMultiplyPosition(executor.address, emptyMultiplyPosition),
@@ -543,10 +544,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
     const close = { ...order(active, multiplyKind.close), flashAmount: repayment };
     const exit = authorizeMultiply(executor.address, active, close, [
       multiplyApproval(usdc.address, yld.address, repayment),
-      multiplyCall(
-        yld.address,
-        repayData(rental.id, rental.fullTermYieldAsset),
-      ),
+      multiplyCall(yld.address, repayData(rental.id, rental.fullTermYieldAsset)),
       multiplyApproval(usdc.address, yld.address, 0n),
       ...swap(token.address, usdc.address, rental.quotePrincipal, size),
       setMultiplyPosition(executor.address, emptyMultiplyPosition),
@@ -583,10 +581,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
         const close = { ...order(state, multiplyKind.close), flashAmount: repay };
         const settle = authorizeMultiply(executor.address, state, close, [
           multiplyApproval(usdc.address, yld.address, repay),
-          multiplyCall(
-            yld.address,
-            repayData(rental.id, rental.fullTermYieldAsset),
-          ),
+          multiplyCall(yld.address, repayData(rental.id, rental.fullTermYieldAsset)),
           multiplyApproval(usdc.address, yld.address, 0n),
           ...swap(token.address, usdc.address, rental.quotePrincipal, target),
           setMultiplyPosition(executor.address, emptyMultiplyPosition),
@@ -620,7 +615,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
     const permit2 = getAddress(config.permit2.toLowerCase());
     const owner = wallet.account.address;
     const poolMarket = multiplyMarket("base", weth);
-    const periphery = await viem.deployContract("YieldMultiply", [
+    const periphery = await viem.deployContract("YieldMultiplyHarness", [
       yld.address,
       morpho,
       stable,
@@ -967,10 +962,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
       permit(0n, 0),
       multiplyApproval(stable, permit2, 0n),
       multiplyApproval(weth, yld.address, maximumDebt),
-      multiplyCall(
-        yld.address,
-        repayData(dumpRental.id, maximumDebt - dumpRental.assetAmount),
-      ),
+      multiplyCall(yld.address, repayData(dumpRental.id, maximumDebt - dumpRental.assetAmount)),
       multiplyApproval(weth, yld.address, 0n),
       setMultiplyPosition(periphery.address, emptyMultiplyPosition),
     ]);

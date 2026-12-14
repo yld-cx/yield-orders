@@ -1,7 +1,14 @@
+import { linkedCounterpart } from "@yld-cx/sdk/ethereum";
+import {
+  PROTOCOL_VERSION,
+  type Direction,
+  type TickState as ProtocolTick,
+} from "@yld-cx/sdk";
 import { rpcErrorDetails } from "../../rpc.ts";
 import {
   abi,
   affectedTick,
+  affectsLinkedCounterpart,
   decodeLog,
   isTickLog,
   type EventRow,
@@ -31,9 +38,8 @@ export interface Rpc {
   block(number: bigint): Promise<{ timestamp: bigint; hash: string | null }>;
 }
 
-interface TickState {
-  availableSupply: bigint;
-}
+type TickState = Pick<ProtocolTick, "availableSupply"> &
+  Partial<Pick<ProtocolTick, "pairId" | "direction" | "priceTick">>;
 
 interface TickRow {
   id: string;
@@ -78,10 +84,14 @@ export function rpcFor(
   };
 }
 
+function checkpointKey(chainId: number) {
+  return `events:v${PROTOCOL_VERSION}:${chainId}`;
+}
+
 function checkpointQuery(db: D1Database, chainId: number) {
   return db
     .prepare("SELECT meta FROM state WHERE key = ?")
-    .bind(`events:${chainId}`);
+    .bind(checkpointKey(chainId));
 }
 
 export async function checkpoint(
@@ -103,7 +113,7 @@ export async function checkpoint(
       .prepare(
         "INSERT OR IGNORE INTO state(key, meta, timestamp) VALUES (?, ?, ?)",
       )
-      .bind(`events:${n.chainId}`, initial, now),
+      .bind(checkpointKey(n.chainId), initial, now),
     checkpointQuery(db, n.chainId),
   ]);
   const row = selected?.results[0];
@@ -156,7 +166,7 @@ export async function persistChunk(
     lastBlock: Number(to),
     revision: crypto.randomUUID(),
   });
-  const key = `events:${chainId}`;
+  const key = checkpointKey(chainId);
   const guard = "EXISTS (SELECT 1 FROM state WHERE key = ? AND meta = ?)";
   const statements: D1PreparedStatement[] = [];
   for (const rows of rowBatches(events))
@@ -413,6 +423,7 @@ export async function synchronize(
       method = undefined;
       const rows = new Map<string, EventRow>();
       const affected = new Set<bigint>();
+      const linked = new Set<bigint>();
       for (const entry of entries) {
         const block = blocks.get(entry.blockNumber!)!;
         if (
@@ -424,7 +435,10 @@ export async function synchronize(
         const event = decodeLog(n.chainId, entry, block.timestamp);
         if (!event) continue;
         const tickId = affectedTick(event);
-        if (tickId !== undefined) affected.add(tickId);
+        if (tickId !== undefined) {
+          affected.add(tickId);
+          if (affectsLinkedCounterpart(event)) linked.add(tickId);
+        }
         if (cutoff === undefined || event.timestamp >= cutoff)
           rows.set(event.id, event);
       }
@@ -438,20 +452,43 @@ export async function synchronize(
           blocks.get(to)!.timestamp.toString(),
           "block timestamp",
         );
-        const ids = [...affected];
-        const batches: bigint[][] = [];
-        for (let i = 0; i < ids.length; i += TICK_BATCH_SIZE)
-          batches.push(ids.slice(i, i + TICK_BATCH_SIZE));
-        const states = await readAll(batches, async (batch) => {
-          const result = await rpc.ticks(batch, to);
-          if (result.length !== batch.length)
-            throw new Error("Incomplete tick reads");
-          return result;
-        });
-        for (const [index, state] of states.flat().entries()) {
+        const readTicks = async (ids: bigint[]) => {
+          const batches: bigint[][] = [];
+          for (let i = 0; i < ids.length; i += TICK_BATCH_SIZE)
+            batches.push(ids.slice(i, i + TICK_BATCH_SIZE));
+          const states = await readAll(batches, async (batch) => {
+            const result = await rpc.ticks(batch, to);
+            if (result.length !== batch.length)
+              throw new Error("Incomplete tick reads");
+            return result;
+          });
+          return states
+            .flat()
+            .map((state, index) => ({ tickId: ids[index]!, state }));
+        };
+        const primary = await readTicks([...affected]);
+        const counterparts = new Set<bigint>();
+        for (const { tickId, state } of primary) {
+          if (!linked.has(tickId)) continue;
+          if (
+            state.pairId === undefined ||
+            state.direction === undefined ||
+            state.priceTick === undefined
+          )
+            throw new Error("Missing Linked tick identity");
+          const counterpart = linkedCounterpart(
+            state.pairId,
+            state.direction as Direction,
+            state.priceTick,
+          );
+          if (!affected.has(counterpart.id)) counterparts.add(counterpart.id);
+        }
+        for (const { tickId, state } of [
+          ...primary,
+          ...(await readTicks([...counterparts])),
+        ]) {
           if (typeof state.availableSupply !== "bigint")
             throw new Error("Invalid tick state");
-          const tickId = ids[index]!;
           ticks.push({
             id: `${n.chainId}:${tickId}`,
             chain_id: n.chainId,

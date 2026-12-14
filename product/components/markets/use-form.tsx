@@ -11,7 +11,12 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { parseUnits } from "viem";
 import type { Market, Token } from "@yld-cx/sdk";
-import { getNetwork, tokenAmount, explainError } from "@yld-cx/sdk/ethereum";
+import {
+  swapAssetOut,
+  getNetwork,
+  tokenAmount,
+  explainError,
+} from "@yld-cx/sdk/ethereum";
 import { getSdk } from "@/lib/rpc";
 import { amountText } from "@/lib/utils";
 import { tickPrice, priceText } from "@/lib/market-values";
@@ -86,8 +91,13 @@ export function UseForm({
     error = explainError(e);
   }
   const query = useQuery({
-    queryKey: queryKeys.quote(network, market.key, tick?.id, raw),
-    queryFn: () => getSdk(network).quoteUse(tick!.id, raw),
+    queryKey: [...queryKeys.quote(network, market.key, tick?.id, raw), mode],
+    queryFn: async () => {
+      const sdk = getSdk(network);
+      if (mode === "use") return sdk.quoteUse(tick!.id, raw);
+      const [swap] = await sdk.quoteSwap(tick!.id, raw);
+      return [swap.quoteIn, 0n, swap.assetOut] as const;
+    },
     enabled: hasLiquidity && raw > 0n && !error,
     refetchInterval: QUERY_TIMING.liveRefresh,
   });
@@ -156,7 +166,11 @@ export function UseForm({
                   : `0 ${quote.symbol}`}
             </Metric>
             <Metric label="You receive">
-              {amountText(raw, asset.decimals)} {asset.symbol}
+              {amountText(
+                mode === "swap" ? (query.data?.[2] ?? swapAssetOut(raw)) : raw,
+                asset.decimals,
+              )}{" "}
+              {asset.symbol}
             </Metric>
             {query.data && (
               <>
@@ -209,28 +223,31 @@ export function UseForm({
             }
             prepare={async () => {
               const sdk = getSdk(network),
-                [principal, yieldAsset] = await sdk.quoteUse(tick.id, raw),
                 deadline =
                   (await sdk.publicClient.getBlock()).timestamp +
                   TRANSACTION_DEFAULTS.deadlineSeconds;
               const cap = (value: bigint) =>
                 (value * (BASIS_POINTS + toleranceBps) + BASIS_POINTS - 1n) /
                 BASIS_POINTS;
-              return mode === "use"
-                ? {
-                    kind: "use",
-                    tickId: tick.id,
-                    amount: raw,
-                    maxFullTermYieldAsset: cap(yieldAsset),
-                    deadline,
-                  }
-                : {
-                    kind: "swap",
-                    tickId: tick.id,
-                    amount: raw,
-                    maxQuoteIn: principal,
-                    deadline,
-                  };
+              if (mode === "use") {
+                const [, yieldAsset] = await sdk.quoteUse(tick.id, raw);
+                return {
+                  kind: "use",
+                  tickId: tick.id,
+                  amount: raw,
+                  maxFullTermYieldAsset: cap(yieldAsset),
+                  deadline,
+                };
+              }
+              const [swap] = await sdk.quoteSwap(tick.id, raw);
+              return {
+                kind: "swap",
+                tickId: tick.id,
+                amount: raw,
+                maxQuoteIn: swap.quoteIn,
+                minAssetOut: swap.assetOut,
+                deadline,
+              };
             }}
           />
         </>

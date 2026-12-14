@@ -13,9 +13,9 @@ import {
 } from "viem";
 import { deploymentFor, priceAtTick } from "@yld-cx/sdk/ethereum";
 import { privateKeyToAccount } from "viem/accounts";
-import core from "@yld-cx/ethereum-protocol/deployments/config.json" with { type: "json" };
+const core = deploymentFor("eip155:1");
 import { chainConfig, LIMITS } from "../src/config.ts";
-import manifest from "@yld-cx/ethereum-protocol/deployments/resolver.json" with { type: "json" };
+import { resolverDeployments as manifest } from "@yld-cx/sdk/ethereum";
 import { resolveChain } from "../src/execute.ts";
 import { Subrequests } from "../src/subrequests.ts";
 import type { Env } from "../src/shared.ts";
@@ -23,7 +23,7 @@ import type { Env } from "../src/shared.ts";
 const A = "0x1111111111111111111111111111111111111111" as const,
   Q = "0x2222222222222222222222222222222222222222" as const;
 const B = "0x0101010101010101010101010101010101010101" as const;
-const RESOLVER = "0x3333333333333333333333333333333333333333",
+const RESOLVER = manifest.address,
   BOT = "0x000000000000000000000000000000000000dEaD";
 const TEST_KEY = `0x${"01".repeat(32)}` as const;
 const assets = chainConfig[1];
@@ -52,8 +52,8 @@ for (const dryRun of ["true", "false"])
     } as unknown as PublicClient;
 
     Object.assign(config, {
-      resolver: null,
-      resolverCodeHash: keccak256("0x6000"),
+      deploymentBlock: null,
+      runtimeCodeHash: keccak256("0x6000"),
     });
     await resolveChain(env, "ethereum", [], { client });
     assert.equal(
@@ -62,13 +62,7 @@ for (const dryRun of ["true", "false"])
       "a null address skips execution before RPC access",
     );
 
-    Object.assign(config, { resolver: RESOLVER, resolverCodeHash: null });
-    await assert.rejects(
-      resolveChain(env, "ethereum", [], { client }),
-      /Resolver code hash missing/,
-    );
-
-    Object.assign(config, { resolverCodeHash: keccak256("0x6000") });
+    Object.assign(config, { deploymentBlock: 1 });
     await assert.rejects(
       resolveChain(env, "ethereum", [], { client }),
       /RPC chain mismatch/,
@@ -144,8 +138,8 @@ for (const [name, options] of Object.entries({
     const config = manifest.chains["1"];
     const saved = structuredClone(config);
     Object.assign(config, {
-      resolver: RESOLVER,
-      resolverCodeHash: keccak256("0x6000"),
+      deploymentBlock: 1,
+      runtimeCodeHash: keccak256("0x6000"),
     });
     t.after(() => Object.assign(config, saved));
     const metrics: Record<string, unknown>[] = [];
@@ -236,7 +230,10 @@ for (const [name, options] of Object.entries({
           new URL(String(url)).origin,
           "https://trade-api.gateway.uniswap.org",
         );
-        assert.equal(new Headers(options?.headers).get("x-api-key"), "test-key");
+        assert.equal(
+          new Headers(options?.headers).get("x-api-key"),
+          "test-key",
+        );
         const body = JSON.parse(String(options?.body)) as Record<
           string,
           unknown

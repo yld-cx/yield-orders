@@ -1,3 +1,7 @@
+import deployment from "@yld-cx/ethereum-protocol/deployments/config.json" with { type: "json" };
+
+export const PROTOCOL_VERSION = deployment.version;
+
 export const Duration = {
   Weekly: 7,
   Monthly: 30,
@@ -6,14 +10,15 @@ export const Duration = {
 export type Duration = (typeof Duration)[keyof typeof Duration];
 export const DURATIONS = [Duration.Weekly] as const;
 export const DEFAULT_DURATION = Duration.Weekly;
+export const TICK_SPACING = 100;
 export const DISCOVERY_DEFAULTS = {
   baseTick: 0,
-  stepTicks: 100,
+  stepTicks: TICK_SPACING,
   radius: 10,
 } as const;
 export const MAX_DISCOVERY_RADIUS = 128;
 export const MAX_DISCOVERY_LEVELS = 2 * MAX_DISCOVERY_RADIUS + 1;
-export const DISCOVERY_BATCH_SIZE = 100;
+export const MAX_LENS_LEVELS = 64;
 
 export const PRODUCT_MARKET = {
   duration: Duration.Weekly,
@@ -22,7 +27,7 @@ export const PRODUCT_MARKET = {
   referenceCacheSeconds: 3600,
 } as const;
 export const PORTFOLIO_DEFAULTS = { offset: 0, limit: 24 } as const;
-export const MAX_PORTFOLIO_PAGE_SIZE = 100;
+export const MAX_PORTFOLIO_PAGE_SIZE = 32;
 export const MIN_TICK = -887272;
 export const MAX_TICK = 887272;
 export const FIXED_POINT_BITS = 128n;
@@ -82,3 +87,8 @@ export const FORMAT_PRECISION = {
 } as const;
 export const LARGE_PRICE_THRESHOLD = 1000n;
 export const SHORT_ADDRESS = { prefix: 6, suffix: 4 } as const;
+
+export const UNIT = 10n ** 36n;
+export const YIELD_FEE_DIVISOR = 100n;
+export const TRADE_FEE_DIVISOR = 1_000n;
+export const FLASH_FEE_DIVISOR = 10_000n;

@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import deployment from "../../protocol/ethereum/deployments/config.json" with { type: "json" };
 import { createSkills } from "../dist/index.js";
 
+const protocolPath = `/v${deployment.version}`;
 const asset = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
 const quote = "0x4200000000000000000000000000000000000006";
 const chainId = 8453;
@@ -43,7 +45,8 @@ test("Skills data calls share the normalized transport and preserve indexed JSON
       assert.equal(request.method, "GET");
       assert.equal(request.redirect, "manual");
       assert.ok(!request.signal.aborted);
-      if (url.pathname === "/ticks") return Response.json(page);
+      if (url.pathname === `${protocolPath}/ticks`)
+        return Response.json(page);
       if (url.pathname === "/tokens")
         return Response.json({ tokens: [], upstream: "cache" });
       return Response.json({ events: [], nextCursor: "ab+/=" });
@@ -54,13 +57,13 @@ test("Skills data calls share the normalized transport and preserve indexed JSON
   await skills.events({
     chainId,
     eventNames: ["Withdrawn", "Supplied"],
-    supplier: input.asset,
+    owner: input.asset,
     cursor: "ab+/=",
   });
   assert.deepEqual(urls, [
-    `https://data.test/ticks?${params}`,
+    `https://data.test${protocolPath}/ticks?${params}`,
     `https://data.test/tokens?addresses=${quote}%2C${asset}&chainId=8453`,
-    `https://data.test/events?chainId=8453&cursor=ab%2B%2F%3D&eventNames=Supplied%2CWithdrawn&supplier=${asset}`,
+    `https://data.test${protocolPath}/events?chainId=8453&cursor=ab%2B%2F%3D&eventNames=Supplied%2CWithdrawn&owner=${asset}`,
   ]);
   await assert.rejects(
     skills.events({ chainId, tickId: (1n << 256n).toString() }),
@@ -89,12 +92,12 @@ test("Skills data calls share the normalized transport and preserve indexed JSON
 test("CLI data tools use the public origin, shared inputs and JSON output", () => {
   const path = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
   const responses = {
-    [`https://md.yld.cx/ticks?${params}`]: page,
+    [`https://md.yld.cx${protocolPath}/ticks?${params}`]: page,
     [`https://md.yld.cx/tokens?addresses=${asset}&chainId=8453`]: {
       tokens: [],
       upstream: "cache",
     },
-    "https://md.yld.cx/events?chainId=8453&eventNames=Supplied": {
+    [`https://md.yld.cx${protocolPath}/events?chainId=8453&eventNames=Supplied`]: {
       events: [],
       nextCursor: null,
     },

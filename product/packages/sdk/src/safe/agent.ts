@@ -19,9 +19,13 @@ import {
 import {
   entryPoint07Abi,
   entryPoint07Address,
+  prepareUserOperation,
+  toSmartAccount,
   toPackedUserOperation,
+  type BundlerClient,
   type UserOperation,
 } from "viem/account-abstraction";
+import { DATA_SUFFIX } from "../ethereum/networks.ts";
 import {
   UnsupportedSafeError,
   deploySafe,
@@ -578,6 +582,83 @@ export function createSafeUserOperation(
     maxFeePerGas,
     maxPriorityFeePerGas,
   };
+}
+
+const multicallValueAbi = parseAbi([
+  "function aggregate3Value((address target, bool allowFailure, uint256 value, bytes callData)[] calls) payable returns ((bool success, bytes returnData)[])",
+]);
+
+export function safeNativeDeposit(
+  chainId: number,
+  recipient: Address,
+  amount: bigint,
+): SafeCall {
+  if (!DATA_SUFFIX[chainId])
+    return { to: recipient, value: amount, data: "0x" };
+  // Sending the suffix directly to a Safe would invoke its nonpayable fallback.
+  return {
+    to: multicall,
+    value: amount,
+    data: encodeFunctionData({
+      abi: multicallValueAbi,
+      functionName: "aggregate3Value",
+      args: [
+        [
+          {
+            target: recipient,
+            allowFailure: false,
+            value: amount,
+            callData: "0x",
+          },
+        ],
+      ],
+    }),
+  };
+}
+
+/** Prepare the exact Safe calldata before simulation, gas estimation and signing. */
+export async function prepareSafeUserOperationData(
+  client: PublicClient,
+  bundler: BundlerClient,
+  chainId: number,
+  sender: Address,
+  callData: Hex,
+): Promise<Hex> {
+  const cannotSign = async (): Promise<never> => {
+    throw new Error("Safe signing requires an explicit validity window");
+  };
+  const account = await toSmartAccount({
+    client,
+    entryPoint: {
+      address: entryPoint07Address,
+      abi: entryPoint07Abi,
+      version: "0.7",
+    },
+    getAddress: async () => sender,
+    getFactoryArgs: async () => ({
+      factory: undefined,
+      factoryData: undefined,
+    }),
+    encodeCalls: async (calls) =>
+      safeUserOperationData(
+        calls.map(({ to, data, value }) => ({
+          to,
+          data: data ?? "0x",
+          value: value ?? 0n,
+        })),
+      ),
+    getStubSignature: async () => safeUserOperationStubSignature,
+    signMessage: cannotSign,
+    signTypedData: cannotSign,
+    signUserOperation: cannotSign,
+  });
+  const result = await prepareUserOperation(bundler, {
+    account,
+    callData,
+    dataSuffix: DATA_SUFFIX[chainId],
+    parameters: [],
+  });
+  return result.callData;
 }
 
 export async function signSafeUserOperation(

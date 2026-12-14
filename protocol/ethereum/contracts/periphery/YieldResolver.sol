@@ -5,22 +5,10 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
-interface IResolverYieldOrders {
-    struct TickView {
-        address asset;
-        address quote;
-        uint64 durationDays;
-        uint256 priceX128;
-        uint256 availableSupply;
-        uint256 workingSupply;
-        uint256 exitWorking;
-        uint256 activeWorking;
-        uint256 activePrincipal;
-        uint64 settleCursor;
-    }
-    function getTick(uint256 id) external view returns (TickView memory);
-    function swap(uint256 id, uint256 amount, uint256 maxQuoteIn, uint256 deadline, address referrer) external;
-}
+import {YieldOrders} from "../YieldOrders.sol";
+import {Q128, TRADE_FEE_DIVISOR} from "../libraries/Constants.sol";
+import {PeripheryDependencies as Dependencies} from "./Dependencies.sol";
+
 interface IResolverMorpho {
     function flashLoan(address token, uint256 assets, bytes calldata data) external;
 }
@@ -32,7 +20,7 @@ interface IMorphoFlashLoanCallback {
 }
 
 /// @notice Permissionless flash execution periphery; holds no intentional inventory.
-contract YieldResolver is IMorphoFlashLoanCallback {
+abstract contract YieldResolverBase is IMorphoFlashLoanCallback {
     using SafeERC20 for IERC20;
     uint256 public constant MAX_BATCH = 8;
     uint256 public constant MAX_ORDER_GAS = 2_000_000;
@@ -59,6 +47,7 @@ contract YieldResolver is IMorphoFlashLoanCallback {
         address asset;
         address quote;
         uint256 cost;
+        uint256 assetOut;
         uint256[3] baseline;
     }
     error InvalidExecution();
@@ -148,14 +137,15 @@ contract YieldResolver is IMorphoFlashLoanCallback {
             order.preSwapData.length > MAX_ROUTE_BYTES ||
             order.postSwapData.length > MAX_ROUTE_BYTES
         ) revert InvalidExecution();
-        IResolverYieldOrders.TickView memory tick = IResolverYieldOrders(YLD).getTick(order.tickId);
+        YieldOrders.TickView memory tick = YieldOrders(YLD).getTick(order.tickId);
         if (
             tick.asset == address(0) ||
             tick.quote == address(0) ||
             tick.asset == tick.quote ||
             order.amount > tick.availableSupply
         ) revert InvalidExecution();
-        uint256 cost = Math.mulDiv(order.amount, tick.priceX128, 1 << 128, Math.Rounding.Ceil);
+        uint256 cost = Math.mulDiv(order.amount, tick.priceX128, Q128, Math.Rounding.Ceil);
+        uint256 assetOut = order.amount - order.amount / TRADE_FEE_DIVISOR;
         if (cost == 0) revert InvalidExecution();
         uint8 mode =
             order.flashToken == tick.quote
@@ -167,7 +157,7 @@ contract YieldResolver is IMorphoFlashLoanCallback {
             (mode == 0 &&
                 (order.flashAmount != cost || order.preSwapData.length != 0 || order.postSwapData.length == 0)) ||
             (mode == 1 &&
-                (order.flashAmount != order.amount ||
+                (order.flashAmount != assetOut ||
                     order.preSwapData.length == 0 ||
                     order.postSwapData.length != 0)) ||
             (mode == 2 && (order.preSwapData.length == 0 || order.postSwapData.length == 0))
@@ -179,6 +169,7 @@ contract YieldResolver is IMorphoFlashLoanCallback {
             tick.asset,
             tick.quote,
             cost,
+            assetOut,
             [
                 assetBalance,
                 quoteBalance,
@@ -234,14 +225,16 @@ contract YieldResolver is IMorphoFlashLoanCallback {
         uint256 beforeQuote = IERC20(c.quote).balanceOf(address(this));
         if (beforeQuote < c.baseline[1] + c.cost) revert BalanceInvariant();
         IERC20(c.quote).forceApprove(YLD, c.cost);
-        IResolverYieldOrders(YLD).swap(c.order.tickId, c.order.amount, c.cost, c.order.deadline, address(0));
+        (uint256 paid, uint256 received) =
+            YieldOrders(YLD).swap(c.order.tickId, c.order.amount, c.cost, c.assetOut, c.order.deadline, address(0));
+        if (paid != c.cost || received != c.assetOut) revert BalanceInvariant();
         IERC20(c.quote).forceApprove(YLD, 0);
         if (
-            IERC20(c.asset).balanceOf(address(this)) != beforeAsset + c.order.amount ||
+            IERC20(c.asset).balanceOf(address(this)) != beforeAsset + c.assetOut ||
             IERC20(c.quote).balanceOf(address(this)) != beforeQuote - c.cost
         ) revert BalanceInvariant();
         if (mode != 1)
-            _route(c.order.postSwapData, c.asset, c.order.flashToken, c.order.amount, c.order.deadline, assets);
+            _route(c.order.postSwapData, c.asset, c.order.flashToken, c.assetOut, c.order.deadline, assets);
         if (IERC20(c.order.flashToken).balanceOf(address(this)) < c.baseline[2] + assets) revert BalanceInvariant();
         IERC20(c.order.flashToken).forceApprove(MORPHO, assets);
         phase = 4;
@@ -275,4 +268,10 @@ contract YieldResolver is IMorphoFlashLoanCallback {
             IERC20(input).balanceOf(address(this)) < beforeInput - amount
         ) revert BalanceInvariant();
     }
+}
+
+contract YieldResolver is YieldResolverBase {
+    constructor()
+        YieldResolverBase(Dependencies.CORE, Dependencies.morpho(), Dependencies.router(), Dependencies.PERMIT2)
+    {}
 }

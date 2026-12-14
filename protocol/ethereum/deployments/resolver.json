@@ -1,26 +1,30 @@
 {
+  "address": "0x524aA71EA2ABfEF1a8e46e1E2F5FA952Bd291743",
+  "rawSalt": "0x7d2d919ee47e931102e6452da85fe7b442fbdeae1e513b5c31299e727d36ae45",
+  "guardedSalt": "0xc1553f7a8eb56b27557b71600cc293ff79dee9e24f6d3ac5372d0ed8d07332d4",
+  "creationCodeHash": "0x171478f24d91c7b23fe2a231f3d99a0e996cb795db45cfd83041da5d0e6c5919",
   "routeVersion": "2.1.2",
   "chains": {
     "1": {
       "morpho": "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
       "router": "0x23617e59A5925b2A4Bf75d73ff6711cD0b29De85",
-      "resolver": null,
-      "resolverCodeHash": null,
-      "permit2": "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+      "permit2": "0x000000000022D473030F116dDEE9F6B43aC78BA3",
+      "runtimeCodeHash": "0xd82403b187142e2bb0ffd30c2bc93258e3afde19d8750a9de78d98e559d5acd2",
+      "deploymentBlock": null
     },
     "4663": {
       "morpho": "0x9D53d5E3bd5E8d4Cbfa6DB1ca238AEA02E651010",
       "router": "0x204FAca1764B154221e35c0d20aBb3c525710498",
-      "resolver": null,
-      "resolverCodeHash": null,
-      "permit2": "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+      "permit2": "0x000000000022D473030F116dDEE9F6B43aC78BA3",
+      "runtimeCodeHash": "0x52b31d46f79478d6157e888209f0454d700a5ecd27347c3ad5e57bfdc782aee2",
+      "deploymentBlock": null
     },
     "8453": {
       "morpho": "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
       "router": "0xd6145b2D3F379919E8CdEda7B97e37c4b2Ca9c40",
-      "resolver": "0x849edfc9b9cf392f193eab4146993d1b4929c89b",
-      "resolverCodeHash": "0xad8d9d8bf277db623b82c994ad440ab809d9a545c146a25d115b6632b015f466",
-      "permit2": "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+      "permit2": "0x000000000022D473030F116dDEE9F6B43aC78BA3",
+      "runtimeCodeHash": "0x5abe80743142a17b2117f51ed112883b6286bbe5c0d9317ea3776fe2a869aa5a",
+      "deploymentBlock": null
     }
   }
 }

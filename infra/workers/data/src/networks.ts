@@ -1,4 +1,9 @@
-import manifest from "@yld-cx/ethereum-protocol/deployments/config.json" with { type: "json" };
+import { viemNetworkConfig } from "@yld-cx/sdk/ethereum";
+import {
+  coreDeploymentBlocks,
+  deploymentFor,
+  networks,
+} from "@yld-cx/sdk/ethereum";
 import { mainnet, base, robinhood } from "viem/chains";
 import { createPublicClient, fallback, http, type Chain } from "viem";
 import { createRpcFallbackTransport } from "@yld-cx/sdk/ethereum/rpc";
@@ -31,19 +36,13 @@ const defaults: Record<
   },
 };
 
-export const supportedNetworks = Object.entries(manifest.networks).map(
-  ([name, chainId]) => {
-    const d = defaults[name as NetworkName];
-    if (!d || d.chain.id !== chainId)
-      throw new Error(`Missing operational defaults for ${name}`);
-    return {
-      name: name as NetworkName,
-      chainId,
-      address: address(manifest.address),
-      ...d,
-    };
-  },
-);
+export const supportedNetworks = networks.map(({ slug: name, id, chain }) => ({
+  ...defaults[name],
+  name,
+  chainId: chain.id,
+  address: address(deploymentFor(id).address),
+  deploymentBlock: coreDeploymentBlocks[chain.id],
+}));
 
 export type SupportedNetwork = (typeof supportedNetworks)[number];
 export type Network = SupportedNetwork & {
@@ -57,7 +56,7 @@ export function rpcClientFor(
   options: Parameters<typeof createRpcFallbackTransport>[2],
 ) {
   return createPublicClient({
-    chain: network.chain,
+    ...viemNetworkConfig(network.chain),
     transport: createRpcFallbackTransport(
       { http, fallback },
       network.rpcUrls,
@@ -83,7 +82,7 @@ export function indexingNetwork(env: Env, n: SupportedNetwork): Network {
   const c = configs[String(n.chainId)] ?? {};
   const startBlock =
     c.startBlock === undefined
-      ? undefined
+      ? n.deploymentBlock
       : BigInt(integer(String(c.startBlock), "startBlock"));
   return {
     ...n,

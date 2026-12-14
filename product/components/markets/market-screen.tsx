@@ -13,7 +13,8 @@ import {
   explainError,
   type NetworkSlug,
 } from "@yld-cx/sdk/ethereum";
-import { PRODUCT_MARKET, type Market } from "@yld-cx/sdk";
+import { PRODUCT_MARKET, QUERY_TIMING, type Market } from "@yld-cx/sdk";
+import { getSdk } from "@/lib/rpc";
 import { useMarket } from "@/hooks/use-market";
 import { useAssetTvl } from "@/hooks/use-asset-tvl";
 import { useYieldBook } from "@/hooks/use-yield-book";
@@ -69,6 +70,20 @@ export function MarketScreen({
     },
     staleTime: PRODUCT_MARKET.referenceCacheSeconds * 1000,
   });
+  const book = useQuery({
+    queryKey: ["lensMarket", network, result.pairId.toString()],
+    queryFn: () => getSdk(network).getMarket(result.pairId, 0, 1),
+    enabled: result.pair.data?.[3] === true,
+    staleTime: QUERY_TIMING.liveRefresh,
+  });
+  const lens = book.data;
+  const bookTick = lens?.hasReference
+    ? lens.referenceTickX2 / 2
+    : lens?.hasAsk
+      ? lens.bestAskTick
+      : lens?.hasBid
+        ? lens.bestBidTick
+        : undefined;
   if (result.isPending || reference.isPending)
     return <LoadingScreen label="Loading market…" />;
   if (result.error || !result.market)
@@ -84,6 +99,7 @@ export function MarketScreen({
       pairId={result.pairId}
       exists={!!result.pair.data?.[3]}
       reference={reference.data}
+      bookTick={bookTick}
     />
   );
 }
@@ -93,17 +109,22 @@ function MarketContent({
   pairId,
   exists,
   reference,
+  bookTick,
 }: {
   market: Market;
   pairId: bigint;
   exists: boolean;
   reference?: MarketReference;
+  bookTick?: number;
 }) {
   const params = useSearchParams();
   const [initialTick] = useState(() =>
     nearestProductTick(
       discoveryBaseTick(params.get("baseTick"), {
-        baseTick: reference?.baseTick ?? market.baseTick,
+        baseTick:
+          bookTick !== undefined
+            ? nearestProductTick(bookTick)
+            : (reference?.baseTick ?? market.baseTick),
         stepTicks: PRODUCT_MARKET.stepTicks,
       }),
     ),
@@ -170,7 +191,13 @@ function MarketContent({
     setWindowStart(moveBookWindow(windowStart, target, displayInverse));
   }
   function selectMarket() {
-    setWindowStart(initialBookWindow(reference?.baseTick ?? initialTick));
+    setWindowStart(
+      initialBookWindow(
+        bookTick !== undefined
+          ? nearestProductTick(bookTick)
+          : (reference?.baseTick ?? initialTick),
+      ),
+    );
     dispatch({ type: "market" });
   }
   return (
@@ -376,6 +403,8 @@ function MarketContent({
               label="Preview Create Market"
               prepare={async () => ({
                 kind: "createPair",
+                stepTicks: PRODUCT_MARKET.stepTicks,
+                durationDays: PRODUCT_MARKET.duration,
                 tokenA: market.token0.address as `0x${string}`,
                 tokenB: market.token1.address as `0x${string}`,
               })}

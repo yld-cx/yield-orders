@@ -1,25 +1,44 @@
 import {
   erc20Abi,
-  parseAbi,
+  isAddressEqual,
   type Address,
   type Hex,
   type PublicClient,
 } from "viem";
-import { MAX_AMOUNT, Q128 } from "../constants.ts";
+import { MAX_AMOUNT, Q128, TRADE_FEE_DIVISOR } from "../constants.ts";
 import { type SwapChain, type SwapQuoteResult } from "../uniswap/types.ts";
 
 export const RESOLVER_BATCH_SIZE = 8;
 export const RESOLVER_CALLDATA_LIMIT = 6_500;
-export const resolverAbi = parseAbi([
-  "function YLD() view returns (address)",
-  "function MORPHO() view returns (address)",
-  "function UNIVERSAL_ROUTER() view returns (address)",
-  "function PERMIT2() view returns (address)",
-  "function execute((uint256 tickId, uint256 amount, address flashToken, uint256 flashAmount, uint256 deadline, bytes preSwapData, bytes postSwapData)[] orders, address to) returns (uint256 successBitmap)",
-  "event ExecutionSucceeded(uint256 indexed index, uint256 indexed tickId)",
-  "event ExecutionFailed(uint256 indexed index, uint256 indexed tickId, bytes32 reasonHash)",
-  "event Resolved(uint256 indexed tickId, address indexed flashToken, address indexed to, uint256 assetAmount, uint256 flashAmount, uint8 mode, address[3] tokens, uint256[3] tokenSurplus)",
-]);
+import { swapNetwork, ROUTE_VERSION } from "../uniswap/config.ts";
+import { resolverAbi, resolverDeployments } from "./resolver.generated.ts";
+
+export { resolverAbi, resolverDeployments };
+
+export function resolverDeploymentFor(chainId: number) {
+  const chain =
+    resolverDeployments.chains[
+      String(chainId) as keyof typeof resolverDeployments.chains
+    ];
+  if (!chain || chain.deploymentBlock == null) return;
+  const swap = swapNetwork(chainId);
+  if (
+    !swap ||
+    !isAddressEqual(chain.router, swap.router) ||
+    !isAddressEqual(chain.permit2, swap.permit2) ||
+    resolverDeployments.routeVersion !== ROUTE_VERSION
+  )
+    throw new Error("Invalid YieldResolver deployment configuration");
+  return {
+    ...chain,
+    resolver: resolverDeployments.address,
+    resolverCodeHash: chain.runtimeCodeHash,
+  };
+}
+
+export function swapAssetOut(amount: bigint) {
+  return amount - amount / TRADE_FEE_DIVISOR;
+}
 
 export interface ResolverTick {
   id: bigint;
@@ -92,8 +111,9 @@ export async function quoteResolverCandidate(
       : flashToken.toLowerCase() === tick.asset.toLowerCase()
         ? 1
         : 2;
+  const assetOut = swapAssetOut(amount);
   if (mode === 0) flashAmount = cost;
-  if (mode === 1) flashAmount = amount;
+  if (mode === 1) flashAmount = assetOut;
   const pre =
     mode !== 0
       ? await quoteLeg(flashToken, tick.quote, flashAmount, deadline)
@@ -105,7 +125,7 @@ export async function quoteResolverCandidate(
     return;
   const post =
     mode !== 1
-      ? await quoteLeg(tick.asset, flashToken, amount, deadline)
+      ? await quoteLeg(tick.asset, flashToken, assetOut, deadline)
       : undefined;
   if (post?.maximumAmountIn !== undefined) return;
   const surplus =
@@ -214,7 +234,9 @@ export function fundedSizes(
       ? quoteLiquidity
       : bridgeQuoteLiquidity;
   const quoteFunded = (fundingQuote << 128n) / tick.priceX128;
-  const direct = assetLiquidity > quoteFunded ? assetLiquidity : quoteFunded;
+  const assetFunded =
+    assetLiquidity + assetLiquidity / (TRADE_FEE_DIVISOR - 1n);
+  const direct = assetFunded > quoteFunded ? assetFunded : quoteFunded;
   return sizes(tick.availableSupply, direct > cap ? cap : direct);
 }
 export function quotePrincipal(amount: bigint, priceX128: bigint) {

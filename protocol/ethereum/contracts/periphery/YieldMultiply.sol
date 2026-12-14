@@ -3,6 +3,7 @@ pragma solidity ^0.8.38;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {PeripheryDependencies as Dependencies} from "./Dependencies.sol";
 import {YieldOrders} from "../YieldOrders.sol";
 
 interface IMultiplyMorpho {
@@ -35,7 +36,7 @@ interface IMultiplyMultiSend {
 }
 
 /// @notice Executes a user-authorized Position Account strategy and accounts for its USD proceeds.
-contract YieldMultiply {
+abstract contract YieldMultiplyBase {
     using SafeERC20 for IERC20;
 
     enum Kind {
@@ -281,4 +282,17 @@ contract YieldMultiply {
         payout = available;
         emit Paid(order.account, order.owner, available);
     }
+}
+
+contract YieldMultiply is YieldMultiplyBase {
+    constructor()
+        YieldMultiplyBase(
+            Dependencies.CORE,
+            Dependencies.morpho(),
+            Dependencies.usdToken(),
+            Dependencies.MULTISEND,
+            Dependencies.SINGLETON,
+            Dependencies.PROXY_HASH
+        )
+    {}
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { PROTOCOL_VERSION } from "@yld-cx/sdk";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { URL as NodeURL } from "node:url";
@@ -14,6 +15,8 @@ import { abi, type EventRow, type RpcLog } from "../src/events.ts";
 import { supportedNetworks } from "../src/networks.ts";
 import type { Env } from "../src/shared.ts";
 import type { Rpc } from "../src/sync.ts";
+
+export const eventKeyPrefix = `events:v${PROTOCOL_VERSION}:`;
 
 export class TestDatabase {
   sqlite = new DatabaseSync(":memory:");
@@ -111,17 +114,23 @@ export function supplied(
   amount = 10n,
   chainId = 8453,
   tickId = 123n,
+  linked = false,
 ): RpcLog {
   return {
     address: supportedNetworks.find((n) => n.chainId === chainId)!.address,
     topics: encodeEventTopics({
       abi,
       eventName: "Supplied",
-      args: { tickId, supplier: A },
+      args: { tickId, owner: A },
     }) as Hex[],
     data: encodeAbiParameters(
-      [{ type: "uint256" }, { type: "address" }],
-      [amount, B],
+      [
+        { type: "bool" },
+        { type: "uint256" },
+        { type: "uint256" },
+        { type: "address" },
+      ],
+      [linked, amount, amount * 10n ** 36n, B],
     ),
     blockNumber: BigInt(block),
     blockHash: hash(block),
@@ -143,7 +152,7 @@ export function row(
     block_number: id,
     timestamp,
     event_name,
-    meta: JSON.stringify({ tickId: "123", supplier: A, referrer: B, ...meta }),
+    meta: JSON.stringify({ tickId: "123", owner: A, referrer: B, ...meta }),
   };
 }
 export function insertRow(db: TestDatabase, row: EventRow) {
@@ -193,15 +202,20 @@ export function environment(db = new TestDatabase()): Env {
 }
 export function tickState(availableSupply = 10n ** 18n) {
   return {
-    asset: A,
-    quote: B,
+    asset: A as typeof A,
+    quote: B as typeof B,
     durationDays: 7n,
     priceX128: 2n << 128n,
     availableSupply,
     workingSupply: 30n,
-    exitWorking: 10n,
-    activeWorking: 20n,
-    activePrincipal: availableSupply + 20n,
+    pairId: 81n,
+    direction: 0,
+    priceTick: 0,
+    availableX36: availableSupply * 10n ** 36n,
+    exitWorkingX36: 10n ** 37n,
+    regularPrincipalX36: (availableSupply + 20n) * 10n ** 36n,
+    linkedPrincipalX36: 0n,
+    totalShares: 0n,
     settleCursor: 40n,
   };
 }

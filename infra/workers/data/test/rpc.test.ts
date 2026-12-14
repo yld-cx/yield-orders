@@ -12,6 +12,7 @@ import {
 } from "viem";
 import { abi } from "../src/events.ts";
 import {
+  eventKeyPrefix,
   environment,
   hash,
   supplied,
@@ -365,7 +366,8 @@ test("log fallback failure stops at the last committed range and resumes at the 
   const saved = () =>
     JSON.parse(
       String(
-        db.rows("SELECT meta FROM state WHERE key = 'events:8453'")[0]!.meta,
+        db.rows(`SELECT meta FROM state WHERE key = '${eventKeyPrefix}8453'`)[0]!
+          .meta,
       ),
     );
   await synchronize(env, 60_000);
@@ -605,7 +607,7 @@ test("the Free-plan budget counts fallback fetches and resumes an unfinished chu
   };
   const checkpoint = () =>
     db.rows(
-      "SELECT json_extract(meta, '$.lastBlock') AS block FROM state WHERE key = 'events:8453'",
+      `SELECT json_extract(meta, '$.lastBlock') AS block FROM state WHERE key = '${eventKeyPrefix}8453'`,
     )[0]?.block;
   await synchronize(env, 60_000, { now: () => 60_000 });
   assert.deepEqual(tickAttempts, [primary, secondary, primary]);
@@ -658,7 +660,7 @@ async function verifyTickSync(
   let outage = scenario === "outage";
   const checkpoint = () =>
     db.rows(
-      "SELECT json_extract(meta, '$.lastBlock') AS block FROM state WHERE key = 'events:8453'",
+      `SELECT json_extract(meta, '$.lastBlock') AS block FROM state WHERE key = '${eventKeyPrefix}8453'`,
     )[0]?.block;
   const countRows = (table: "events" | "ticks") =>
     db.rows(`SELECT count(*) AS count FROM ${table}`)[0]?.count;

@@ -4,7 +4,7 @@ pragma solidity ^0.8.38;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {YieldOrders} from "../YieldOrders.sol";
-import {YieldMultiply, IMultiplyMultiSend} from "../periphery/YieldMultiply.sol";
+import {YieldMultiplyBase as YieldMultiply, IMultiplyMultiSend} from "../periphery/YieldMultiply.sol";
 import {MockERC20, ReentrantToken} from "./MockERC20.sol";
 import {ResolverMorphoMock} from "./YieldResolver.t.sol";
 
@@ -12,6 +12,11 @@ interface MultiplyVm {
     function warp(uint256 time) external;
     function prank(address sender) external;
     function expectRevert(bytes4 selector) external;
+}
+
+contract YieldMultiplyHarness is YieldMultiply {
+    constructor(address yld, address morpho, address usd, address multiSend, address singleton, bytes32 proxyHash)
+        YieldMultiply(yld, morpho, usd, multiSend, singleton, proxyHash) {}
 }
 
 contract MultiplyBatchMock {
@@ -148,7 +153,7 @@ contract YieldMultiplyTest {
         batch = new MultiplyBatchMock();
         safe = new MultiplySafeMock(address(this), address(batch));
         router = new MultiplySwapMock();
-        multiply = new YieldMultiply(
+        multiply = new YieldMultiplyHarness(
             address(yld),
             address(morpho),
             address(usdc),

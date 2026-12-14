@@ -4,7 +4,7 @@ Cloudflare Worker + D1 for token metadata, prices, protocol events, and active t
 
 Indexing runs every minute and rotates through the chains in the deployment manifest, one chain per invocation. Each run uses a per-chain lease and a 50-subrequest budget that counts RPC fallback attempts and D1 calls.
 
-A fresh database starts at each chain's first observed head unless `startBlock` is set. Each run reads the head once and indexes consecutive ranges through the confirmed target, up to `SYNC_CHUNK_SIZE` blocks per range. Each D1 batch saves events, changed tick states at the range's ending block, and the checkpoint together. The Worker waits `SYNC_CHUNK_DELAY_MS` milliseconds before the next chunk when the request budget allows another chunk and the delay fits before the execution deadline. The next run resumes from the last committed checkpoint after a failure or execution limit. Each turn deletes one batch of expired events for the selected chain.
+Fresh cursors start at each chain's Core deployment block unless `startBlock` is set. Each run reads the head once and indexes consecutive ranges through the confirmed target, up to `SYNC_CHUNK_SIZE` blocks per range. Each D1 batch saves events, changed tick states at the range's ending block, and the checkpoint together. The Worker waits `SYNC_CHUNK_DELAY_MS` milliseconds before the next chunk when the request budget allows another chunk and the delay fits before the execution deadline. The next run resumes from the last committed checkpoint after a failure or execution limit. Each turn deletes one batch of expired events for the selected chain.
 
 ## Local
 
@@ -72,11 +72,12 @@ Connect `yld-cx/yield-orders` through Cloudflare Workers & Pages → GitHub. Cho
 
 The deployment token needs Worker deployment and **D1 Write** permissions for this account. Cloudflare's default generated build token omits D1; add that permission or select a custom token before the first build. See [Cloudflare build token permissions](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/#api-token). Later builds automatically reuse the database; optionally pin its ID as `database_id` or the build variable `YLD_D1_DATABASE_ID`.
 
-Use the Worker API for simple frontend reads (replace the local URL with your deployed Worker URL):
+Event and tick URLs use the `version` from the [deployment config](../../../protocol/ethereum/deployments/config.json) as their path prefix.
 
 ```sh
 curl 'http://localhost:8787/tokens?chainId=8453&addresses=0x4200000000000000000000000000000000000006'
-curl 'http://localhost:8787/events?chainId=8453&limit=50'
+protocol_version=$(node -p "require('@yld-cx/ethereum-protocol/deployments/config.json').version")
+curl "http://localhost:8787/v${protocol_version}/events?chainId=8453&limit=50"
 ```
 
 Token responses preserve the full `geckoTerminal` object, including prices, in one seven-day cache. Expired snapshots refresh on demand; failed refreshes preserve the previous data with `stale: true`. Prices are for discovery and baseTick estimates. Read transaction-critical decimals onchain.
@@ -97,8 +98,8 @@ Successful event and tick pages are cached for five minutes.
 
 ### Active ticks
 
-`GET /ticks` lists indexed ticks with available supply. Check live liquidity with `book` before trading.
+`GET /v<version>/ticks` lists indexed ticks with available supply. Check live liquidity with `book` before trading.
 
 ```sh
-curl -L 'http://localhost:8787/ticks?chainIds=8453&sort=priceX128&order=asc&groupBy=market&limit=8&page=0'
+curl -L "http://localhost:8787/v${protocol_version}/ticks?chainIds=8453&sort=priceX128&order=asc&groupBy=market&limit=8&page=0"
 ```

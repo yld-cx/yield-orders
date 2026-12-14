@@ -58,7 +58,7 @@ describe("bounded product grid", () => {
     expect(bookDirection("ask", true)).toBe(1);
     expect(humanPrice(priceAtTick(-196000), 18, 6)).not.toBe("0");
     expect(humanPrice(priceAtTick(-196000), 18, 6, true)).not.toBe("0");
-    expect(tickIdFor(1n, 0, -196000, 7)).not.toBe(tickIdFor(1n, 1, 196000, 7));
+    expect(tickIdFor(1n, 0, -196000)).not.toBe(tickIdFor(1n, 1, 196000));
   });
 });
 describe("shared selection", () => {

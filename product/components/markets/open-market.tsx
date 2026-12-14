@@ -1,4 +1,5 @@
 "use client";
+import { PRODUCT_MARKET } from "@yld-cx/sdk";
 import { queryKeys } from "@/lib/query-keys";
 import { Card, CardContent } from "@yld-cx/ui/components/ui/card";
 import { Badge } from "@yld-cx/ui/components/ui/badge";
@@ -156,6 +157,8 @@ function OpenMarketForm({
                       }
                       prepare={async () => ({
                         kind: "createPair",
+                        stepTicks: PRODUCT_MARKET.stepTicks,
+                        durationDays: PRODUCT_MARKET.duration,
                         tokenA: a as Address,
                         tokenB: b as Address,
                       })}

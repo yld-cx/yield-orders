@@ -8,7 +8,7 @@ Visit [yld.cx](https://yld.cx) to learn about the product, or integrate directly
 
 ## Deployments
 
-The deployment configuration is published in [`deployments/config.json`](deployments/config.json) and exported by the npm package. It records Core, the immutable `YieldOrdersAccounts` library, Lens, fee recipient, salts, compiler settings and creation/runtime code hashes.
+The deployment configuration is published in [`deployments/config.json`](deployments/config.json) and exported by the npm package. It records the protocol version, Core, the immutable `YieldOrdersAccounts` library, Lens, fee recipient, salts, compiler settings and creation/runtime code hashes.
 
 The current v0.5 contract is deployed at **`0x00005bb92400ff0D6FF5683aF63C61FBE56f29b0`** on:
 
@@ -364,6 +364,10 @@ Transfers must deliver **at least the requested amount**. Use WETH rather than n
 | `InvalidInput` / `UnsupportedToken` | Check bounds, amounts, and token transfer compatibility.                            |
 
 ERC-20 balance or allowance failures can also originate in the token contract. Preserve the user's limits when retrying.
+
+## Periphery deployments
+
+The [Resolver](deployments/resolver.json) and [Multiply](deployments/multiply.json) manifests pin the CreateX addresses and runtime hashes. Run `npm run test:periphery:fork:base` and the Ethereum and Robinhood equivalents before production. Use `YLD_CHECK_ONLY=true` with the deployment scripts for a read-only preflight. Deploy and verify on Base first, then roll out to the other supported chains and run `npm run sync:abi` in `product`.
 
 ## References and development
 

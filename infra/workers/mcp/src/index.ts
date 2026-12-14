@@ -1,3 +1,4 @@
+import { viemNetworkConfig } from "@yld-cx/sdk/ethereum";
 import {
   createMcpHandler,
   McpServer,
@@ -139,7 +140,7 @@ function readClient(env: Env, chain: Chain, signal: AbortSignal) {
   const { slug } = getNetwork(`eip155:${chain.id}`);
   const urls = rpcUrls(env, slug, chain.id);
   return createPublicClient({
-    chain,
+    ...viemNetworkConfig(chain),
     transport: createRpcFallbackTransport(
       { http: scopedHttp(signal), fallback },
       urls,
@@ -155,7 +156,7 @@ function executionClient(
 ) {
   const [url] = rpcUrls(env, slug, chain.id);
   return createPublicClient({
-    chain,
+    ...viemNetworkConfig(chain),
     transport: createRpcHttpTransport(scopedHttp(signal), url, {
       timeout: RPC_TIMEOUT_MS,
       retryCount: 0,
@@ -186,7 +187,7 @@ function executionBundler(env: Env, chain: Chain, client?: PublicClient) {
   )
     throw new Error("The bundler requires HTTPS or a loopback URL");
   return createBundlerClient({
-    chain,
+    ...viemNetworkConfig(chain),
     client,
     transport: createRpcHttpTransport(http, url.toString(), {
       batch: false,

@@ -33,7 +33,10 @@ export function termYieldFromAmounts(
 }
 
 export function marginalTermYield(
-  tick: Pick<TickState, "availableSupply" | "activeWorking" | "durationDays">,
+  tick: Pick<
+    TickState,
+    "availableX36" | "workingSupply" | "exitWorkingX36" | "durationDays"
+  >,
 ): number | undefined {
   const ratio = marginalTermYieldRatio(tick);
   return ratio ? termYieldFromAmounts(...ratio) : undefined;
@@ -91,7 +94,10 @@ export function yieldText(
 }
 
 export function tickYieldText(
-  tick: Pick<TickState, "availableSupply" | "activeWorking" | "durationDays">,
+  tick: Pick<
+    TickState,
+    "availableX36" | "workingSupply" | "exitWorkingX36" | "durationDays"
+  >,
   mode: YieldMode,
   sign?: YieldSign,
 ): string {

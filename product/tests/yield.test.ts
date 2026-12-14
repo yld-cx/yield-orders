@@ -1,3 +1,4 @@
+import { UNIT } from "@yld-cx/sdk";
 import { describe, expect, it } from "vitest";
 import {
   marginalTermYieldRatio,
@@ -15,8 +16,9 @@ import {
 } from "@/lib/yield";
 
 const tick = {
-  availableSupply: 500n,
-  activeWorking: 500n,
+  availableX36: 500n * UNIT,
+  workingSupply: 500n,
+  exitWorkingX36: 0n,
   durationDays: 7n,
 };
 
@@ -47,7 +49,12 @@ describe("shared yield calculations", () => {
     [7, "0.07%", "3.7161%"],
     [30, "0.3%", "3.7118%"],
   ])("uses the selected %sD term for both displays", (days, term, apy) => {
-    const state = { ...tick, activeWorking: 0n, durationDays: BigInt(days) };
+    const state = {
+      ...tick,
+      workingSupply: 0n,
+      exitWorkingX36: 0n,
+      durationDays: BigInt(days),
+    };
     expect(tickYieldText(state, "term")).toBe(term);
     expect(tickYieldText(state, "apy")).toBe(apy);
   });
@@ -63,8 +70,9 @@ describe("shared yield calculations", () => {
     "keeps Ask and Bid consistent across token decimals for %sD",
     (days) => {
       const side = (decimals: number) => ({
-        availableSupply: 500n * 10n ** BigInt(decimals),
-        activeWorking: 500n * 10n ** BigInt(decimals),
+        availableX36: 500n * 10n ** BigInt(decimals) * UNIT,
+        workingSupply: 500n * 10n ** BigInt(decimals),
+        exitWorkingX36: 0n,
         durationDays: BigInt(days),
       });
       for (const mode of ["apy", "term"] as const)
@@ -79,13 +87,13 @@ describe("shared yield calculations", () => {
 
   it("distinguishes unavailable liquidity and invalid amounts from zero yield", () => {
     for (const mode of ["apy", "term"] as const) {
-      expect(tickYieldText({ ...tick, availableSupply: 0n }, mode)).toBe("—");
+      expect(tickYieldText({ ...tick, availableX36: 0n }, mode)).toBe("—");
       expect(yieldText(undefined, 7, mode)).toBe("—");
     }
     expect(termYieldFromAmounts(1n, 0n)).toBeUndefined();
     expect(termYieldFromAmounts(-1n, 100n)).toBeUndefined();
     expect(marginalTermYield({ ...tick, durationDays: 0n })).toBeUndefined();
-    expect(marginalTermYield({ ...tick, activeWorking: -1n })).toBeUndefined();
+    expect(marginalTermYield({ ...tick, workingSupply: -1n })).toBeUndefined();
   });
 
   it.each([

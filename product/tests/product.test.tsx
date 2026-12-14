@@ -39,9 +39,10 @@ describe("product identity and security", () => {
         tickSeq: 0n,
         user: a,
         assetAmount: 1000n,
+        originalAssetAmount: 1000n,
         quotePrincipal: 2000n,
         fullTermYieldAsset: 100n,
-        closeFee: 20n,
+        remainingYieldAsset: 0n,
         openedAt: 100n,
         maturity: 604900n,
         status: 1,
@@ -185,7 +186,13 @@ describe("product identity and security", () => {
   it("renders market creation details and gas", () => {
     const preview: Preview = {
       plan: { calls: [] },
-      action: { kind: "createPair", tokenA: a, tokenB: b },
+      action: {
+        kind: "createPair",
+        tokenA: a,
+        tokenB: b,
+        stepTicks: 100,
+        durationDays: 7,
+      },
       account: a,
       chainId: 8453,
       blockNumber: 10n,

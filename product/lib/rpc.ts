@@ -1,6 +1,11 @@
 import { RPC_TIMEOUT_MS, RPC_RETRY_COUNT } from "@yld-cx/sdk";
 import { createPublicClient, http, type PublicClient } from "viem";
-import { EthereumClient, networks, getNetwork } from "@yld-cx/sdk/ethereum";
+import {
+  EthereumClient,
+  networks,
+  getNetwork,
+  viemNetworkConfig,
+} from "@yld-cx/sdk/ethereum";
 import {
   createRpcHttpTransport,
   rpcMulticallBatch,
@@ -35,7 +40,7 @@ export function getSdk(network: string): EthereumClient {
   if (!sdk) {
     sdk = new EthereumClient(
       createPublicClient({
-        chain: n.chain,
+        ...viemNetworkConfig(n.chain),
         transport: createRpcHttpTransport(http, rpcUrls[n.slug], {
           timeout: RPC_TIMEOUT_MS,
           retryCount: RPC_RETRY_COUNT,

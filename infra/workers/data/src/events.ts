@@ -1,11 +1,5 @@
-import rawAbi from "@yld-cx/ethereum-protocol" with { type: "json" };
-import {
-  decodeEventLog,
-  toEventSelector,
-  type Abi,
-  type AbiEvent,
-  type Hex,
-} from "viem";
+import { protocolAbi } from "@yld-cx/sdk/ethereum";
+import { decodeEventLog, toEventSelector, type AbiEvent, type Hex } from "viem";
 import {
   address,
   HttpError,
@@ -16,8 +10,8 @@ import {
 } from "./shared.ts";
 import { networkFor } from "./networks.ts";
 
-export const abi = rawAbi as Abi;
-export const eventAbi = abi.filter(
+export const abi = protocolAbi;
+export const eventAbi = (abi as readonly import("viem").Abi[number][]).filter(
   (item): item is AbiEvent => item.type === "event",
 );
 export const eventNames = eventAbi.map((item) => item.name);
@@ -27,13 +21,30 @@ const tickEvents = new Set([
   "Withdrawn",
   "UseOpened",
   "TermRepaid",
-  "TermClosed",
-  "ImmediateSwap",
+  "Closed",
+  "Swapped",
+  "Collected",
 ]);
 
 export function affectedTick(event: EventRow): bigint | undefined {
   if (tickEvents.has(event.event_name))
     return BigInt(JSON.parse(event.meta).tickId);
+}
+
+export function affectsLinkedCounterpart(event: EventRow) {
+  const meta = JSON.parse(event.meta);
+  switch (event.event_name) {
+    case "Supplied":
+    case "Withdrawn":
+    case "Collected":
+      return meta.linked === true;
+    case "Swapped":
+      return BigInt(meta.swap.conversion.fillX36.linked) > 0n;
+    case "Closed":
+      return BigInt(meta.conversion.fillX36.linked) > 0n;
+    default:
+      return false;
+  }
 }
 
 const selectors = new Map(
@@ -110,12 +121,12 @@ const filters = {
   tickId: "$.tickId",
   positionId: "$.positionId",
   pairId: "$.pairId",
-  supplier: "$.supplier",
+  owner: "$.owner",
   user: "$.user",
   taker: "$.taker",
   referrer: "$.referrer",
 } as const;
-const addressFilters = new Set(["supplier", "user", "taker", "referrer"]);
+const addressFilters = new Set(["owner", "user", "taker", "referrer"]);
 
 export function eventQuery(params: URLSearchParams) {
   validateParams(params, [
@@ -174,7 +185,8 @@ export function eventQuery(params: URLSearchParams) {
         throw new HttpError(400, `Invalid ${key}`);
       normalized = value;
     }
-    where.push(`json_extract(meta, '${path}') = ?`);
+    const field = `json_extract(meta, '${path}')`;
+    where.push(`${addressFilters.has(key) ? `lower(${field})` : field} = ?`);
     bindings.push(normalized);
   }
   // Cursor is bound to all filters (except limit), so it cannot silently paginate a different query.

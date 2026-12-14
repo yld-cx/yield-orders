@@ -1,4 +1,5 @@
-import test from "node:test";
+import { resolverDeployments as manifest } from "@yld-cx/sdk/ethereum";
+import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { RPC_BATCH_WAIT_MS } from "@yld-cx/sdk/ethereum/rpc";
 import { decodeFunctionData, erc20Abi, multicall3Abi } from "viem";
@@ -7,6 +8,18 @@ import { resolveChain } from "../src/execute.ts";
 import { Subrequests } from "../src/subrequests.ts";
 import { LIMITS } from "../src/config.ts";
 import type { Env } from "../src/shared.ts";
+
+const deploymentBlocks = Object.values(manifest.chains).map(
+  ({ deploymentBlock }) => deploymentBlock,
+);
+beforeEach(() => {
+  for (const chain of Object.values(manifest.chains))
+    Object.assign(chain, { deploymentBlock: 1 });
+});
+afterEach(() => {
+  for (const [index, chain] of Object.values(manifest.chains).entries())
+    Object.assign(chain, { deploymentBlock: deploymentBlocks[index] });
+});
 
 const urls = ["https://primary.rpc.test/", "https://secondary.rpc.test/"];
 const env = {

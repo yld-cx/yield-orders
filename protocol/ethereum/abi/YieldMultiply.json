@@ -1,37 +1,6 @@
 [
   {
-    "inputs": [
-      {
-        "internalType": "address",
-        "name": "yld",
-        "type": "address"
-      },
-      {
-        "internalType": "address",
-        "name": "morpho",
-        "type": "address"
-      },
-      {
-        "internalType": "address",
-        "name": "usd",
-        "type": "address"
-      },
-      {
-        "internalType": "address",
-        "name": "multiSend",
-        "type": "address"
-      },
-      {
-        "internalType": "address",
-        "name": "singleton",
-        "type": "address"
-      },
-      {
-        "internalType": "bytes32",
-        "name": "proxyHash",
-        "type": "bytes32"
-      }
-    ],
+    "inputs": [],
     "stateMutability": "nonpayable",
     "type": "constructor"
   },
@@ -69,6 +38,11 @@
   {
     "inputs": [],
     "name": "Unauthorized",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "UnsupportedChain",
     "type": "error"
   },
   {
@@ -211,12 +185,12 @@
             "type": "uint16"
           },
           {
-            "internalType": "enum YieldMultiply.Kind",
+            "internalType": "enum YieldMultiplyBase.Kind",
             "name": "kind",
             "type": "uint8"
           }
         ],
-        "internalType": "struct YieldMultiply.Execution",
+        "internalType": "struct YieldMultiplyBase.Execution",
         "name": "order",
         "type": "tuple"
       }
@@ -277,12 +251,12 @@
             "type": "uint16"
           },
           {
-            "internalType": "enum YieldMultiply.Kind",
+            "internalType": "enum YieldMultiplyBase.Kind",
             "name": "kind",
             "type": "uint8"
           }
         ],
-        "internalType": "struct YieldMultiply.Execution",
+        "internalType": "struct YieldMultiplyBase.Execution",
         "name": "order",
         "type": "tuple"
       },
@@ -423,12 +397,12 @@
             "type": "uint16"
           },
           {
-            "internalType": "enum YieldMultiply.Kind",
+            "internalType": "enum YieldMultiplyBase.Kind",
             "name": "kind",
             "type": "uint8"
           }
         ],
-        "internalType": "struct YieldMultiply.Execution",
+        "internalType": "struct YieldMultiplyBase.Execution",
         "name": "order",
         "type": "tuple"
       }
