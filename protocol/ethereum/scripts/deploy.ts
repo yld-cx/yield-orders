@@ -13,30 +13,16 @@ import { privateKeyToAccount } from "viem/accounts";
 import hre from "hardhat";
 import { TEST_FEE_TO, YLD_CHECK_ONLY, YLD_NETWORK } from "../hardhat.config.js";
 import {
-  assertLensManifest,
-  assertManifest,
   CREATE_X_ABI,
   CREATE_X_ADDRESS,
   CREATE_X_RUNTIME_HASH,
   NETWORKS,
-  predict,
-  predictLens,
-  readArtifact,
+  deploymentPlan,
   readManifest,
 } from "./deployment.js";
 
 const manifest = await readManifest();
-if (!manifest.address || !manifest.lens?.address || !manifest.feeTo || !manifest.rawSalt)
-  throw new Error("Core and Lens deployment pins are incomplete");
-const [artifact, lensArtifact] = await Promise.all([readArtifact(), readArtifact("YieldOrdersLens")]);
-const core = predict(artifact, manifest.feeTo, manifest.rawSalt);
-const lens = predictLens(lensArtifact, core.address);
-assertManifest(manifest, core);
-assertLensManifest(manifest, lens);
-const contracts = [
-  { name: "YieldOrders", rawSalt: manifest.rawSalt, ...core },
-  { name: "YieldOrdersLens", ...lens },
-];
+const contracts = await deploymentPlan(manifest);
 
 function clientFor(name: keyof typeof NETWORKS) {
   const network = NETWORKS[name];
@@ -73,7 +59,7 @@ for (const [name, network] of Object.entries(NETWORKS)) {
 }
 
 if (YLD_CHECK_ONLY) process.exit(0);
-if (manifest.feeTo.toLowerCase() === TEST_FEE_TO.toLowerCase())
+if (manifest.feeTo?.toLowerCase() === TEST_FEE_TO.toLowerCase())
   throw new Error("Temporary FEE_TO cannot be used for production deployment");
 const target = YLD_NETWORK as keyof typeof NETWORKS | undefined;
 if (!target || !(target in NETWORKS)) throw new Error("Set YLD_NETWORK to ethereum, base, or robinhood");

@@ -1,9 +1,13 @@
 // Independent BigInt rational Product-Sum oracle for Ethereum integration vectors.
 export const X = 10n ** 36n;
-export const P0 = 10n ** 39n;
+export const P0 = 10n ** 66n;
 export const F = 10n ** 9n;
-export const PMIN = 10n ** 30n;
+export const PMIN = 10n ** 57n;
 export const MAX = 10n ** 30n;
+
+export function wide(value: { hi: bigint; lo: bigint }): bigint {
+  return (value.hi << 256n) + value.lo;
+}
 
 export type Sums = { asset: bigint; yield: bigint; quote: bigint };
 export type Snapshot = { initial: bigint; generation: number; scale: number; P: bigint; sums: Sums };
@@ -18,6 +22,7 @@ export type Account = {
   activeFractions: Sums;
   exitFractions: Sums;
   timestamp: bigint;
+  vestedCreditX36: bigint;
 };
 const zero = (): Sums => ({ asset: 0n, yield: 0n, quote: 0n });
 const snap = (): Snapshot => ({ initial: 0n, generation: 0, scale: 0, P: P0, sums: zero() });
@@ -32,20 +37,25 @@ export const account = (): Account => ({
   activeFractions: zero(),
   exitFractions: zero(),
   timestamp: 0n,
+  vestedCreditX36: 0n,
 });
 const min = (a: bigint, b: bigint) => (a < b ? a : b);
 const Q128 = 1n << 128n;
 export function fullTermYield(available: bigint, activeWorking: bigint, amount: bigint, durationDays = 1n): bigint {
+  return fullTermYieldX36(available * X, activeWorking * X, amount, durationDays);
+}
+
+export function fullTermYieldX36(available: bigint, activeWorking: bigint, amount: bigint, durationDays = 1n): bigint {
   const principal = available + activeWorking;
   const before = (activeWorking * Q128) / principal;
-  const after = ((activeWorking + amount) * Q128) / principal;
+  const after = ((activeWorking + amount * X) * Q128) / principal;
   const fourth = (u: bigint) => {
     const square = (u * u) / Q128;
     return (square * square) / Q128;
   };
   const curve = 4n * (after - before) + 99n * (fourth(after) - fourth(before));
   const numerator = principal * durationDays * curve;
-  const denominator = 40_000n * Q128;
+  const denominator = 40_000n * Q128 * X;
   return (numerator + denominator - 1n) / denominator;
 }
 
@@ -53,7 +63,10 @@ export class DomainModel {
   P = P0;
   scale = 0;
   generation = 0;
-  principal = 0n;
+  totalX36 = 0n;
+  get principal() {
+    return this.totalX36 / X;
+  }
   sums = zero();
   history = new Map<string, Sums>();
   final = new Map<number, number>();
@@ -85,7 +98,7 @@ export class DomainModel {
   }
   gainX36(s: Snapshot, stream: keyof Sums): bigint {
     if (s.initial === 0n) return 0n;
-    const span = Math.min(8, this.end(s.generation) - s.scale);
+    const span = Math.min(18, this.end(s.generation) - s.scale);
     let numerator = 0n;
     for (let i = 0; i <= span; i++) {
       const delta = this.at(s.generation, s.scale + i)[stream] - (i === 0 ? s.sums[stream] : 0n);
@@ -101,22 +114,22 @@ export class DomainModel {
     return { next: this.take(this.principalX36(s)), gains };
   }
   deposit(amount: bigint) {
-    if (amount <= 0n || this.principal + amount > MAX) throw new Error("bound");
-    this.principal += amount;
+    if (amount <= 0n || this.totalX36 + amount > MAX * X) throw new Error("bound");
+    this.totalX36 += amount;
   }
   withdraw(amount: bigint) {
-    if (amount > this.principal) throw new Error("principal");
-    this.principal -= amount;
+    if (amount > this.totalX36) throw new Error("principal");
+    this.totalX36 -= amount;
   }
   fund(gain: Sums) {
-    if (this.principal === 0n) throw new Error("empty");
+    if (this.totalX36 === 0n) throw new Error("empty");
     for (const k of ["asset", "yield", "quote"] as const) {
-      if (gain[k] > MAX) throw new Error("bound");
-      this.sums[k] += (gain[k] * this.P) / this.principal;
+      if (gain[k] > MAX * X) throw new Error("bound");
+      this.sums[k] += (gain[k] * this.P) / this.totalX36;
     }
   }
   finishEmpty() {
-    if (this.principal !== 0n) return;
+    if (this.totalX36 !== 0n) return;
     this.history.set(this.key(this.generation, this.scale), { ...this.sums });
     this.final.set(this.generation, this.scale);
     this.generation++;
@@ -125,20 +138,20 @@ export class DomainModel {
     this.sums = zero();
   }
   deplete(loss: bigint) {
-    if (loss <= 0n || loss > this.principal) throw new Error("loss");
-    const before = this.principal;
-    this.principal -= loss;
-    if (this.principal === 0n) {
+    if (loss <= 0n || loss > this.totalX36) throw new Error("loss");
+    const before = this.totalX36;
+    this.totalX36 -= loss;
+    if (this.totalX36 === 0n) {
       this.finishEmpty();
       return;
     }
-    let nextP = (this.P * this.principal) / before;
+    let nextP = (this.P * this.totalX36) / before;
     if (nextP < PMIN) {
       this.history.set(this.key(this.generation, this.scale), { ...this.sums });
       this.sums = zero();
-      for (let i = 0; i < 4 && nextP < PMIN; i++) {
+      for (let i = 0; i < 8 && nextP < PMIN; i++) {
         this.scale++;
-        nextP = (this.P * this.principal * F ** BigInt(i + 1)) / before;
+        nextP = (this.P * this.totalX36 * F ** BigInt(i + 1)) / before;
       }
       if (nextP < PMIN) throw new Error("scale jump");
     }
@@ -149,19 +162,45 @@ export class DomainModel {
 export class TickModel {
   active = new DomainModel();
   exit = new DomainModel();
-  available = 0n;
+  availableX36 = 0n;
   working = 0n;
-  exitWorking = 0n;
+  exitWorkingX36 = 0n;
   accounts = new Map<string, Account>();
-  assetFees = 0n;
+  private rawAssetFees = 0n;
   quoteFees = 0n;
   fundedYield = 0n;
-  paidYield = 0n;
-  unvestedYieldFees = 0n;
-  exitAssetReserve = 0n;
-  activeQuoteReserve = 0n;
-  exitQuoteReserve = 0n;
+  paidYieldX36 = 0n;
+  unvestedYieldFeesX36 = 0n;
+  exitAssetReserveX36 = 0n;
+  activeQuoteReserveX36 = 0n;
+  exitQuoteReserveX36 = 0n;
   quoteEscrow = 0n;
+
+  get available() {
+    return this.availableX36 / X;
+  }
+  get exitWorking() {
+    return this.exitWorkingX36 / X;
+  }
+  get exitAssetReserve() {
+    return this.exitAssetReserveX36 / X;
+  }
+  get assetFees() {
+    return this.rawAssetFees + this.unvestedYieldFeesX36 / X;
+  }
+  set assetFees(value: bigint) {
+    this.rawAssetFees = value - this.unvestedYieldFeesX36 / X;
+  }
+  get unvestedYieldFees() {
+    return this.unvestedYieldFeesX36 / X;
+  }
+  get paidYield() {
+    return this.paidYieldX36 / X;
+  }
+  yieldReserveX36() {
+    return this.fundedYield * X - this.paidYieldX36 - this.unvestedYieldFeesX36;
+  }
+
   get(who: string) {
     let a = this.accounts.get(who);
     if (!a) {
@@ -170,6 +209,7 @@ export class TickModel {
     }
     return a;
   }
+
   sync(who: string) {
     const a = this.get(who);
     const accrue = (domain: DomainModel, snapshot: Snapshot, fractions: Sums, stream: keyof Sums): bigint => {
@@ -186,115 +226,165 @@ export class TickModel {
     a.exit = this.exit.take(this.exit.principalX36(a.exit));
     return a;
   }
-  supply(who: string, x: bigint, now = 0n) {
+
+  supply(who: string, raw: bigint, now = 0n) {
     const a = this.sync(who);
-    this.active.deposit(x);
-    this.available += x;
-    a.active = this.active.take(a.active.initial + x * X);
+    const amount = raw * X;
+    this.active.deposit(amount);
+    this.availableX36 += amount;
+    a.active = this.active.take(a.active.initial + amount);
     a.timestamp = now;
   }
-  swap(x: bigint, proceeds: bigint) {
-    this.active.fund({ asset: 0n, yield: 0n, quote: proceeds });
-    this.available -= x;
-    this.activeQuoteReserve += proceeds;
-    this.active.deplete(x);
+
+  swap(raw: bigint, proceeds: bigint) {
+    const amount = raw * X;
+    this.active.fund({ asset: 0n, yield: 0n, quote: proceeds * X });
+    this.availableX36 -= amount;
+    this.activeQuoteReserveX36 += proceeds * X;
+    this.active.deplete(amount);
   }
+
   withdraw(who: string, requested: bigint, now = 0n, duration = 86_400n) {
     const a = this.sync(who);
-    const x = min(requested, a.active.initial / X);
-    const beforeX36 = a.active.initial;
-    const attributable = x === 0n ? 0n : (a.owedActiveYield * x * X) / beforeX36;
-    const elapsed = min(now - a.timestamp, duration);
-    const yieldOut = (attributable * elapsed) / duration;
-    const unvested = attributable - yieldOut;
-    a.owedActiveYield -= attributable;
-    const availableOut = (x * this.available) / this.active.principal;
+    const x = min(requested * X, a.active.initial);
+    const owed = a.owedActiveYield * X + a.activeFractions.yield;
+    const attributable = x === 0n ? 0n : (owed * x) / a.active.initial;
+    const vested = (attributable * min(now - a.timestamp, duration)) / duration;
+    const unvested = attributable - vested;
+    a.owedActiveYield = (owed - attributable) / X;
+    a.activeFractions.yield = (owed - attributable) % X;
+    a.vestedCreditX36 += vested;
+    const yieldOut = a.vestedCreditX36 / X;
+    a.vestedCreditX36 %= X;
+
+    const availableOut = (x * this.availableX36) / this.active.totalX36;
     const workingToExit = x - availableOut;
-    this.available -= availableOut;
-    this.exitWorking += workingToExit;
+    this.availableX36 -= availableOut;
+    this.exitWorkingX36 += workingToExit;
     this.active.withdraw(x);
     if (workingToExit > 0n) this.exit.deposit(workingToExit);
-    a.active = this.active.take(a.active.initial - x * X);
-    a.exit = this.exit.take(a.exit.initial + workingToExit * X);
+    a.active = this.active.take(a.active.initial - x);
+    a.exit = this.exit.take(a.exit.initial + workingToExit);
+    const exitAsset = a.owedExitAsset * X + a.exitFractions.asset + (availableOut % X);
+    a.owedExitAsset = exitAsset / X;
+    a.exitFractions.asset = exitAsset % X;
+    this.exitAssetReserveX36 += availableOut % X;
     this.active.finishEmpty();
-    if (unvested > 0n) {
-      this.assetFees += unvested;
-      this.unvestedYieldFees += unvested;
-    }
-    this.paidYield += yieldOut;
-    return { x, availableOut, workingToExit, yieldOut, unvested };
+    this.unvestedYieldFeesX36 += unvested;
+    this.paidYieldX36 += yieldOut * X;
+    return {
+      x: x / X,
+      availableOut: availableOut / X,
+      workingToExit: workingToExit / X,
+      yieldOut,
+      unvested: unvested / X,
+      unvestedX36: unvested,
+      principalX36: x,
+      workingToExitX36: workingToExit,
+    };
   }
-  use(x: bigint) {
-    this.available -= x;
-    this.working += x;
-    this.quoteEscrow += x;
+
+  use(raw: bigint) {
+    this.availableX36 -= raw * X;
+    this.working += raw;
+    this.quoteEscrow += raw;
   }
-  repay(x: bigint, netYield: bigint) {
-    const e = min(x, this.exitWorking),
-      active = x - e;
-    const exitYield = (netYield * e) / x;
+
+  repay(raw: bigint, netYield: bigint) {
+    const fill = raw * X;
+    const e = min(fill, this.exitWorkingX36);
+    const exitYield = (netYield * X * e) / fill;
     if (e > 0n) {
       this.exit.fund({ asset: e, yield: exitYield, quote: 0n });
       this.exit.deplete(e);
     }
-    if (netYield - exitYield > 0n) this.active.fund({ asset: 0n, yield: netYield - exitYield, quote: 0n });
-    this.working -= x;
-    this.exitWorking -= e;
-    this.available += active;
-    this.exitAssetReserve += e;
-    this.quoteEscrow -= x;
+    const activeYield = netYield * X - exitYield;
+    if (activeYield > 0n) this.active.fund({ asset: 0n, yield: activeYield, quote: 0n });
+    this.working -= raw;
+    this.exitWorkingX36 -= e;
+    this.availableX36 += fill - e;
+    this.exitAssetReserveX36 += e;
+    this.quoteEscrow -= raw;
     this.fundedYield += netYield;
   }
+
   collect(who: string, now: bigint, duration = 86_400n) {
     const a = this.sync(who);
     const elapsed = min(now - a.timestamp, duration);
-    const activeYield = (a.owedActiveYield * elapsed) / duration;
-    const exitYield = (a.owedExitYield * elapsed) / duration;
-    const result = {
-      activeYield,
-      exitYield,
-      exitAsset: a.owedExitAsset,
-      activeQuote: a.owedActiveQuote,
-      exitQuote: a.owedExitQuote,
-    };
-    a.owedActiveYield -= activeYield;
-    a.owedExitYield -= exitYield;
-    a.owedExitAsset = 0n;
-    a.owedActiveQuote = 0n;
-    a.owedExitQuote = 0n;
+    const activeOwed = a.owedActiveYield * X + a.activeFractions.yield;
+    const exitOwed = a.owedExitYield * X + a.exitFractions.yield;
+    const activeEligible = (activeOwed * elapsed) / duration + a.vestedCreditX36;
+    const exitEligible = (exitOwed * elapsed) / duration;
+    const asset = a.owedExitAsset * X + a.exitFractions.asset;
+    const activeQuote = a.owedActiveQuote * X + a.activeFractions.quote;
+    const exitQuote = a.owedExitQuote * X + a.exitFractions.quote;
+    const assetOut = (activeEligible + exitEligible + asset) / X;
+    const quoteOut = (activeQuote + exitQuote) / X;
+    const debitAsset = min(asset, assetOut * X);
+    const debitExitYield = min(exitEligible, assetOut * X - debitAsset);
+    const debitActiveYield = assetOut * X - debitAsset - debitExitYield;
+    const debitCredit = min(a.vestedCreditX36, debitActiveYield);
+    const debitExitQuote = min(exitQuote, quoteOut * X);
+    const debitActiveQuote = quoteOut * X - debitExitQuote;
+
+    a.vestedCreditX36 -= debitCredit;
+    a.owedActiveYield = (activeOwed - debitActiveYield + debitCredit) / X;
+    a.activeFractions.yield = (activeOwed - debitActiveYield + debitCredit) % X;
+    a.owedExitYield = (exitOwed - debitExitYield) / X;
+    a.exitFractions.yield = (exitOwed - debitExitYield) % X;
+    a.owedExitAsset = (asset - debitAsset) / X;
+    a.exitFractions.asset = (asset - debitAsset) % X;
+    a.owedActiveQuote = (activeQuote - debitActiveQuote) / X;
+    a.activeFractions.quote = (activeQuote - debitActiveQuote) % X;
+    a.owedExitQuote = (exitQuote - debitExitQuote) / X;
+    a.exitFractions.quote = (exitQuote - debitExitQuote) % X;
     a.timestamp = now;
-    this.paidYield += activeYield + exitYield;
-    this.exitAssetReserve -= result.exitAsset;
-    this.activeQuoteReserve -= result.activeQuote;
-    this.exitQuoteReserve -= result.exitQuote;
-    return result;
+    this.paidYieldX36 += debitActiveYield + debitExitYield;
+    this.exitAssetReserveX36 -= debitAsset;
+    this.activeQuoteReserveX36 -= debitActiveQuote;
+    this.exitQuoteReserveX36 -= debitExitQuote;
+    return {
+      assetOut,
+      quoteOut,
+      activeYield: debitActiveYield / X,
+      exitYield: debitExitYield / X,
+      exitAsset: debitAsset / X,
+      activeQuote: debitActiveQuote / X,
+      exitQuote: debitExitQuote / X,
+    };
   }
-  close(x: bigint, grossQuote: bigint) {
-    const e = min(x, this.exitWorking);
-    const a = x - e;
-    const exitGross = (grossQuote * e) / x;
-    const activeGross = grossQuote - exitGross;
-    const eq = exitGross - exitGross / 1000n;
-    const aq = activeGross - activeGross / 1000n;
-    this.quoteFees += grossQuote - eq - aq;
-    if (e > 0n) {
+
+  close(raw: bigint, grossQuote: bigint) {
+    const fill = raw * X;
+    const exit = min(fill, this.exitWorkingX36);
+    const active = fill - exit;
+    const exitGross = (grossQuote * X * exit) / fill;
+    const regularGross = grossQuote * X - exitGross;
+    const exitFee = exitGross / (1000n * X);
+    const regularFee = regularGross / (1000n * X);
+    const eq = exitGross - exitFee * X;
+    const aq = regularGross - regularFee * X;
+    this.quoteFees += exitFee + regularFee;
+    if (exit > 0n) {
       this.exit.fund({ asset: 0n, yield: 0n, quote: eq });
-      this.exit.deplete(e);
+      this.exit.deplete(exit);
     }
-    if (a > 0n) {
+    if (active > 0n) {
       this.active.fund({ asset: 0n, yield: 0n, quote: aq });
-      this.active.deplete(a);
+      this.active.deplete(active);
     }
-    this.working -= x;
-    this.exitWorking -= e;
+    this.working -= raw;
+    this.exitWorkingX36 -= exit;
     this.quoteEscrow -= grossQuote;
-    this.exitQuoteReserve += eq;
-    this.activeQuoteReserve += aq;
+    this.exitQuoteReserveX36 += eq;
+    this.activeQuoteReserveX36 += aq;
   }
+
   assetLiability() {
-    return this.available + this.exitAssetReserve + this.fundedYield - this.paidYield - this.unvestedYieldFees;
+    return (this.availableX36 + this.exitAssetReserveX36 + this.yieldReserveX36() + X - 1n) / X;
   }
+
   quoteLiability() {
-    return this.quoteEscrow + this.activeQuoteReserve + this.exitQuoteReserve;
+    return this.quoteEscrow + (this.activeQuoteReserveX36 + this.exitQuoteReserveX36 + X - 1n) / X;
   }
 }

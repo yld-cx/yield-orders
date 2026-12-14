@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.38;
 
+import {YieldOrdersState} from "../libraries/YieldOrdersAccounts.sol";
 import {YieldOrders} from "../YieldOrders.sol";
 import {MockERC20} from "./MockERC20.sol";
 
@@ -38,39 +39,39 @@ contract YieldOrdersTest {
 
     function testFractionalPrincipalSurvives() public {
         vm.prank(A);
-        protocol.supply(tickId, 1, address(0));
+        protocol.supply(tickId, 1, false, 0, type(uint256).max, address(0));
         vm.prank(B);
-        protocol.supply(tickId, 1, address(0));
+        protocol.supply(tickId, 1, false, 0, type(uint256).max, address(0));
         vm.prank(TAKER);
         protocol.swap(tickId, 1, 1, 1, block.timestamp + 1, address(0));
         YieldOrders.TickView memory t = protocol.getTick(tickId);
         require(
-            t.activePrincipal == 1 && protocol.getDomain(tickId, YieldOrders.DomainKind.Active).P == 5e38,
+            t.regularPrincipalX36 == 1e36 && protocol.getDomain(tickId, YieldOrdersState.DomainKind.Active).P == 5e65,
             "product"
         );
-        YieldOrders.EarnPositionView memory a = protocol.getEarnPosition(A, tickId);
-        YieldOrders.EarnPositionView memory b = protocol.getEarnPosition(B, tickId);
-        require(a.activePrincipal == 0 && b.activePrincipal == 0, "raw floor");
-        require(a.activePrincipalX36 > 0 && b.activePrincipalX36 > 0, "fractional discovery");
-        require(a.claimableActiveQuote == 0 && b.claimableActiveQuote == 0, "quote floor");
+        YieldOrders.EarnPositionView memory a = protocol.getEarnPosition(A, tickId, false);
+        YieldOrders.EarnPositionView memory b = protocol.getEarnPosition(B, tickId, false);
+        require(a.legs[0].principalX36 == 5e35 && b.legs[0].principalX36 == 5e35, "fractional principal");
+        require(protocol.getEarnPositions(A, 0, 10).length == 1, "fractional discovery");
+        require(a.legs[0].activeQuoteX36.lo == 5e35 && b.legs[0].activeQuoteX36.lo == 5e35, "quote floor");
     }
 
     function testSupplyAndUseKeepProduct() public {
         vm.prank(A);
-        protocol.supply(tickId, 1000 ether, address(0));
+        protocol.supply(tickId, 1000 ether, false, 0, type(uint256).max, address(0));
         vm.prank(TAKER);
         protocol.use(tickId, 100 ether, type(uint256).max, block.timestamp + 1, address(0));
         YieldOrders.TickView memory t = protocol.getTick(tickId);
         require(
-            t.activePrincipal == 1000 ether &&
-                protocol.getDomain(tickId, YieldOrders.DomainKind.Active).P == protocol.P_PRECISION(),
+            t.regularPrincipalX36 == 1000 ether * 1e36 &&
+                protocol.getDomain(tickId, YieldOrdersState.DomainKind.Active).P == 1e66,
             "principal and product"
         );
         vm.warp(block.timestamp + 1);
         vm.prank(A);
-        YieldOrders.WithdrawPreview memory w = protocol.withdraw(tickId, 500 ether, 0, type(uint256).max);
-        require(w.availableAssetOut == 450 ether && w.workingToExit == 50 ether, "exit split");
+        (uint256 paid, ) = protocol.withdraw(tickId, 500 ether, false, 0, 0, type(uint256).max);
+        require(paid == 450 ether, "exit split");
         t = protocol.getTick(tickId);
-        require(t.activePrincipal == 500 ether && t.exitWorking == 50 ether, "domains");
+        require(t.regularPrincipalX36 == 500 ether * 1e36 && t.exitWorkingX36 == 50 ether * 1e36, "domains");
     }
 }

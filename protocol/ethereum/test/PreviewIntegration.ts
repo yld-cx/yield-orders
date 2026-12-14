@@ -1,3 +1,7 @@
+import { withdrawal as withdrawalResult } from "./helpers/results.js";
+import { directionalEarn, tickAmounts } from "./helpers/positions.js";
+import type { Abi } from "viem";
+import { deployCore } from "./helpers/deploy.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { network } from "hardhat";
@@ -37,7 +41,7 @@ describe("Multicall product previews", async () => {
     const asset = await viem.deployContract("MockERC20", ["Asset", "AST", 18]);
     const quote = await viem.deployContract("MockERC20", ["Quote", "QUO", 18]);
     const market = getContract({
-      address: (await viem.deployContract("YieldOrders", [fee.account.address])).address,
+      address: (await deployCore(viem, fee.account.address)).address,
       abi,
       client: { public: client, wallet: fee },
     });
@@ -48,10 +52,7 @@ describe("Multicall product previews", async () => {
     const direction = ast.address.toLowerCase() < quo.address.toLowerCase() ? 0 : 1;
     const tickId = BigInt(
       keccak256(
-        encodeAbiParameters(
-          [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }],
-          [pairId, direction, 0],
-        ),
+        encodeAbiParameters([{ type: "uint256" }, { type: "uint8" }, { type: "int32" }], [pairId, direction, 0]),
       ),
     );
     await market.write.createTick([pairId, direction, 0]);
@@ -81,7 +82,7 @@ describe("Multicall product previews", async () => {
         })
       ).result;
       const decoded = response.map((bytes, i) =>
-        decodeFunctionResult({ abi, functionName: calls[i].name as any, data: bytes }),
+        decodeFunctionResult({ abi: abi as Abi, functionName: calls[i].name, data: bytes }),
       ) as any[];
       assert.deepEqual(await market.read.getTick([tickId]), before, "eth_call changed Tick state");
       assert.equal(await market.read.nextPositionId(), positionCount, "eth_call created a position");
@@ -96,13 +97,15 @@ describe("Multicall product previews", async () => {
   it("decodes Supply, Use, Withdraw, Repay, Collect, Swap and Close from economic calls and getters", async () => {
     const { market, tickId, call, simulate, deadline } = await networkHelpers.loadFixture(setup);
     const supply = await simulate(alice, [
-      call("supply", [tickId, 1_000n * E, zeroAddress]),
-      call("getEarnPosition", [alice.account.address, tickId]),
+      call("supply", [tickId, 1_000n * E, false, 0n, MAX, zeroAddress]),
+      call("getEarnPosition", [alice.account.address, tickId, false]),
       call("getTick", [tickId]),
     ]);
-    assert.equal(supply[0], undefined); // Supply has no return; the appended getters provide the result.
-    await market.write.supply([tickId, 1_000n * E, zeroAddress], { account: alice.account });
-    assert.deepEqual(await market.read.getEarnPosition([alice.account.address, tickId]), supply[1]);
+    assert.equal(supply[0], 1_000n * E);
+    await market.write.supply([tickId, 1_000n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
+    assert.deepEqual(await market.read.getEarnPosition([alice.account.address, tickId, false]), supply[1]);
     assert.deepEqual(await market.read.getTick([tickId]), supply[2]);
 
     const [quotePrincipal, maximumYield] = await market.read.quoteUse([tickId, 400n * E]);
@@ -123,25 +126,27 @@ describe("Multicall product previews", async () => {
 
     await networkHelpers.time.increase(2);
     const withdraw = await simulate(alice, [
-      call("withdraw", [tickId, 500n * E, 300n * E, await deadline()]),
-      call("getEarnPosition", [alice.account.address, tickId]),
+      call("withdraw", [tickId, 500n * E, false, 300n * E, 0n, await deadline()]),
+      call("getEarnPosition", [alice.account.address, tickId, false]),
       call("getTick", [tickId]),
     ]);
-    assert.equal(withdraw[0].availableAssetOut, 300n * E);
-    assert.equal(withdraw[0].workingToExit, 200n * E);
-    const withdrawHash = await market.write.withdraw([tickId, 500n * E, 300n * E, await deadline()], {
+    assert.deepEqual(withdraw[0], [300n * E, 0n]);
+    assert.equal(withdraw[1].legs[0].exitPrincipalX36, 200n * E * 10n ** 36n);
+    const withdrawHash = await market.write.withdraw([tickId, 500n * E, false, 300n * E, 0n, await deadline()], {
       account: alice.account,
     });
-    const withdrawalEvent = parseEventLogs({
-      abi,
-      logs: (await client.getTransactionReceipt({ hash: withdrawHash })).logs,
-      eventName: "Withdrawn",
-    })[0].args;
-    assert.equal(withdrawalEvent.availableAssetOut, withdraw[0].availableAssetOut);
-    assert.equal(withdrawalEvent.workingToExit, withdraw[0].workingToExit);
-    assert.equal(withdrawalEvent.yieldAssetOut, withdraw[0].yieldAssetOut);
-    assert.equal(withdrawalEvent.unvestedYield, withdraw[0].unvestedYield);
-    assert.deepEqual(await market.read.getEarnPosition([alice.account.address, tickId]), withdraw[1]);
+    const withdrawalEvent = withdrawalResult(
+      parseEventLogs({
+        abi,
+        logs: (await client.getTransactionReceipt({ hash: withdrawHash })).logs,
+        eventName: "Withdrawn",
+      })[0].args,
+    );
+    assert.equal(withdrawalEvent.assetOut, withdraw[0][0]);
+    assert.equal(withdrawalEvent.quoteOut, withdraw[0][1]);
+    assert.equal(withdrawalEvent.assetExitX36, withdraw[1].legs[0].exitPrincipalX36);
+    assert.equal(withdrawalEvent.unvestedYieldX36, 0n);
+    assert.deepEqual(await market.read.getEarnPosition([alice.account.address, tickId, false]), withdraw[1]);
     assert.deepEqual(await market.read.getTick([tickId]), withdraw[2]);
 
     await networkHelpers.time.increase(3_600);
@@ -152,35 +157,36 @@ describe("Multicall product previews", async () => {
       logs: (await client.getTransactionReceipt({ hash: repayHash })).logs,
       eventName: "TermRepaid",
     })[0].args;
-    assert.equal(repayEvent.grossYieldAsset, repay[0].grossYieldAsset);
-    assert.equal(repayEvent.yieldFeeAsset, repay[0].yieldFeeAsset);
-    assert.equal(repay[0].totalAssetIn, repay[0].assetPrincipal + repay[0].grossYieldAsset);
-    assert.equal(repay[0].quotePrincipalUnlocked, position.quotePrincipal);
-    assert.equal(repay[0].positionId, newId);
-    assert.equal(repay[0].tickId, tickId);
+    assert.deepEqual(repay[0], [
+      repayEvent.assetPrincipal + repayEvent.settlement.grossYieldAsset,
+      repayEvent.quoteUnlocked,
+    ]);
+    assert.equal(repayEvent.quoteUnlocked, position.quotePrincipal);
+    assert.equal(repayEvent.positionId, newId);
+    assert.equal(repayEvent.tickId, tickId);
     await assert.rejects(market.read.getPosition([newId]), /NotFound/);
     assert.deepEqual(await market.read.getTick([tickId]), repay[1]);
 
     const collect = await simulate(alice, [
-      call("collect", [tickId]),
-      call("getEarnPosition", [alice.account.address, tickId]),
+      call("collect", [tickId, false]),
+      call("getEarnPosition", [alice.account.address, tickId, false]),
       call("getTick", [tickId]),
     ]);
-    const collectHash = await market.write.collect([tickId], { account: alice.account });
+    const collectHash = await market.write.collect([tickId, false], { account: alice.account });
     const collectEvent = parseEventLogs({
       abi,
       logs: (await client.getTransactionReceipt({ hash: collectHash })).logs,
       eventName: "Collected",
     })[0].args;
-    assert.equal(collectEvent.totalAssetOut, collect[0].totalAssetOut);
-    assert.equal(collectEvent.totalQuoteOut, collect[0].totalQuoteOut);
-    assert.deepEqual(await market.read.getEarnPosition([alice.account.address, tickId]), collect[1]);
+    assert.equal(collectEvent.assetOut, collect[0][0]);
+    assert.equal(collectEvent.quoteOut, collect[0][1]);
+    assert.deepEqual(await market.read.getEarnPosition([alice.account.address, tickId, false]), collect[1]);
     assert.deepEqual(await market.read.getTick([tickId]), collect[2]);
 
     const swap = await simulate(taker, [
       call("swap", [tickId, 100n * E, 100n * E, 0n, await deadline(), zeroAddress]),
       call("getTick", [tickId]),
-      call("getEarnPosition", [alice.account.address, tickId]),
+      call("getEarnPosition", [alice.account.address, tickId, false]),
     ]);
     const swapHash = await market.write.swap([tickId, 100n * E, 100n * E, 0n, await deadline(), zeroAddress], {
       account: taker.account,
@@ -190,11 +196,9 @@ describe("Multicall product previews", async () => {
       logs: (await client.getTransactionReceipt({ hash: swapHash })).logs,
       eventName: "Swapped",
     })[0].args;
-    assert.equal(swapEvent.grossQuote, swap[0].quotePrincipal);
-    assert.equal(swapEvent.regularMakerFee, swap[0].regularMakerFee);
-    assert.equal(swapEvent.netAssetOut, swap[0].netAssetOut);
+    assert.deepEqual(swap[0], [swapEvent.swap.quoteIn, swapEvent.swap.assetOut]);
     assert.deepEqual(await market.read.getTick([tickId]), swap[1]);
-    assert.deepEqual(await market.read.getEarnPosition([alice.account.address, tickId]), swap[2]);
+    assert.deepEqual(await market.read.getEarnPosition([alice.account.address, tickId, false]), swap[2]);
 
     const nextId = await market.read.nextPositionId();
     const [, nextYield] = await market.read.quoteUse([tickId, 100n * E]);
@@ -205,10 +209,14 @@ describe("Multicall product previews", async () => {
       call("getTick", [tickId]),
       call("getDomain", [tickId, 0]),
     ]);
-    assert.equal(closed[0].positionId, nextId);
-    assert.equal(closed[0].tickId, tickId);
-    assert.equal(closed[0].exitFill + closed[0].activeFill, 100n * E);
-    await market.write.close([nextId], { account: keeper.account });
+    assert.equal(closed[0], undefined);
+    const closeHash = await market.write.close([nextId], { account: keeper.account });
+    const { conversion } = parseEventLogs({
+      abi,
+      logs: (await client.getTransactionReceipt({ hash: closeHash })).logs,
+      eventName: "Closed",
+    })[0].args;
+    assert.equal(conversion.fillX36.exit + conversion.fillX36.regular, 100n * E * 10n ** 36n);
     await assert.rejects(market.read.getPosition([nextId]), /NotFound/);
     assert.deepEqual(await market.read.getTick([tickId]), closed[1]);
     assert.deepEqual(await market.read.getDomain([tickId, 0]), closed[2]);
@@ -216,39 +224,43 @@ describe("Multicall product previews", async () => {
 
   it("simulates exactly one automatic settlement step and enforces withdrawal execution limits", async () => {
     const { market, tickId, call, simulate, deadline } = await networkHelpers.loadFixture(setup);
-    await market.write.supply([tickId, 100n * E, zeroAddress], { account: alice.account });
+    await market.write.supply([tickId, 100n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
     await networkHelpers.time.increase(1);
     const earlier = await simulate(alice, [
-      call("withdraw", [tickId, 50n * E, 50n * E, await deadline()]),
+      call("withdraw", [tickId, 50n * E, false, 50n * E, 0n, await deadline()]),
       call("getTick", [tickId]),
     ]);
-    assert.equal(earlier[0].availableAssetOut, 50n * E);
+    assert.equal(earlier[0][0], 50n * E);
     const [, yieldQuote] = await market.read.quoteUse([tickId, 50n * E]);
     await market.write.use([tickId, 50n * E, yieldQuote, await deadline(), zeroAddress], { account: taker.account });
     await assert.rejects(
-      market.write.withdraw([tickId, 50n * E, 50n * E, await deadline()], { account: alice.account }),
+      market.write.withdraw([tickId, 50n * E, false, 50n * E, 0n, await deadline()], { account: alice.account }),
     );
     const unrestricted = await simulate(alice, [
-      call("withdraw", [tickId, 50n * E, 0n, await deadline()]),
+      call("withdraw", [tickId, 50n * E, false, 0n, 0n, await deadline()]),
       call("getTick", [tickId]),
     ]);
-    assert.equal(unrestricted[0].availableAssetOut, 25n * E);
-    await market.write.withdraw([tickId, 50n * E, 0n, await deadline()], { account: alice.account });
+    assert.equal(unrestricted[0][0], 25n * E);
+    await market.write.withdraw([tickId, 50n * E, false, 0n, 0n, await deadline()], { account: alice.account });
     assert.deepEqual(await market.read.getTick([tickId]), unrestricted[1]);
-    await assert.rejects(market.write.withdraw([tickId, 1n, 0n, 0n], { account: alice.account }));
+    await assert.rejects(market.write.withdraw([tickId, 1n, false, 0n, 0n, 0n], { account: alice.account }));
 
     await networkHelpers.time.increase(Number(DAY));
     const cursorBefore = (await market.read.getTick([tickId])).settleCursor;
-    const settled = await simulate(alice, [call("collect", [tickId]), call("getTick", [tickId])]);
+    const settled = await simulate(alice, [call("collect", [tickId, false]), call("getTick", [tickId])]);
     assert.equal(settled[1].settleCursor, cursorBefore + 1n);
-    await market.write.collect([tickId], { account: alice.account });
+    await market.write.collect([tickId, false], { account: alice.account });
     await assert.rejects(market.read.getPosition([1n]), /NotFound/);
     assert.deepEqual(await market.read.getTick([tickId]), settled[1]);
   });
 
   it("quotes Use before approval and distinguishes expected ERC-20 and slippage failures", async () => {
     const { market, ast, quo, tickId, call, simulate, deadline } = await networkHelpers.loadFixture(setup);
-    await market.write.supply([tickId, 100n * E, zeroAddress], { account: alice.account });
+    await market.write.supply([tickId, 100n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
     const [principal, yieldLimit] = await market.read.quoteUse([tickId, 10n * E]);
     assert.equal(principal, 10n * E);
     await quo.write.approve([market.address, 0n], { account: taker.account });
@@ -274,10 +286,16 @@ describe("Multicall product previews", async () => {
     );
     await quo.write.mint([taker.account.address, quoteBalance]);
     await ast.write.approve([market.address, 0n], { account: alice.account });
-    await revertsAs(simulate(alice, [call("supply", [tickId, 1n, zeroAddress])]), /ERC20InsufficientAllowance/);
+    await revertsAs(
+      simulate(alice, [call("supply", [tickId, 1n, false, 0n, MAX, zeroAddress])]),
+      /ERC20InsufficientAllowance/,
+    );
     await ast.write.approve([market.address, MAX], { account: alice.account });
     await revertsAs(
-      simulate(alice, [call("supply", [tickId, 1n, zeroAddress]), call("withdraw", [tickId, 1n, 0n, MAX])]),
+      simulate(alice, [
+        call("supply", [tickId, 1n, false, 0n, MAX, zeroAddress]),
+        call("withdraw", [tickId, 1n, false, 0n, 0n, MAX]),
+      ]),
       /Cooldown/,
     ); // same simulated timestamp
     const result = await simulate(taker, [

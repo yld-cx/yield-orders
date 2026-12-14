@@ -1,3 +1,5 @@
+import { directionalEarn, tickAmounts } from "./helpers/positions.js";
+import { deployCore } from "./helpers/deploy.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { network } from "hardhat";
@@ -14,7 +16,7 @@ describe("Pair grid, bitmap and Lens", async () => {
     const b = await viem.deployContract("MockERC20", ["B", "B", 6]);
     const tokens = [a, b].sort((a, b) => a.address.toLowerCase().localeCompare(b.address.toLowerCase()));
     const [token0, token1] = tokens;
-    const core = await viem.deployContract("YieldOrders", [fee.account.address]);
+    const core = await deployCore(viem, fee.account.address);
     const lens = await viem.deployContract("YieldOrdersLens", [core.address]);
     const createPair = async (days: bigint) => {
       const args = [token1.address, token0.address, 100, days] as const;
@@ -43,7 +45,7 @@ describe("Pair grid, bitmap and Lens", async () => {
       }
     }
     const supply = async (id: bigint, amount = 100_000n) =>
-      core.write.supply([id, amount, zeroAddress], { account: maker.account });
+      core.write.supply([id, amount, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: maker.account });
     return { core, lens, tokens, pair, createPair, createTick, supply };
   }
 
@@ -122,7 +124,17 @@ describe("Pair grid, bitmap and Lens", async () => {
       [...expected].filter(([price]) => price >= -25601 && price <= 25601),
     );
     assert.deepEqual(await lens.read.getTicks([pair, 0, -101, -99, 1]), [
-      [{ priceTick: -100, availableSupply: 3n, workingSupply: 0n, exitWorking: 0n }],
+      [
+        {
+          priceTick: -100,
+          availableSupply: 3n,
+          workingSupply: 0n,
+          availableX36: 3n * 10n ** 36n,
+          exitWorkingX36: 0n,
+          linkedPrincipalX36: 0n,
+          regularPrincipalX36: 3n * 10n ** 36n,
+        },
+      ],
       0,
       false,
     ]);
@@ -173,11 +185,13 @@ describe("Pair grid, bitmap and Lens", async () => {
     const earn = await lens.read.getPortfolio([maker.account.address, 0n, 1]);
     assert.ok(earn.hasMore);
     assert.equal((await lens.read.getPortfolio([maker.account.address, 1n, 1])).earn.length, 1);
-    await core.write.withdraw([ask, 100_000n, 100_000n, maxUint256], { account: maker.account });
+    await core.write.withdraw([ask, 100_000n, false, 100_000n, 0n, maxUint256], { account: maker.account });
     assert.equal(await summary(), 0n);
     const after = await lens.read.getPortfolio([maker.account.address, 0n, 1]);
-    assert.equal(after.earn[0].tickId, bid);
-    assert.equal(after.hasMore, false);
+    assert.equal(after.earn[0].provider.tickId, ask);
+    assert.equal(after.earn[0].position.legs[0].principalX36, 0n);
+    assert.equal(after.hasMore, true);
+    assert.equal((await lens.read.getPortfolio([maker.account.address, 1n, 1])).earn[0].provider.tickId, bid);
     assert.deepEqual(await lens.read.getPortfolio([taker.account.address, 0n, 1]), {
       earn: [],
       terms: [],
@@ -205,7 +219,7 @@ describe("Pair grid, bitmap and Lens", async () => {
             let expected = 0n;
             for (const tick of ticks) {
               if (tick.market !== market || tick.dir !== dir || Math.floor(tick.price / 25600) !== word) continue;
-              const q = await core.read.getTick([tick.id]);
+              const q = tickAmounts(await core.read.getTick([tick.id]));
               if (q.availableSupply !== 0n) expected |= 1n << BigInt(tick.price / 100 - word * 256);
             }
             assert.equal(await core.read.tickBitmap([market, dir, word]), expected);
@@ -220,7 +234,7 @@ describe("Pair grid, bitmap and Lens", async () => {
     for (let i = 0; i < 48; ++i) {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       const { id } = ticks[(seed >>> 4) % ticks.length];
-      const q = await core.read.getTick([id]);
+      const q = tickAmounts(await core.read.getTick([id]));
       const action = (seed >>> 11) % 8;
       if (action < 2) await supply(id, BigInt(1 + (seed % 2000)));
       if (action === 2 && q.availableSupply > 0n) {
@@ -244,10 +258,10 @@ describe("Pair grid, bitmap and Lens", async () => {
           }
         }
       }
-      if (action === 5 && (await core.read.getEarnPosition([maker.account.address, id])).activePrincipal > 0n) {
-        await core.write.withdraw([id, 1n, 0n, maxUint256], { account: maker.account });
+      if (action === 5 && (await directionalEarn(core, client, maker.account.address, id)).activePrincipal > 0n) {
+        await core.write.withdraw([id, 1n, false, 0n, 0n, maxUint256], { account: maker.account });
       }
-      if (action === 6) await core.write.collect([id], { account: maker.account });
+      if (action === 6) await core.write.collect([id, false], { account: maker.account });
       if (action === 7) {
         await networkHelpers.time.increase(60_000);
         await core.write.settle([id]);

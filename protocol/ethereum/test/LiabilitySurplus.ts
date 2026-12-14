@@ -1,3 +1,5 @@
+import { tickAmounts } from "./helpers/positions.js";
+import { deployCore } from "./helpers/deploy.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { network } from "hardhat";
@@ -20,7 +22,7 @@ describe("user liabilities and adversarial transfers", async () => {
       });
     const asset = await deploy();
     const quote = await deploy();
-    const market = await viem.deployContract("YieldOrders", [fee.account.address]);
+    const market = await deployCore(viem, fee.account.address);
     const direction = asset.address.toLowerCase() < quote.address.toLowerCase() ? 0 : 1;
     const create = async (dir: number, days: bigint) => {
       const [pair, , , exists] = await market.read.getPair([asset.address, quote.address, 100, days]);
@@ -39,9 +41,9 @@ describe("user liabilities and adversarial transfers", async () => {
       }
     }
     const supply = async (amount = 10000n) =>
-      market.write.supply([tick, amount, zeroAddress], { account: supplier.account });
+      market.write.supply([tick, amount, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: supplier.account });
     const withdraw = async (amount = MAX) =>
-      market.write.withdraw([tick, amount, 0n, MAX], { account: supplier.account });
+      market.write.withdraw([tick, amount, false, 0n, 0n, MAX], { account: supplier.account });
     const backed = async () => {
       for (const token of [asset, quote]) assert.ok((await surplus(market, token)) >= 0n);
     };
@@ -228,7 +230,9 @@ describe("user liabilities and adversarial transfers", async () => {
     const { market, asset, tick, create, direction, supply, withdraw } = await setup();
     await supply(100n);
     const second = await create(direction, 2n);
-    await market.write.supply([second, 10000n, zeroAddress], { account: supplier.account });
+    await market.write.supply([second, 10000n, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: supplier.account,
+    });
     await asset.write.configure([market.address, 0n, 0n, 1n, 0]);
     const before = await asset.read.balanceOf([supplier.account.address]);
     await assert.rejects(withdraw(1n), /Invariant/);
@@ -334,7 +338,7 @@ describe("user liabilities and adversarial transfers", async () => {
       const forward = i % 2 === 1;
       const id = i === 1 ? tick : i === 2 ? reverse : await create(forward ? direction : 1 - direction, BigInt(i));
       const amount = BigInt(10_000 + i * 123);
-      await market.write.supply([id, amount, zeroAddress], { account: supplier.account });
+      await market.write.supply([id, amount, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: supplier.account });
       if (forward) a += amount;
       else q += amount;
       const x = amount / 3n;
@@ -377,7 +381,9 @@ describe("user liabilities and adversarial transfers", async () => {
         await supply();
         // Quote also backs another Tick, so the token can debit other reserves;
         // the protocol must reject that debit itself rather than rely on token failure.
-        await market.write.supply([reverse, 2000n, zeroAddress], { account: supplier.account });
+        await market.write.supply([reverse, 2000n, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+          account: supplier.account,
+        });
         if (action === "repay") {
           await market.write.use([tick, 1000n, MAX, MAX, zeroAddress], { account: taker.account });
         } else if (action === "collect") {
@@ -409,7 +415,7 @@ describe("user liabilities and adversarial transfers", async () => {
               ? market.write.swap([tick, 1000n, MAX, 0n, MAX, zeroAddress], { account: taker.account })
               : action === "repay"
                 ? market.write.repay([1n, MAX], { account: taker.account })
-                : market.write.collect([tick], { account: supplier.account });
+                : market.write.collect([tick, false], { account: supplier.account });
         if (!covered) {
           await assert.rejects(execute(), /Invariant/);
           assert.deepEqual(await snapshot(), before);
@@ -458,7 +464,9 @@ describe("user liabilities and adversarial transfers", async () => {
       const id = i === 0 ? tick : await create(forward ? direction : 1 - direction, days);
       const model = new TickModel();
       states.push({ id, forward, days, model });
-      const supplied = await market.write.supply([id, 100000n, zeroAddress], { account: supplier.account });
+      const supplied = await market.write.supply([id, 100000n, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+        account: supplier.account,
+      });
       model.supply(supplier.account.address, 100000n, await timestamp(supplied));
       await check();
       const positionId = await market.read.nextPositionId();
@@ -470,7 +478,7 @@ describe("user liabilities and adversarial transfers", async () => {
       await market.write.use([id, 20000n, MAX, MAX, zeroAddress], { account: taker.account });
       model.use(20000n);
       await check();
-      const withdrawal = await market.write.withdraw([id, 80000n, 0n, MAX], { account: supplier.account });
+      const withdrawal = await market.write.withdraw([id, 80000n, false, 0n, 0n, MAX], { account: supplier.account });
       model.withdraw(supplier.account.address, 80000n, await timestamp(withdrawal), days * 86400n);
       await check();
       await networkHelpers.time.increase(3600);
@@ -484,14 +492,14 @@ describe("user liabilities and adversarial transfers", async () => {
       model.quoteFees += 4n;
       model.assetFees += 4n;
       await check();
-      const earlyClaim = await market.write.collect([id], { account: supplier.account });
+      const earlyClaim = await market.write.collect([id, false], { account: supplier.account });
       model.collect(supplier.account.address, await timestamp(earlyClaim), days * 86400n);
       await check();
     }
     await networkHelpers.time.increase(7 * 86400);
     for (const { id, days, model } of states) {
       // Collect's mandatory cursor step automatically closes the remaining mature Use.
-      const claim = await market.write.collect([id], { account: supplier.account });
+      const claim = await market.write.collect([id, false], { account: supplier.account });
       model.close(20000n, 20000n);
       const expected = model.collect(supplier.account.address, await timestamp(claim), days * 86400n);
       const actual = parseEventLogs({
@@ -499,12 +507,10 @@ describe("user liabilities and adversarial transfers", async () => {
         logs: (await client.getTransactionReceipt({ hash: claim })).logs,
         eventName: "Collected",
       })[0].args;
-      assert.equal(actual.exitQuote, expected.exitQuote);
-      assert.equal(actual.activeQuote, expected.activeQuote);
-      assert.equal(actual.activeYieldAsset, expected.activeYield);
-      assert.equal(actual.exitYieldAsset, expected.exitYield);
+      assert.equal(actual.quoteOut, expected.quoteOut);
+      assert.equal(actual.assetOut, expected.assetOut);
       await check();
-      const withdrawn = await market.write.withdraw([id, MAX, 0n, MAX], { account: supplier.account });
+      const withdrawn = await market.write.withdraw([id, MAX, false, 0n, 0n, MAX], { account: supplier.account });
       model.withdraw(supplier.account.address, MAX, await timestamp(withdrawn), days * 86400n);
       await check();
     }
@@ -518,7 +524,7 @@ describe("user liabilities and adversarial transfers", async () => {
     }
     await check();
     // The unused reverse Tick remains empty; no unused-market liability is invented.
-    assert.equal((await market.read.getTick([reverse])).activePrincipal, 0n);
+    assert.equal(tickAmounts(await market.read.getTick([reverse])).activePrincipal, 0n);
   });
 
   it("multicall rolls back an earlier claim if a later transfer would underfund reserves", async () => {
@@ -526,7 +532,11 @@ describe("user liabilities and adversarial transfers", async () => {
     await supply();
     await asset.write.mint([market.address, 1n]);
     await asset.write.configure([market.address, 0n, 0n, 1n, 0]);
-    const call = encodeFunctionData({ abi: market.abi, functionName: "withdraw", args: [tick, 1n, 0n, MAX] });
+    const call = encodeFunctionData({
+      abi: market.abi,
+      functionName: "withdraw",
+      args: [tick, 1n, false, 0n, 0n, MAX],
+    });
     await assert.rejects(market.write.multicall([[call, call]], { account: supplier.account }), /Invariant/);
     assert.equal(await market.read.tokenLiability([asset.address]), 10000n);
     assert.equal(await surplus(market, asset), 1n);

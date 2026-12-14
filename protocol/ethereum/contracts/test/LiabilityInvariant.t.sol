@@ -40,13 +40,13 @@ contract LiabilityInvariantTest {
         uint256 gift = uint256(giftSeed) % 10;
         uint256 debit = uint256(debitSeed) % 4;
         uint256 credit = uint256(creditSeed) % 4;
-        p.supply(tick, principal, address(0));
-        p.supply(otherTick, 12345, address(0));
+        p.supply(tick, principal, false, 0, type(uint256).max, address(0));
+        p.supply(otherTick, 12345, false, 0, type(uint256).max, address(0));
         a.mint(address(p), gift);
         a.configure(address(p), 0, int256(credit), int256(debit), 0);
         vm.warp(block.timestamp + 1);
         uint256 beforeRecipient = a.balanceOf(address(this));
-        (bool ok, ) = address(p).call(abi.encodeCall(p.withdraw, (tick, withdrawal, 0, type(uint256).max)));
+        (bool ok, ) = address(p).call(abi.encodeCall(p.withdraw, (tick, withdrawal, false, 0, 0, type(uint256).max)));
         require(ok == (gift >= debit), "accept iff surplus covers extra debit");
         uint256 liability = principal + 12345 - (ok ? withdrawal : 0);
         require(p.tokenLiability(address(a)) == liability, "aggregate user claims");
@@ -67,8 +67,8 @@ contract LiabilityInvariantTest {
         uint256 qDeposit = 1 + uint256(qSeed);
         uint256 x = 1 + (uint256(xSeed) % qDeposit);
         uint256 y = aDeposit / 3;
-        p.supply(forward, aDeposit, address(0));
-        p.supply(reverse, qDeposit, address(0));
+        p.supply(forward, aDeposit, false, 0, type(uint256).max, address(0));
+        p.supply(reverse, qDeposit, false, 0, type(uint256).max, address(0));
         p.swap(reverse, x, type(uint256).max, 0, type(uint256).max, address(0));
         p.use(forward, y, type(uint256).max, type(uint256).max, address(0));
         uint256 expectedA = aDeposit - y + x - x / 1000;
@@ -105,7 +105,7 @@ contract LiabilityInvariantTest {
                     : mode % 4 == 2
                         ? gift + 1
                         : gift / 2;
-        p.supply(tick, principal, address(0));
+        p.supply(tick, principal, false, 0, type(uint256).max, address(0));
         a.mint(address(p), gift);
         a.configure(address(p), 0, 0, int256(debit), 0);
         (bool ok, ) = address(p).call(abi.encodeCall(p.collectProtocolFees, (address(a), request)));

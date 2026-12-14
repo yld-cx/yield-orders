@@ -45,8 +45,8 @@ contract FlashTest is IYieldOrdersFlashCallback {
         uint256 pair = core.createPair(address(asset), address(quote), 100, 1);
         tick = core.createTick(pair, direction, 0);
         otherTick = core.createTick(pair, 1 - direction, 0);
-        core.supply(tick, 100_000, address(0));
-        core.supply(otherTick, 100_000, address(0));
+        core.supply(tick, 100_000, false, 0, type(uint256).max, address(0));
+        core.supply(otherTick, 100_000, false, 0, type(uint256).max, address(0));
     }
 
     function onYieldOrdersFlash(address token, uint256 amount, uint256 repayAmount, bytes calldata data) external {
@@ -62,13 +62,13 @@ contract FlashTest is IYieldOrdersFlashCallback {
             require(!collection, "collection within loan");
         }
         if (mode == Mode.RunActions) {
-            core.withdraw(tick, 100, 0, MAX);
+            core.withdraw(tick, 100, false, 0, 0, MAX);
             bytes[] memory actions = new bytes[](5);
-            actions[0] = abi.encodeCall(core.supply, (tick, 300, address(0)));
+            actions[0] = abi.encodeCall(core.supply, (tick, 300, false, 0, MAX, address(0)));
             actions[1] = abi.encodeCall(core.use, (tick, 250, MAX, MAX, address(0)));
             actions[2] = abi.encodeCall(core.repay, (core.nextPositionId(), MAX));
             actions[3] = abi.encodeCall(core.swap, (tick, 1_000, MAX, 999, MAX, address(0)));
-            actions[4] = abi.encodeCall(core.collect, (tick));
+            actions[4] = abi.encodeCall(core.collect, (tick, false));
             core.multicall(actions);
             core.close(1);
             core.settle(otherTick);
@@ -139,7 +139,7 @@ contract FlashTest is IYieldOrdersFlashCallback {
         uint8 direction = address(hook) < address(quote) ? 0 : 1;
         uint256 hookTick = core.createTick(core.createPair(address(hook), address(quote), 100, 1), direction, 0);
         hook.arm(address(core), abi.encodeCall(core.flash, (address(hook), 1, abi.encode(Mode.Approve))));
-        core.supply(hookTick, 20_000, address(0));
+        core.supply(hookTick, 20_000, false, 0, type(uint256).max, address(0));
         require(hook.attempted() && !hook.succeeded(), "guarded during token call");
     }
 

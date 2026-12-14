@@ -1,3 +1,7 @@
+import { wide } from "./reference.js";
+import { withdrawal as withdrawalResult } from "./helpers/results.js";
+import { directionalEarn, tickAmounts } from "./helpers/positions.js";
+import { deployCore } from "./helpers/deploy.js";
 import { surplus } from "./helpers/custody.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -22,7 +26,7 @@ describe("provider Yield vesting", async () => {
   async function setup() {
     const asset = await viem.deployContract("MockERC20", ["Asset", "AST", 18]);
     const quote = await viem.deployContract("MockERC20", ["Quote", "QUO", 18]);
-    const deployed = await viem.deployContract("YieldOrders", [fee.account.address]);
+    const deployed = await deployCore(viem, fee.account.address);
     const market = withSimulatedActions(
       getContract({ address: deployed.address, abi, client: { public: client, wallet: fee } }),
       client,
@@ -37,10 +41,7 @@ describe("provider Yield vesting", async () => {
     const direction = ast.address.toLowerCase() < quo.address.toLowerCase() ? 0 : 1;
     const tickId = BigInt(
       keccak256(
-        encodeAbiParameters(
-          [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }],
-          [pairId, direction, 0],
-        ),
+        encodeAbiParameters([{ type: "uint256" }, { type: "uint8" }, { type: "int32" }], [pairId, direction, 0]),
       ),
     );
     await market.write.createTick([pairId, direction, 0]);
@@ -62,13 +63,15 @@ describe("provider Yield vesting", async () => {
       });
     };
     const checkAsset = async () => {
-      const t = await market.read.getTick([tickId]);
+      const t = tickAmounts(await market.read.getTick([tickId]));
       assert.ok((await market.read.tokenLiability([ast.address])) >= t.availableSupply);
       assert.ok((await ast.read.balanceOf([market.address])) >= (await market.read.tokenLiability([ast.address])));
     };
     const withdrawn = async (hash: `0x${string}`) =>
-      parseEventLogs({ abi, logs: (await client.getTransactionReceipt({ hash })).logs, eventName: "Withdrawn" })[0]
-        .args;
+      withdrawalResult(
+        parseEventLogs({ abi, logs: (await client.getTransactionReceipt({ hash })).logs, eventName: "Withdrawn" })[0]
+          .args,
+      );
     const collected = async (hash: `0x${string}`) =>
       parseEventLogs({ abi, logs: (await client.getTransactionReceipt({ hash })).logs, eventName: "Collected" });
     return { market, ast, tickId, deadline, fund, checkAsset, withdrawn, collected };
@@ -76,76 +79,84 @@ describe("provider Yield vesting", async () => {
 
   it("resets Supply and Collect timestamps and blocks same-timestamp Withdraw", async () => {
     const { market, tickId, collected } = await networkHelpers.loadFixture(setup);
-    await market.write.supply([tickId, 100n * E, zeroAddress], { account: alice.account });
-    let p = await market.read.getEarnPosition([alice.account.address, tickId]);
+    await market.write.supply([tickId, 100n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
+    let p = await directionalEarn(market, client, alice.account.address, tickId);
     assert.equal(p.timestamp, (await client.getBlock()).timestamp);
     assert.equal(p.vestingElapsedSeconds, 0n);
     await assert.rejects(
       market.write.multicall(
         [
           [
-            encodeFunctionData({ abi, functionName: "collect", args: [tickId] }),
-            encodeFunctionData({ abi, functionName: "withdraw", args: [tickId, 1n, 0n, MAX] }),
+            encodeFunctionData({ abi, functionName: "collect", args: [tickId, false] }),
+            encodeFunctionData({ abi, functionName: "withdraw", args: [tickId, 1n, false, 0n, 0n, MAX] }),
           ],
         ],
         { account: alice.account },
       ),
     );
-    const hash = await market.write.collect([tickId], { account: alice.account });
+    const hash = await market.write.collect([tickId, false], { account: alice.account });
     assert.equal((await collected(hash)).length, 1);
-    p = await market.read.getEarnPosition([alice.account.address, tickId]);
+    p = await directionalEarn(market, client, alice.account.address, tickId);
     assert.equal(p.timestamp, (await client.getBlock()).timestamp);
-    await market.write.withdraw([tickId, 1n], { account: alice.account });
-    assert.equal((await market.read.getEarnPosition([alice.account.address, tickId])).timestamp, p.timestamp);
+    await market.write.withdraw([tickId, 1n, false, 0n, 0n, (1n << 256n) - 1n], { account: alice.account });
+    assert.equal((await directionalEarn(market, client, alice.account.address, tickId)).timestamp, p.timestamp);
   });
 
   it("collects zero, partial-term and full-term Yield while retaining unpaid Yield", async () => {
     const { market, tickId, fund, collected, checkAsset } = await networkHelpers.loadFixture(setup);
-    await market.write.supply([tickId, 1_000n * E, zeroAddress], { account: alice.account });
+    await market.write.supply([tickId, 1_000n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
     await fund();
-    let p = await market.read.getEarnPosition([alice.account.address, tickId]);
+    let p = await directionalEarn(market, client, alice.account.address, tickId);
     assert.ok(p.outstandingActiveYieldAsset > 0n);
     assert.equal(
       p.claimableActiveYieldAsset,
       (BigInt(p.outstandingActiveYieldAsset) * BigInt(p.vestingElapsedSeconds)) / DAY,
     );
     const before = await market.simulate.previewCollect([tickId, alice.account.address]);
-    assert.equal(before.outstandingActiveYieldAsset, p.outstandingActiveYieldAsset - before.activeYieldAsset);
-    assert.equal(before.vestingRemainingSeconds, DAY);
+    assert.equal(before.totalAssetOut, (wide(p.exact.outstandingYield) * p.vestingElapsedSeconds) / DAY / X);
     const hash = await market.write.multicall(
       [
         [
-          encodeFunctionData({ abi, functionName: "collect", args: [tickId] }),
-          encodeFunctionData({ abi, functionName: "collect", args: [tickId] }),
+          encodeFunctionData({ abi, functionName: "collect", args: [tickId, false] }),
+          encodeFunctionData({ abi, functionName: "collect", args: [tickId, false] }),
         ],
       ],
       { account: alice.account },
     );
     const paid = await collected(hash);
-    assert.ok(paid[0].args.activeYieldAsset > 0n);
-    assert.equal(paid[1].args.activeYieldAsset, 0n);
-    p = await market.read.getEarnPosition([alice.account.address, tickId]);
+    assert.ok(paid[0].args.assetOut > 0n);
+    assert.equal(paid[1].args.assetOut, 0n);
+    p = await directionalEarn(market, client, alice.account.address, tickId);
     assert.equal(p.claimableActiveYieldAsset, 0n);
     assert.ok(p.outstandingActiveYieldAsset > 0n);
-    assert.deepEqual(await market.read.getEarnPositions([alice.account.address, 0n, 10n]), [tickId]);
+    assert.deepEqual(await market.read.getEarnPositions([alice.account.address, 0n, 10n]), [{ tickId, linked: false }]);
     await networkHelpers.time.increase(Number(DAY));
     const full = await market.simulate.previewCollect([tickId, alice.account.address]);
     assert.equal(full.activeYieldAsset, p.outstandingActiveYieldAsset);
-    assert.equal(full.vestingRemainingSeconds, 0n);
-    await market.write.collect([tickId], { account: alice.account });
-    assert.equal((await market.read.getEarnPosition([alice.account.address, tickId])).outstandingActiveYieldAsset, 0n);
+    assert.equal(full.totalAssetOut, full.activeYieldAsset);
+    await market.write.collect([tickId, false], { account: alice.account });
+    assert.equal(
+      (await directionalEarn(market, client, alice.account.address, tickId)).outstandingActiveYieldAsset,
+      0n,
+    );
     await checkAsset();
   });
 
   it("vests newly repaid Yield from the provider timestamp and restarts after a zero-value Collect", async () => {
     const { market, tickId, deadline, collected, checkAsset } = await networkHelpers.loadFixture(setup);
-    await market.write.supply([tickId, 1_000n * E, zeroAddress], { account: alice.account });
-    const supplied = await market.read.getEarnPosition([alice.account.address, tickId]);
+    await market.write.supply([tickId, 1_000n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
+    const supplied = await directionalEarn(market, client, alice.account.address, tickId);
     const [, full] = await market.read.quoteUse([tickId, 100n * E]);
     await market.write.use([tickId, 100n * E, full, await deadline(), zeroAddress], { account: taker.account });
     await networkHelpers.time.increase(12 * 3_600);
     await market.write.repay([1n, full], { account: taker.account });
-    const funded = await market.read.getEarnPosition([alice.account.address, tickId]);
+    const funded = await directionalEarn(market, client, alice.account.address, tickId);
     assert.equal(funded.timestamp, supplied.timestamp);
     assert.ok(funded.outstandingActiveYieldAsset > 0n);
     assert.equal(
@@ -156,8 +167,8 @@ describe("provider Yield vesting", async () => {
     const first = await market.write.multicall(
       [
         [
-          encodeFunctionData({ abi, functionName: "collect", args: [tickId] }),
-          encodeFunctionData({ abi, functionName: "collect", args: [tickId] }),
+          encodeFunctionData({ abi, functionName: "collect", args: [tickId, false] }),
+          encodeFunctionData({ abi, functionName: "collect", args: [tickId, false] }),
         ],
       ],
       { account: alice.account },
@@ -165,92 +176,107 @@ describe("provider Yield vesting", async () => {
     const events = await collected(first);
     const firstEvent = events[0].args;
     assert.equal(
-      firstEvent.activeYieldAsset,
+      firstEvent.assetOut,
       (funded.outstandingActiveYieldAsset * ((await client.getBlock()).timestamp - supplied.timestamp)) / DAY,
     );
-    assert.equal(events[1].args.activeYieldAsset, 0n);
-    const remaining = await market.read.getEarnPosition([alice.account.address, tickId]);
+    assert.equal(events[1].args.assetOut, 0n);
+    const remaining = await directionalEarn(market, client, alice.account.address, tickId);
     assert.ok(remaining.outstandingActiveYieldAsset > 0n);
-    const afterReset = await market.read.getEarnPosition([alice.account.address, tickId]);
+    const afterReset = await directionalEarn(market, client, alice.account.address, tickId);
     assert.equal(afterReset.timestamp, (await client.getBlock()).timestamp);
     assert.equal(afterReset.claimableActiveYieldAsset, 0n);
     assert.equal(afterReset.outstandingActiveYieldAsset, remaining.outstandingActiveYieldAsset);
     await networkHelpers.time.increase(Number(DAY));
     assert.equal(
-      (await market.read.getEarnPosition([alice.account.address, tickId])).claimableActiveYieldAsset,
+      (await directionalEarn(market, client, alice.account.address, tickId)).claimableActiveYieldAsset,
       remaining.outstandingActiveYieldAsset,
     );
-    await market.write.collect([tickId], { account: alice.account });
+    await market.write.collect([tickId, false], { account: alice.account });
     await checkAsset();
   });
 
   it("restarts outstanding Yield on additional Supply with and without preceding Collect", async () => {
     const { market, tickId, fund } = await networkHelpers.loadFixture(setup);
-    await market.write.supply([tickId, 1_000n * E, zeroAddress], { account: alice.account });
+    await market.write.supply([tickId, 1_000n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
     await fund();
-    const old = await market.read.getEarnPosition([alice.account.address, tickId]);
-    await market.write.supply([tickId, 10n * E, zeroAddress], { account: alice.account });
-    let p = await market.read.getEarnPosition([alice.account.address, tickId]);
+    const old = await directionalEarn(market, client, alice.account.address, tickId);
+    await market.write.supply([tickId, 10n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: alice.account });
+    let p = await directionalEarn(market, client, alice.account.address, tickId);
     assert.equal(p.outstandingActiveYieldAsset, old.outstandingActiveYieldAsset);
     assert.equal(p.claimableActiveYieldAsset, 0n);
     await networkHelpers.time.increase(3_600);
     const claim = await market.simulate.previewCollect([tickId, alice.account.address]);
-    const hash = await market.write.collect([tickId], { account: alice.account });
+    const hash = await market.write.collect([tickId, false], { account: alice.account });
     assert.ok(hash);
-    p = await market.read.getEarnPosition([alice.account.address, tickId]);
+    p = await directionalEarn(market, client, alice.account.address, tickId);
     assert.ok(p.outstandingActiveYieldAsset < old.outstandingActiveYieldAsset);
     assert.ok(claim.activeYieldAsset > 0n);
-    await market.write.supply([tickId, 10n * E, zeroAddress], { account: alice.account });
-    assert.equal((await market.read.getEarnPosition([alice.account.address, tickId])).claimableActiveYieldAsset, 0n);
+    await market.write.supply([tickId, 10n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: alice.account });
+    assert.equal((await directionalEarn(market, client, alice.account.address, tickId)).claimableActiveYieldAsset, 0n);
   });
 
   it("releases attributable Yield and accrues every Unvested Yield as protocol fees", async () => {
     const { market, ast, tickId, fund, withdrawn, checkAsset } = await networkHelpers.loadFixture(setup);
-    await market.write.supply([tickId, 1_000n * E, zeroAddress], { account: alice.account });
-    await market.write.supply([tickId, 1_000n * E, zeroAddress], { account: bob.account });
+    await market.write.supply([tickId, 1_000n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
+    await market.write.supply([tickId, 1_000n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: bob.account,
+    });
     await fund();
-    const before = await market.read.getEarnPosition([alice.account.address, tickId]);
-    const sumBefore = (await market.read.getDomain([tickId, 0])).yieldSum;
+    const before = await directionalEarn(market, client, alice.account.address, tickId);
+    const sumBefore = (await market.read.getDomain([tickId, 0])).sums.yield;
     const feeBefore = await surplus(market, ast);
-    const bobBefore = await market.read.getEarnPosition([bob.account.address, tickId]);
+    const bobBefore = await directionalEarn(market, client, bob.account.address, tickId);
     const balanceBefore = await ast.read.balanceOf([alice.account.address]);
-    const hash = await market.write.withdraw([tickId, 500n * E], { account: alice.account });
+    const hash = await market.write.withdraw([tickId, 500n * E, false, 0n, 0n, (1n << 256n) - 1n], {
+      account: alice.account,
+    });
     const w = await withdrawn(hash);
     const block = await client.getBlock({ blockNumber: (await client.getTransactionReceipt({ hash })).blockNumber });
     const elapsed = block.timestamp - before.timestamp;
-    const attributable = before.outstandingActiveYieldAsset / 2n;
-    assert.equal(w.yieldAssetOut, (attributable * elapsed) / DAY);
-    assert.equal(w.unvestedYield, attributable - w.yieldAssetOut);
-    assert.equal(
-      (await ast.read.balanceOf([alice.account.address])) - balanceBefore,
-      w.availableAssetOut + w.yieldAssetOut,
-    );
-    const after = await market.read.getEarnPosition([alice.account.address, tickId]);
-    assert.equal(after.outstandingActiveYieldAsset, before.outstandingActiveYieldAsset - attributable);
-    assert.equal((await market.read.getDomain([tickId, 0])).yieldSum, sumBefore);
+    const outstanding = wide(before.exact.outstandingYield);
+    const attributable = outstanding / 2n;
+    const vested = (attributable * elapsed) / DAY;
+    assert.equal(w.yieldAssetOut, vested / X);
+    assert.equal(w.unvestedYieldX36, attributable - vested);
+    assert.equal((await ast.read.balanceOf([alice.account.address])) - balanceBefore, w.assetOut);
+    const after = await directionalEarn(market, client, alice.account.address, tickId);
+    assert.equal(wide(after.exact.outstandingYield), outstanding - attributable);
+    assert.equal(after.exact.vestedCredit, vested % X);
+    assert.deepEqual((await market.read.getDomain([tickId, 0])).sums.yield, sumBefore);
     assert.equal((await surplus(market, ast)) - feeBefore, w.unvestedYield);
     assert.equal(
-      (await market.read.getEarnPosition([bob.account.address, tickId])).outstandingActiveYieldAsset,
+      (await directionalEarn(market, client, bob.account.address, tickId)).outstandingActiveYieldAsset,
       bobBefore.outstandingActiveYieldAsset,
     );
     assert.ok(
-      (await market.read.getEarnPosition([bob.account.address, tickId])).outstandingActiveYieldAsset >
-        (await market.read.getEarnPosition([bob.account.address, tickId])).claimableActiveYieldAsset,
+      (await directionalEarn(market, client, bob.account.address, tickId)).outstandingActiveYieldAsset >
+        (await directionalEarn(market, client, bob.account.address, tickId)).claimableActiveYieldAsset,
     );
-    const second = await market.write.withdraw([tickId, MAX], { account: alice.account });
+    const second = await market.write.withdraw([tickId, MAX, false, 0n, 0n, (1n << 256n) - 1n], {
+      account: alice.account,
+    });
     const secondEvent = await withdrawn(second);
     assert.ok(secondEvent.unvestedYield > 0n);
     assert.equal(secondEvent.unvestedYield + secondEvent.yieldAssetOut, after.outstandingActiveYieldAsset);
-    assert.equal((await market.read.getEarnPosition([alice.account.address, tickId])).activePrincipal, 0n);
-    assert.equal((await market.read.getEarnPosition([alice.account.address, tickId])).outstandingActiveYieldAsset, 0n);
+    assert.equal((await directionalEarn(market, client, alice.account.address, tickId)).activePrincipal, 0n);
+    assert.equal(
+      (await directionalEarn(market, client, alice.account.address, tickId)).outstandingActiveYieldAsset,
+      0n,
+    );
     assert.equal((await surplus(market, ast)) - feeBefore, w.unvestedYield + secondEvent.unvestedYield);
     await checkAsset();
   });
 
   it("accrues Unvested Yield with only Working liquidity and with a sole provider", async () => {
     const { market, ast, tickId, fund, deadline, withdrawn, checkAsset } = await networkHelpers.loadFixture(setup);
-    await market.write.supply([tickId, 100n * E, zeroAddress], { account: alice.account });
-    await market.write.supply([tickId, 100n * E, zeroAddress], { account: bob.account });
+    await market.write.supply([tickId, 100n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
+    await market.write.supply([tickId, 100n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: bob.account });
     await fund(100n * E);
     const q = await market.simulate.previewUse([tickId, 200n * E]);
     await market.write.use([tickId, 200n * E, q.fullTermYieldAsset, await deadline(), zeroAddress], {
@@ -259,33 +285,39 @@ describe("provider Yield vesting", async () => {
     assert.equal((await market.read.getTick([tickId])).availableSupply, 0n);
     const liabilityBefore = await market.read.tokenLiability([ast.address]);
     const feeBeforeWorking = await surplus(market, ast);
-    const sumBeforeWorking = (await market.read.getDomain([tickId, 0])).yieldSum;
-    const hash = await market.write.withdraw([tickId, 100n * E], { account: alice.account });
+    const sumBeforeWorking = (await market.read.getDomain([tickId, 0])).sums.yield;
+    const hash = await market.write.withdraw([tickId, 100n * E, false, 0n, 0n, (1n << 256n) - 1n], {
+      account: alice.account,
+    });
     const w = await withdrawn(hash);
     assert.equal(w.availableAssetOut, 0n);
     assert.equal(w.workingToExit, 100n * E);
     assert.ok(w.unvestedYield > 0n);
     assert.equal((await surplus(market, ast)) - feeBeforeWorking, w.unvestedYield);
-    assert.equal((await market.read.getDomain([tickId, 0])).yieldSum, sumBeforeWorking);
+    assert.deepEqual((await market.read.getDomain([tickId, 0])).sums.yield, sumBeforeWorking);
     assert.equal(await market.read.tokenLiability([ast.address]), liabilityBefore - w.yieldAssetOut - w.unvestedYield);
-    assert.ok((await market.read.getEarnPosition([bob.account.address, tickId])).outstandingActiveYieldAsset > 0n);
+    assert.ok((await directionalEarn(market, client, bob.account.address, tickId)).outstandingActiveYieldAsset > 0n);
     await checkAsset();
     const p = await market.read.getPosition([2n]);
     await market.write.repay([2n, p.fullTermYieldAsset], { account: taker.account });
     assert.ok((await market.simulate.previewCollect([tickId, alice.account.address])).exitAsset > 0n);
-    assert.ok((await market.read.getEarnPosition([alice.account.address, tickId])).outstandingExitYieldAsset > 0n);
-    await market.write.collect([tickId], { account: alice.account });
-    assert.ok((await market.read.getEarnPosition([alice.account.address, tickId])).outstandingExitYieldAsset > 0n);
+    assert.ok((await directionalEarn(market, client, alice.account.address, tickId)).outstandingExitYieldAsset > 0n);
+    await market.write.collect([tickId, false], { account: alice.account });
+    assert.ok((await directionalEarn(market, client, alice.account.address, tickId)).outstandingExitYieldAsset > 0n);
     await networkHelpers.time.increase(Number(DAY));
-    await market.write.collect([tickId], { account: alice.account });
-    assert.equal((await market.read.getEarnPosition([alice.account.address, tickId])).outstandingExitYieldAsset, 0n);
+    await market.write.collect([tickId, false], { account: alice.account });
+    assert.equal((await directionalEarn(market, client, alice.account.address, tickId)).outstandingExitYieldAsset, 0n);
     await checkAsset();
     // A separate Tick state with only one supplier sends Unvested Yield to the immutable fee recipient.
     const solo = await networkHelpers.loadFixture(setup);
-    await solo.market.write.supply([solo.tickId, 100n * E, zeroAddress], { account: alice.account });
+    await solo.market.write.supply([solo.tickId, 100n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
     await solo.fund(50n * E);
     const feeBefore = await surplus(solo.market, solo.ast);
-    const soloHash = await solo.market.write.withdraw([solo.tickId, MAX], { account: alice.account });
+    const soloHash = await solo.market.write.withdraw([solo.tickId, MAX, false, 0n, 0n, (1n << 256n) - 1n], {
+      account: alice.account,
+    });
     const unvested = (await solo.withdrawn(soloHash)).unvestedYield;
     assert.ok(unvested > 0n);
     assert.equal((await surplus(solo.market, solo.ast)) - feeBefore, unvested);
@@ -294,32 +326,36 @@ describe("provider Yield vesting", async () => {
 
   it("retains funded Yield through complete Swap and Active generation rollover", async () => {
     const { market, tickId, fund, deadline, checkAsset } = await networkHelpers.loadFixture(setup);
-    await market.write.supply([tickId, 1_000n * E, zeroAddress], { account: alice.account });
+    await market.write.supply([tickId, 1_000n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
     await fund();
-    const originalTimestamp = (await market.read.getEarnPosition([alice.account.address, tickId])).timestamp;
+    const originalTimestamp = (await directionalEarn(market, client, alice.account.address, tickId)).timestamp;
     await market.write.swap([tickId, 1_000n * E, 1_000n * E, 0n, await deadline(), zeroAddress], {
       account: taker.account,
     });
     assert.equal((await market.read.getDomain([tickId, 0])).generation, 1n);
-    const p = await market.read.getEarnPosition([alice.account.address, tickId]);
+    const p = await directionalEarn(market, client, alice.account.address, tickId);
     assert.equal(p.timestamp, originalTimestamp);
     assert.equal(p.activePrincipal, 0n);
     assert.ok(p.outstandingActiveYieldAsset > 0n);
-    assert.deepEqual(await market.read.getEarnPositions([alice.account.address, 0n, 10n]), [tickId]);
+    assert.deepEqual(await market.read.getEarnPositions([alice.account.address, 0n, 10n]), [{ tickId, linked: false }]);
     await networkHelpers.time.increase(Number(DAY));
     assert.equal(
       (await market.simulate.previewCollect([tickId, alice.account.address])).activeYieldAsset,
       p.outstandingActiveYieldAsset,
     );
-    await market.write.collect([tickId], { account: alice.account });
+    await market.write.collect([tickId, false], { account: alice.account });
     await checkAsset();
   });
 
   it("retains previously allocated Yield after complete Close", async () => {
     const { market, tickId, fund, deadline, checkAsset } = await networkHelpers.loadFixture(setup);
-    await market.write.supply([tickId, 1_000n * E, zeroAddress], { account: alice.account });
+    await market.write.supply([tickId, 1_000n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
     await fund();
-    const original = await market.read.getEarnPosition([alice.account.address, tickId]);
+    const original = await directionalEarn(market, client, alice.account.address, tickId);
     const q = await market.simulate.previewUse([tickId, 1_000n * E]);
     await market.write.use([tickId, 1_000n * E, q.fullTermYieldAsset, await deadline(), zeroAddress], {
       account: taker.account,
@@ -327,34 +363,39 @@ describe("provider Yield vesting", async () => {
     const position = await market.read.getPosition([2n]);
     await networkHelpers.time.setNextBlockTimestamp(Number(position.maturity));
     await market.write.close([2n], { account: taker.account });
-    const p = await market.read.getEarnPosition([alice.account.address, tickId]);
+    const p = await directionalEarn(market, client, alice.account.address, tickId);
     assert.equal(p.timestamp, original.timestamp);
     assert.equal(p.activePrincipal, 0n);
     assert.equal(p.outstandingActiveYieldAsset, original.outstandingActiveYieldAsset);
     assert.equal(p.claimableActiveYieldAsset, p.outstandingActiveYieldAsset);
-    await market.write.collect([tickId], { account: alice.account });
-    assert.equal((await market.read.getEarnPosition([alice.account.address, tickId])).outstandingActiveYieldAsset, 0n);
+    await market.write.collect([tickId, false], { account: alice.account });
+    assert.equal(
+      (await directionalEarn(market, client, alice.account.address, tickId)).outstandingActiveYieldAsset,
+      0n,
+    );
     await checkAsset();
   });
 
   it("accrues Unvested Yield without changing Active Yield sums with fractional principal", async () => {
     const { market, ast, tickId, fund, deadline, withdrawn, checkAsset } = await networkHelpers.loadFixture(setup);
-    await market.write.supply([tickId, 2n * E, zeroAddress], { account: alice.account });
-    await market.write.supply([tickId, 1n * E, zeroAddress], { account: bob.account });
+    await market.write.supply([tickId, 2n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: alice.account });
+    await market.write.supply([tickId, 1n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: bob.account });
     await fund(1n * E);
     await market.write.swap([tickId, 1n * E, 1n * E, 0n, await deadline(), zeroAddress], { account: taker.account });
-    const prior = await market.read.getEarnPosition([alice.account.address, tickId]);
+    const prior = await directionalEarn(market, client, alice.account.address, tickId);
     assert.notEqual(prior.activePrincipalX36 % X, 0n);
     const feeBefore = await ast.read.balanceOf([fee.account.address]);
     const accruedBefore = await surplus(market, ast);
     const liabilityBefore = await market.read.tokenLiability([ast.address]);
-    const sumBefore = (await market.read.getDomain([tickId, 0])).yieldSum;
-    const hash = await market.write.withdraw([tickId, 1n * E], { account: alice.account });
+    const sumBefore = (await market.read.getDomain([tickId, 0])).sums.yield;
+    const hash = await market.write.withdraw([tickId, 1n * E, false, 0n, 0n, (1n << 256n) - 1n], {
+      account: alice.account,
+    });
     const w = await withdrawn(hash);
-    const after = await market.read.getEarnPosition([alice.account.address, tickId]);
+    const after = await directionalEarn(market, client, alice.account.address, tickId);
     const d = await market.read.getDomain([tickId, 0]);
     assert.ok(w.unvestedYield > 0n);
-    assert.equal(d.yieldSum, sumBefore);
+    assert.deepEqual(d.sums.yield, sumBefore);
     assert.equal((await surplus(market, ast)) - accruedBefore, w.unvestedYield);
     assert.equal(after.activePrincipalX36, prior.activePrincipalX36 - E * X);
     assert.equal(await ast.read.balanceOf([fee.account.address]), feeBefore);

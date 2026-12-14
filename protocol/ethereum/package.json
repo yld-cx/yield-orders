@@ -27,30 +27,23 @@
     "./vectors/*": "./vectors/*",
     "./contracts/*": "./contracts/*",
     "./deployments/config.json": "./deployments/config.json",
-    "./package.json": "./package.json",
-    "./deployments/resolver.json": "./deployments/resolver.json",
-    "./deployments/multiply.json": "./deployments/multiply.json"
+    "./package.json": "./package.json"
   },
   "files": [
     "README.md",
     "abi/YieldOrders.json",
     "abi/YieldOrdersLens.json",
     "contracts/interfaces/IYieldOrdersFlashCallback.sol",
-    "contracts/libraries/TickBitmapMath.sol",
     "contracts/periphery/YieldOrdersLens.sol",
     "vectors/golden.json",
     "deployments/config.json",
     "contracts/YieldOrders.sol",
-    "contracts/libraries/ProductSumMath.sol",
+    "contracts/libraries/Constants.sol",
     "contracts/libraries/YieldMath.sol",
-    "contracts/libraries/TickMath.sol",
+    "contracts/libraries/ProductSumMath.sol",
     "contracts/libraries/Uint512.sol",
-    "abi/YieldResolver.json",
-    "contracts/periphery/YieldResolver.sol",
-    "deployments/resolver.json",
-    "abi/YieldMultiply.json",
-    "contracts/periphery/YieldMultiply.sol",
-    "deployments/multiply.json"
+    "contracts/libraries/TickMath.sol",
+    "contracts/libraries/YieldOrdersAccounts.sol"
   ],
   "engines": {
     "node": ">=24"
@@ -77,7 +70,7 @@
     "verify:base": "YLD_NETWORK=base hardhat --build-profile production --network base run scripts/verify.ts",
     "verify:robinhood": "YLD_NETWORK=robinhood hardhat --build-profile production --network robinhood run scripts/verify.ts",
     "prepack": "npm run build:production",
-    "test:gas": "hardhat --build-profile production test nodejs test/Gas.ts",
+    "test:gas": "hardhat --build-profile production test nodejs test/Gas.ts test/StaleScale.ts",
     "test:resolver": "hardhat test solidity contracts/test/YieldResolver.t.sol",
     "test:resolver:fork:base": "hardhat --network baseFork test nodejs integration/ResolverFork.ts",
     "test:resolver:fork:ethereum": "hardhat --network ethereumFork test nodejs integration/ResolverFork.ts",

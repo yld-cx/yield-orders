@@ -1,3 +1,7 @@
+import { withdrawal as withdrawalResult } from "./helpers/results.js";
+import { directionalEarn, tickAmounts } from "./helpers/positions.js";
+import { wide } from "./reference.js";
+import { deployCore } from "./helpers/deploy.js";
 import { surplus } from "./helpers/custody.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -61,7 +65,7 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     const asset = await viem.deployContract("MockERC20", ["Asset", "AST", 18]);
     const quote = await viem.deployContract("MockERC20", ["Quote", "QUO", 6]);
     const market = getContract({
-      address: (await viem.deployContract("YieldOrders", [fee.account.address])).address,
+      address: (await deployCore(viem, fee.account.address)).address,
       abi,
       client: { public: client, wallet: fee },
     });
@@ -72,10 +76,7 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     const direction = ast.address.toLowerCase() < quo.address.toLowerCase() ? 0 : 1;
     const tickId = BigInt(
       keccak256(
-        encodeAbiParameters(
-          [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }],
-          [pairId, direction, 0],
-        ),
+        encodeAbiParameters([{ type: "uint256" }, { type: "uint8" }, { type: "int32" }], [pairId, direction, 0]),
       ),
     );
     await market.write.createTick([pairId, direction, 0]);
@@ -98,18 +99,17 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     for (const direction of [0, 1] as const) {
       const id = BigInt(
         keccak256(
-          encodeAbiParameters(
-            [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }],
-            [pairId, direction, 1_000],
-          ),
+          encodeAbiParameters([{ type: "uint256" }, { type: "uint8" }, { type: "int32" }], [pairId, direction, 1_000]),
         ),
       );
       await market.write.createTick([pairId, direction, 1_000]);
       ids.push(id);
-      await market.write.supply([id, 1_000_000_000n, zeroAddress], { account: alice.account });
+      await market.write.supply([id, 1_000_000_000n, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+        account: alice.account,
+      });
     }
-    const first = await market.read.getTick([ids[0]]);
-    const second = await market.read.getTick([ids[1]]);
+    const first = tickAmounts(await market.read.getTick([ids[0]]));
+    const second = tickAmounts(await market.read.getTick([ids[1]]));
     assert.equal(first.asset, second.quote);
     assert.equal(first.quote, second.asset);
     assert.equal(first.priceX128, second.priceX128);
@@ -132,8 +132,8 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
         logs: (await client.getTransactionReceipt({ hash })).logs,
         eventName: "Swapped",
       })[0].args;
-      assert.equal(actual.grossQuote, quotes[0][0]);
-      assert.equal(actual.regularMakerFee, quotes[0][0] / 1000n);
+      assert.equal(actual.swap.quoteIn, quotes[0][0]);
+      assert.equal(actual.swap.conversion.fees.regular, quotes[0][0] / 1000n);
     }
     assert.equal(await surplus(market, ast), quotes[0][0] / 1000n + 100_000n);
     assert.equal(await surplus(market, quo), quotes[0][0] / 1000n + 100_000n);
@@ -141,17 +141,23 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
 
   it("resolves out-of-order Repay and Close through the pooled Exit before advancing the cursor", async () => {
     const { market, tickId, deadline } = await networkHelpers.loadFixture(setup);
-    await market.write.supply([tickId, 1_000_000_000n, zeroAddress], { account: alice.account });
+    await market.write.supply([tickId, 1_000_000_000n, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
     for (const amount of [100_000_000n, 100_000_000n, 50_000_000n]) {
       const [, full] = await market.read.quoteUse([tickId, amount]);
       await market.write.use([tickId, amount, full, await deadline(), zeroAddress], { account: taker.account });
     }
-    const withdrawal = await market.write.withdraw([tickId, 300_000_000n, 0n, MAX], { account: alice.account });
-    const w = parseEventLogs({
-      abi,
-      logs: (await client.getTransactionReceipt({ hash: withdrawal })).logs,
-      eventName: "Withdrawn",
-    })[0].args;
+    const withdrawHash = await market.write.withdraw([tickId, 300_000_000n, false, 0n, 0n, MAX], {
+      account: alice.account,
+    });
+    const w = withdrawalResult(
+      parseEventLogs({
+        abi,
+        logs: (await client.getTransactionReceipt({ hash: withdrawHash })).logs,
+        eventName: "Withdrawn",
+      })[0].args,
+    );
     assert.equal(w.availableAssetOut, 225_000_000n);
     assert.equal(w.workingToExit, 75_000_000n);
     const third = await market.read.getPosition([3n]);
@@ -161,10 +167,10 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
       logs: (await client.getTransactionReceipt({ hash: repaid })).logs,
       eventName: "TermRepaid",
     })[0].args;
-    assert.equal(r.exitFill, 50_000_000n);
-    assert.equal(r.activeReturn, 0n);
+    assert.equal(r.settlement.exitFillX36 / X, 50_000_000n);
+    assert.equal((r.assetPrincipal * X - r.settlement.exitFillX36) / X, 0n);
     assert.equal((await market.read.getTick([tickId])).settleCursor, 0n);
-    assert.equal((await market.read.getTick([tickId])).exitWorking, 25_000_000n);
+    assert.equal(tickAmounts(await market.read.getTick([tickId])).exitWorking, 25_000_000n);
     await networkHelpers.time.increase(Number(DAY));
     const closeHash = await market.write.close([2n], { account: fee.account });
     const closed = parseEventLogs({
@@ -174,9 +180,9 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     });
     assert.equal(closed.length, 2);
     assert.equal(closed[0].args.positionId, 1n);
-    assert.equal(closed[0].args.exitFill, 25_000_000n);
+    assert.equal(closed[0].args.conversion.fillX36.exit / X, 25_000_000n);
     assert.equal(closed[1].args.positionId, 2n);
-    assert.equal(closed[1].args.exitFill, 0n);
+    assert.equal(closed[1].args.conversion.fillX36.exit / X, 0n);
     assert.equal((await market.read.getTick([tickId])).settleCursor, 1n);
     await market.write.settle([tickId]);
     assert.equal((await market.read.getTick([tickId])).settleCursor, 2n);
@@ -189,11 +195,15 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     const f = await networkHelpers.loadFixture(setup);
     const { market, tickId, time, deadline } = f;
     const model = new TickModel();
-    const bobSupply = await market.write.supply([tickId, bobAmount, zeroAddress], { account: bob.account });
+    const bobSupply = await market.write.supply([tickId, bobAmount, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: bob.account,
+    });
     model.supply(bob.account.address, bobAmount, await time(bobSupply));
     await networkHelpers.time.increase(1_000);
     const aliceAmount = TOTAL - bobAmount;
-    const aliceSupply = await market.write.supply([tickId, aliceAmount, zeroAddress], { account: alice.account });
+    const aliceSupply = await market.write.supply([tickId, aliceAmount, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
     model.supply(alice.account.address, aliceAmount, await time(aliceSupply));
     const useAmount = TOTAL / 2n;
     const expectedFull = fullYield(useAmount);
@@ -222,11 +232,11 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     });
     assert.equal((await market.read.getDomain([tickId, 0])).P, model.active.P);
     assert.equal(
-      (await market.read.getEarnPosition([alice.account.address, tickId])).activePrincipalX36,
+      (await directionalEarn(market, client, alice.account.address, tickId)).activePrincipalX36,
       model.active.principalX36(model.get(alice.account.address).active),
     );
     assert.equal(
-      (await market.read.getEarnPosition([bob.account.address, tickId])).activePrincipalX36,
+      (await directionalEarn(market, client, bob.account.address, tickId)).activePrincipalX36,
       model.active.principalX36(model.get(bob.account.address).active),
     );
     return { ...f, model, repayFee };
@@ -237,25 +247,27 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     assert.equal(model.active.principalX36(model.get(alice.account.address).active), (45n * X) / 10n);
     assert.equal(model.active.principalX36(model.get(bob.account.address).active), (15n * X) / 10n);
     const beforeSum = model.active.sums.yield;
-    const hash = await market.write.withdraw([tickId, 4n, 0n, MAX], { account: alice.account });
+    const hash = await market.write.withdraw([tickId, 4n, false, 0n, 0n, MAX], { account: alice.account });
     const predicted = model.withdraw(alice.account.address, 4n, await time(hash));
-    const event = parseEventLogs({
-      abi,
-      logs: (await client.getTransactionReceipt({ hash })).logs,
-      eventName: "Withdrawn",
-    })[0].args;
+    const event = withdrawalResult(
+      parseEventLogs({
+        abi,
+        logs: (await client.getTransactionReceipt({ hash })).logs,
+        eventName: "Withdrawn",
+      })[0].args,
+    );
     assert.equal(event.yieldAssetOut, predicted.yieldOut);
     assert.equal(event.unvestedYield, predicted.unvested);
     assert.ok(predicted.unvested > 0n);
     assert.equal(model.active.sums.yield, beforeSum);
     assert.equal(await surplus(market, ast), model.assetFees);
-    assert.equal((await market.read.getDomain([tickId, 0])).yieldSum, model.active.sums.yield);
-    assert.equal((await market.read.getEarnPosition([alice.account.address, tickId])).activePrincipalX36, X / 2n);
+    assert.equal(wide((await market.read.getDomain([tickId, 0])).sums.yield), model.active.sums.yield);
+    assert.equal((await directionalEarn(market, client, alice.account.address, tickId)).activePrincipalX36, X / 2n);
     assert.equal(
-      (await market.read.getEarnPosition([alice.account.address, tickId])).outstandingActiveYieldAsset,
+      (await directionalEarn(market, client, alice.account.address, tickId)).outstandingActiveYieldAsset,
       model.get(alice.account.address).owedActiveYield,
     );
-    const bobView = await market.read.getEarnPosition([bob.account.address, tickId]);
+    const bobView = await directionalEarn(market, client, bob.account.address, tickId);
     const bobModel = model.get(bob.account.address);
     assert.equal(
       bobView.outstandingActiveYieldAsset,
@@ -265,7 +277,7 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     assert.equal(bobView.timestamp, bobModel.timestamp);
     assert.ok(
       bobView.vestingElapsedSeconds >
-        (await market.read.getEarnPosition([alice.account.address, tickId])).vestingElapsedSeconds,
+        (await directionalEarn(market, client, alice.account.address, tickId)).vestingElapsedSeconds,
     );
     assert.equal(
       bobView.claimableActiveYieldAsset,
@@ -277,12 +289,12 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     assert.equal((await market.read.getDomain([tickId, 0])).generation, 1n);
     await networkHelpers.time.increase(Number(DAY));
     for (const who of [bob, alice]) {
-      const claim = await market.write.collect([tickId], { account: who.account });
+      const claim = await market.write.collect([tickId, false], { account: who.account });
       const expected = model.collect(who.account.address, await time(claim));
       const receipt = await client.getTransactionReceipt({ hash: claim });
       const actual = parseEventLogs({ abi, logs: receipt.logs, eventName: "Collected" })[0].args;
-      assert.equal(actual.activeYieldAsset, expected.activeYield);
-      assert.equal(actual.activeQuote, expected.activeQuote);
+      assert.equal(actual.assetOut, expected.assetOut);
+      assert.equal(actual.quoteOut, expected.quoteOut);
     }
     const remainingYield = model.fundedYield - model.paidYield - model.unvestedYieldFees;
     assert.ok(remainingYield >= 0n && remainingYield <= 3n, `unassigned funded Yield: ${remainingYield}`);
@@ -298,16 +310,18 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
     it(`accrues Unvested Yield with ${remaining} remaining raw units`, async () => {
       const { market, ast, tickId, model, time, repayFee } = await historicalYield(remaining);
       const beforeSum = model.active.sums.yield;
-      const hash = await market.write.withdraw([tickId, withdrawal, 0n, MAX], { account: alice.account });
+      const hash = await market.write.withdraw([tickId, withdrawal, false, 0n, 0n, MAX], { account: alice.account });
       const expected = model.withdraw(alice.account.address, withdrawal, await time(hash));
-      const actual = parseEventLogs({
-        abi,
-        logs: (await client.getTransactionReceipt({ hash })).logs,
-        eventName: "Withdrawn",
-      })[0].args;
+      const actual = withdrawalResult(
+        parseEventLogs({
+          abi,
+          logs: (await client.getTransactionReceipt({ hash })).logs,
+          eventName: "Withdrawn",
+        })[0].args,
+      );
       assert.equal(actual.unvestedYield, expected.unvested);
       assert.ok(expected.unvested > 0n);
-      assert.equal((await market.read.getDomain([tickId, 0])).yieldSum, model.active.sums.yield);
+      assert.equal(wide((await market.read.getDomain([tickId, 0])).sums.yield), model.active.sums.yield);
       assert.equal(model.active.sums.yield, beforeSum);
       assert.equal(await surplus(market, ast), model.assetFees);
       assert.equal(model.assetFees, (TOTAL - remaining) / 1000n + repayFee + expected.unvested);
@@ -327,10 +341,10 @@ describe("X36 withdrawal Unvested Yield accounting", async () => {
       const bobX36 = model.active.principalX36(model.get(bob.account.address).active);
       assert.equal(bobX36 >= X, aboveOneRaw);
       const before = model.active.sums.yield;
-      const hash = await market.write.withdraw([tickId, MAX, 0n, MAX], { account: alice.account });
+      const hash = await market.write.withdraw([tickId, MAX, false, 0n, 0n, MAX], { account: alice.account });
       const expected = model.withdraw(alice.account.address, MAX, await time(hash));
       assert.ok(expected.unvested > 0n);
-      assert.equal((await market.read.getDomain([tickId, 0])).yieldSum, model.active.sums.yield);
+      assert.equal(wide((await market.read.getDomain([tickId, 0])).sums.yield), model.active.sums.yield);
       assert.equal(model.active.sums.yield, before);
       assert.equal(model.unvestedYieldFees, expected.unvested);
       assert.equal(await surplus(market, ast), model.assetFees);

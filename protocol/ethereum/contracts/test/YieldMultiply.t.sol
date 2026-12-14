@@ -165,9 +165,9 @@ contract YieldMultiplyTest {
         token.mint(address(this), 100_000);
         usdc.approve(address(yld), 60_000);
         token.approve(address(yld), 30_000);
-        yld.supply(pump, 30_000, address(0));
-        yld.supply(secondPump, 30_000, address(0));
-        yld.supply(dump, 30_000, address(0));
+        yld.supply(pump, 30_000, false, 0, type(uint256).max, address(0));
+        yld.supply(secondPump, 30_000, false, 0, type(uint256).max, address(0));
+        yld.supply(dump, 30_000, false, 0, type(uint256).max, address(0));
         usdc.mint(address(morpho), 100_000);
         usdc.mint(address(multiply), 123);
     }

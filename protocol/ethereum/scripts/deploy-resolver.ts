@@ -4,7 +4,9 @@ import { keccak256, type Address, type Hex } from "viem";
 import { readManifest } from "./deployment.js";
 import resolverManifest from "../deployments/resolver.json" with { type: "json" };
 
+// Production deployment is deferred until this consumer is migrated to v0.5.
 const core = await readManifest();
+if (core.version === "0.5") throw new Error("Periphery deployment is deferred for Yield Orders v0.5");
 if (!core.address || !core.runtimeCodeHash) throw new Error("v0.5 Core deployment is unavailable");
 
 const { viem, networkName } = await network.create();

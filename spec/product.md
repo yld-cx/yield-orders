@@ -1,7 +1,7 @@
 # yld.cx — Yield Orders
 
 **Product Specification**  
-**Version:** 0.4
+**Version:** 0.5
 **Targets:** Ethereum / EVM + Solana
 **Depends on:** `spec/protocol.md`
 
@@ -14,12 +14,13 @@
 
 The product presents Yield Orders as its own trading/liquidity primitive, not conventional lending.
 
-Yield Orders unlocks OTC-style trading for more tokens: limit orders that can earn Yield while waiting, and liquidity rentals for long or short positions.
+Yield Orders unlocks OTC-style trading for more tokens: limit orders that can earn Yield while waiting, liquidity rentals for long or short positions, and Linked positions that automatically reinvest trading proceeds across two corresponding Ticks.
 
 Supplier:
 
 ```text
-posts Asset at a price
+Regular → posts Asset at a price
+Linked  → supplies Asset to a two-sided yield position
 ```
 
 Taker:
@@ -36,6 +37,8 @@ Repay → Asset + Asset Yield
 Close → Quote at posted price
 ```
 
+Regular providers collect Quote proceeds; Linked providers automatically reinvest net conversion proceeds into the corresponding opposite Tick.
+
 Core protocol framing:
 
 > **Asset moves. Quote locks.**
@@ -44,7 +47,7 @@ Core protocol framing:
 
 # 2. Internal accounting is invisible
 
-Yield Orders retains Product-Sum pooled accounting internally.
+Yield Orders retains Product-Sum pooled accounting internally, with shared shares for Linked ownership.
 
 Users MUST NOT see:
 
@@ -56,9 +59,8 @@ gain sums
 snapshots
 fixed-point principal remainder
 historical scale state
+raw share units
 ```
-
-There are no provider shares.
 
 The product deals only with economic amounts:
 
@@ -69,6 +71,8 @@ In Use
 Resolving
 Claimable
 ```
+
+Show a Linked position as one position with two underlying token balances. Shares are internal ownership units, not a separately transferable token. The SDK uses them for Linked Supply and Withdraw; the user selects token amounts and withdrawal percentages.
 
 ---
 
@@ -95,21 +99,23 @@ Uncollected Yield may continue vesting over the Tick duration.
 Withdraw:
 
 ```text
-selected Active principal
+selected Active ownership
 ├── proportional Available → Asset now
 └── proportional In Use    → Resolving
 ```
+
+Regular positions have one directional Active balance. Linked positions have a proportional basket of both tokens; both legs participate in withdrawal. Linked conversion proceeds stay Active in the opposite Tick, rather than becoming collectible Quote.
 
 Collect:
 
 ```text
 resolved Exit Asset
 + currently collectible net Asset Yield
-+ active Swap/Close Quote
++ Regular active Swap/Close Quote
 + Exit Close Quote
 ```
 
-No share terminology.
+Linked Collect can return both tokens. Regular and Linked vesting clocks are independent. No raw share terminology in normal UX.
 
 ---
 
@@ -139,13 +145,15 @@ Canonical rule:
 
 > **Yield denomination = Asset. Swap settlement denomination = Quote.**
 
+Pair inversion changes display orientation, not underlying Pair identity. Price selection aligns to the Pair grid (100 ticks). For Linked ownership the corresponding opposite Tick uses `stepTicks - priceTick` in the opposite direction. Display both prices in the selected human-readable denomination, respecting token decimals.
+
 ---
 
 # 5. Duration
 
-The official UI uses `7D` ticks for Supply, Use and Yield Book discovery.
+The official UI uses `7D` markets for Supply, Use and Yield Book discovery.
 
-Protocol supports positive whole-number day durations.
+Protocol supports positive whole-number day durations. Duration and grid spacing are immutable Pair configuration; both Linked legs share them.
 
 Use freezes the maximum full-term Asset Yield quote.
 
@@ -225,7 +233,7 @@ Footnote:
 
 Yield is the marginal current Asset Yield reference.
 
-A concrete Use preview is authoritative for its entered amount.
+A concrete Use preview is authoritative for its entered amount, subject to execution state and limits.
 
 ## Open Market
 
@@ -236,7 +244,7 @@ Token A
 Token B
 ```
 
-Look up the unordered token pair on the selected network using canonical onchain state:
+Look up the unordered token pair and configuration on the selected network using canonical onchain state (default spacing 100, duration 7 days):
 
 ```text
 Market exists     → [View Market]   → /market/:pair
@@ -245,7 +253,7 @@ Market not found  → [Create Market] → create the pair, then /market/:pair
 
 Creation is permissionless; `yieldlist.json` listing is not required. Reject identical tokens and invalid or unsupported token inputs. Show **⚠ Unlisted** for tokens outside the registry, without blocking permissionless creation.
 
-A newly created market may have an empty Yield Book. The first provider chooses Ask/Bid, price, and amount on the market page; create the required 7D Tick if absent before Supply. Market creation alone does not provide liquidity or create a Tick.
+A newly created market may have an empty Yield Book. The first provider chooses Ask/Bid, aligned price, and amount on the market page; create the required Tick if absent before Supply. For Linked Supply create its valid counterpart if absent. Market creation alone does not provide liquidity or create a Tick.
 
 ---
 
@@ -268,13 +276,13 @@ In Use
 Current Yield
 ```
 
-`Available Liquidity` means executable active Available.
-
-`In Use` means active Working only.
+`Available Liquidity` means executable active Available. `In Use` means active Working only. Regular and Linked share this depth; do not sum overlapping ownership and execution liquidity.
 
 Resolving Exit Working is not executable depth.
 
 Pending Resolving does not pause the market.
+
+Discover occupied levels through the Pair Bitmap and bounded Lens reads. Normalize the best Bid and Ask to one price orientation. If either side is absent or the book is crossed, do not imply that a valid midpoint exists. Reference prices are informational, not protocol oracles.
 
 ---
 
@@ -286,9 +294,10 @@ Supplier chooses:
 side
 price
 amount
+Regular / Linked
 ```
 
-Duration: `7D`.
+Duration: `7D` by default.
 
 Preview:
 
@@ -300,13 +309,15 @@ Active in-use liquidity
 Current Yield
 ```
 
+For Linked show the corresponding opposite price and resulting proportional underlying balances; explain that one-token Supply can join a basket that already holds both tokens. The adapter protects minted ownership with minimum output and deadline. Avoid raw share display.
+
 Preferred wording:
 
 ```text
 Yield when used and returned
 ```
 
-No guaranteed APY. Every Supply (including a top-up) restarts Yield vesting for that provider's outstanding uncollected Yield. Show currently collectible Yield and the time to full vesting; Collect before additional Supply is optional.
+No guaranteed APY. Every Supply (including a top-up) restarts Yield vesting for that ownership position's outstanding uncollected Yield. Show currently collectible Yield and the time to full vesting; Collect before additional Supply is optional. Do not reset unrelated Regular/Linked clocks.
 
 ---
 
@@ -335,7 +346,7 @@ Max 7D Yield             14 TOKEN
 Yield paid now              0
 ```
 
-Exit / Resolving never disables Use when sufficient active Available exists.
+Exit / Resolving never disables Use when sufficient active Available exists, subject to protocol admission and capacity bounds. Ownership mode does not change the taker's Use action.
 
 On Solana, opening a Use creates a temporary TermPosition PDA and therefore locks a small SOL account deposit. The preview MUST surface that deposit separately from Quote Principal and protocol fees. It is returned to the stored rent payer on Repay; if the position expires and is Closed, the reclaimed SOL goes to the caller who performs settlement.
 
@@ -389,18 +400,16 @@ Preview:
 Asset remains with Use user
 Locked Quote settles
 Asset Yield due      0
-Protocol Fee · 1%
+Maker fee            0.1% Regular / Exit, 0.01% Linked
 Provider Net
 position removed from active state
 ```
 
-Close fee was frozen when Use opened.
-
-It is independent of later utilization/Yield state.
+Close fee is calculated from actual settlement allocation, not frozen when Use opens. Exit and Regular receive collectible net Quote; Linked net Quote becomes opposite-Tick principal. No Close taker fee.
 
 After successful Close the Use position disappears from current Orders state. Historical Close activity is event / transaction history.
 
-On Solana, the closed TermPosition PDA's reclaimed SOL goes to the caller that performs Close, including an automatic Close triggered by another economic action. This is storage recovery, not part of the 1% protocol fee.
+On Solana, the closed TermPosition PDA's reclaimed SOL goes to the caller that performs Close, including an automatic Close triggered by another economic action. This is storage recovery, not a protocol fee.
 
 ---
 
@@ -409,12 +418,12 @@ On Solana, the closed TermPosition PDA's reclaimed SOL goes to the caller that p
 Show:
 
 ```text
-Receive
-Pay
+Receive (net Asset)
+Pay (Quote Principal)
 Price
 Execution: Immediate
-Protocol Fee · 1%
-Provider Net
+Taker fee · 0.1% Asset
+Maker fee · 0.1% Regular / 0.01% Linked Quote
 ```
 
 Also:
@@ -427,27 +436,22 @@ No Term Position
 No Asset Yield
 ```
 
-Taker pays exactly Quote Principal.
-
-Fee is deducted from provider Quote proceeds.
-
-At the market-wide proceeds level, providers receive at least 99% of posted Quote, subject to raw-unit fee rounding. Individual Active/Resolving allocations round to whole raw units; a very small Exit allocation may round to zero. Display the actual simulated result for the entered amount rather than implying every individual provider receives exactly 99%.
+Taker pays full Quote Principal and receives gross Asset less its raw-unit taker fee. Maker fees are deducted from the corresponding gross Quote allocations. Linked net proceeds are reinvested; Regular net proceeds are collectible. Show the actual preview/simulation for the entered amount; raw-unit rounding affects effective fees.
 
 ---
 
 # 15. Unified fee UX
 
-Canonical product rule:
+Canonical fee schedule:
 
-> **Protocol fee: 1%.**
-
-Detailed:
-
-```text
-Swap  → 1% of Quote Principal
-Close → 1% of Quote Principal
-Repay → 1% of earned Asset Yield
-```
+| Action | Fee |
+| --- | --- |
+| Repay | 1% of gross Asset Yield |
+| Swap taker | 0.1% of gross Asset |
+| Regular Swap / Close maker | 0.1% of allocated Quote |
+| Linked Swap / Close maker | 0.01% of allocated Quote |
+| Exit Close | 0.1% of allocated Quote |
+| Flash | 0.01% of borrowed amount |
 
 No fee on:
 
@@ -457,6 +461,8 @@ Repay Quote refund
 Collect
 Withdraw principal
 ```
+
+Withdraw forfeits attributable unvested funded Yield. Fees are immutable, rounded down to raw units, and separate from gas / storage deposits. Flash is an integration primitive, not an additional required product panel.
 
 ---
 
@@ -490,9 +496,9 @@ Swapped               6,000 USDC
 [Collect]
 ```
 
-`Your Active Liquidity` is the provider's current compounded active principal rounded down to transferable raw Asset units.
+Regular `Your Active Liquidity` is the current compounded directional principal. Linked shows one position with both prices and both underlying balances, Available / In Use per leg, Resolving, and claimable amounts in both tokens. Linked Active conversion proceeds appear in Active balances, not in `Swapped` collectible Quote.
 
-It is not a share balance. The protocol may retain an invisible sub-raw fixed-point principal remainder for accounting correctness; the product does not expose that implementation detail.
+Hide internal sub-raw principal and mathematical remainder; retain positions with fractional ownership or funded claims even when whole-raw display is zero. Show ownership mode where it matters; use one Provide list.
 
 ---
 
@@ -504,62 +510,40 @@ Controls:
 25%   50%   75%   Max
 ```
 
-The adapter obtains current provider active principal from `getEarnPosition` or a simulated action and converts percentage to Asset-denominated principal. Both EVM and Solana execution use a deadline and minimum immediate Asset output; the minimum excludes the Yield paid in the same Withdraw. The adapter should surface the expected amount and execution bounds before signing.
-
-No raw shares.
+Adapter converts percentage to raw principal for Regular or shares for Linked using current synchronized ownership. Linked withdraws the proportional basket, not an arbitrary one-token amount. Both modes use a deadline and minimum immediate principal outputs in the input Tick's Asset/Quote orientation; minimums exclude vested Yield paid in the same Withdraw.
 
 Preview:
 
 ```text
 Withdraw                 50%
 
-Receive principal now   200 TOKEN
-Collectible Yield out   [preview] TOKEN
-Unvested Yield          [preview] TOKEN
-Move to Resolving       300 TOKEN-equivalent
+Receive principal now   [amount(s)]
+Collectible Yield out   [preview]
+Unvested Yield          [preview]
+Move to Resolving       [amount(s)]
 ```
 
 Explanation:
 
 > Available liquidity and vested Yield attributable to withdrawn principal are received now. Unvested Yield attributable to the withdrawal becomes an Asset protocol fee. In Use principal moves to Resolving; Repay resolves it as Asset + Yield and Close as Quote.
 
-For Max:
-
-```text
-principalAmount =
-    current previewed transferable active principal
-```
-
-If market state changes before inclusion and the amount is no longer valid, refresh and rebuild.
-
-`Max` means all currently transferable whole raw Asset units. A sub-raw internal accounting remainder may remain; it is not displayed as user-facing liquidity and is never silently converted into somebody else's claim.
-
-There is no share dust-burn UX.
+Max selects the entire synchronized Active ownership (including fractional Regular principal, or all Linked shares). Use the chain's full-withdrawal sentinel (`uint256.max` on EVM), not a whole-raw rounded preview. Any sub-raw Available payout becomes a funded claim, not remaining Active ownership merely due to raw-unit truncation. Preserve limits when refreshing changed previews. No raw share or dust-burn UX.
 
 ---
 
 # 18. Collect
 
-Collect everything currently claimable. Net Asset Yield becomes collectible linearly from the last Supply or Collect over the Tick duration; principal and Quote proceeds do not vest.
+Collect everything currently claimable. Net Asset Yield becomes collectible linearly from the last Supply or Collect over the Tick duration; principal and Quote proceeds do not vest. Previously vested fractional credits remain unconditional.
 
 ```text
-Asset:
-- Exit Asset principal
-- currently collectible net active Asset Yield
-- currently collectible net Exit Asset Yield
-
-Quote:
-- active Swap/Close proceeds
-- Exit Close proceeds
+Regular Asset: Exit Asset + eligible Active/Exit Yield and credits
+Regular Quote: Active Swap/Close proceeds + Exit Close proceeds
+Linked: eligible claims from both directional legs, grouped by token
 ```
 
-All Yield is already net of the 1% Repay fee.
+All Yield is already net of the 1% Repay fee; Quote proceeds are net of applicable Maker fees. Linked Active principal is not collectible Quote. Collect charges no fee.
 
-All Quote is already net of the 1% Swap/Close fee.
-
-Collect charges no fee.
-
-Collect may occur before Resolving is complete. Each Collect resets the position timestamp and restarts vesting of the remaining uncollected Yield. Multiple Collects at the same timestamp release no additional Yield. Collect before a new Supply is optional; Supply always resets the timestamp.
+Collect may occur before Resolving is complete. Each Collect resets the position timestamp and restarts vesting of remaining uncollected Yield. Multiple Collects at the same timestamp release no additional newly vested Yield. Collect before a new Supply is optional; Supply always resets the applicable timestamp.
 
 ---
 
@@ -572,17 +556,17 @@ Withdraw first
 Collect later
 ```
 
-Withdraw releases the currently collectible Yield attributable to withdrawn Active principal and reclassifies its unvested remainder as an Asset protocol fee. Previously settled principal/Quote proceeds and outstanding Yield not attributable to withdrawn principal remain claimable according to the existing rules.
+Withdraw releases currently collectible Yield attributable to withdrawn Active ownership and reclassifies its unvested remainder as an Asset protocol fee. Previously settled principal/Quote proceeds and outstanding Yield not attributable to withdrawn ownership remain claimable according to the existing rules.
 
 After Max Withdraw:
 
 ```text
-Transferable Active liquidity = 0
-Resolving                    >= 0
-Claimable                    >= 0
+Active ownership = 0
+Resolving       >= 0
+Claimable       >= 0
 ```
 
-A sub-raw accounting remainder MAY exist internally and remains hidden from normal UX.
+A sub-raw funded claim MAY exist internally and remains hidden from normal UX.
 
 ---
 
@@ -606,7 +590,7 @@ Solana:
 atomic instruction composition where limits permit
 ```
 
-Semantics remain two canonical actions. Collect resets the timestamp; collecting first and then withdrawing at the same blockchain timestamp will fail the withdrawal time check. Adapters MUST preserve the `Withdraw → Collect` ordering and surface a dedicated timestamp/cooldown error rather than silently retrying or reversing the calls.
+Semantics remain two canonical actions. Collect resets the timestamp; collecting first and then withdrawing the same ownership at the same blockchain timestamp will fail the withdrawal time check. Adapters MUST preserve the `Withdraw → Collect` ordering and surface a dedicated timestamp/cooldown error rather than silently retrying or reversing the calls.
 
 ---
 
@@ -653,7 +637,7 @@ Orders is a **current position** view for the connected wallet, not a permanent 
 
 Tabs: `Provide | Use`.
 
-Provide shows positions with Active liquidity, Resolving liquidity, or uncollected claims. Use shows ACTIVE Uses only.
+Provide shows Regular and Linked positions with Active liquidity, Resolving liquidity, or uncollected claims. Use shows ACTIVE Uses only.
 
 Filters:
 
@@ -674,6 +658,8 @@ EVM     → numeric positionId
 Solana  → TermPosition PDA / sequence
 ```
 
+Provider identity includes directional/canonical Tick and ownership mode. Linked is a single two-leg position, not two duplicate Orders entries.
+
 Position IDs / sequences are never reused, but resolved Term Position state is removed:
 
 ```text
@@ -687,29 +673,27 @@ Always show network context.
 
 ---
 
-# 23. Product previews and future SDK interface
+# 23. Product previews and SDK interface
 
-The future TypeScript SDK in `product/` will simulate the real protocol path. Automatic settlement is protocol-enforced: the official client does not prepend `settle()` merely to make an economic action valid, and third-party callers cannot bypass the same one-sequence settlement rule.
+The SDK uses canonical protocol calls and shared mathematical previews. Automatic settlement is protocol-enforced: the official client does not prepend `settle()` merely to make an economic action valid.
 
-For EVM, previews use OpenZeppelin `multicall(bytes[])` in `eth_call` with the connected caller and sufficient balances / allowances. Additional explicit `settle()` calls MAY be composed when the user intentionally wants more cursor progress, but they are not a replacement for per-action settlement.
+EVM Lens exposes current-state `previewSupply`, `previewWithdraw`, `previewCollect`, `previewUse`, `previewSwap` and a pending-settlement indicator. These are estimates, not complete execution admission checks. Use `eth_call` simulations of actual economic calls, optionally with OpenZeppelin `multicall(bytes[])` and post-action reads, using the intended caller and sufficient balances/allowances. Explicit additional `settle()` calls are optional.
 
-| SDK preview       | Simulated call and decoded result                                                                                                                                                 |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `previewSupply`   | `supply` + `getEarnPosition` + `getTick`; resulting principal and market state.                                                                                                   |
-| `previewWithdraw` | `withdraw` + `getEarnPosition` + `getTick`; immediate Asset, Working moved to Exit, vested Yield out, Unvested Yield, remaining claims.                                           |
-| `previewCollect`  | `collect` + `getEarnPosition`; Asset, Quote and vested Yield paid, remaining claims.                                                                                              |
-| `previewUse`      | `use` + `getPosition` + `getTick`; Quote Principal, full-term Yield, frozen Close fee, maturity, resulting ACTIVE position. Read `nextPositionId` before the EVM batch.           |
-| `previewRepay`    | `repay` return data + `getTick` / domain getters as needed; gross accrued Yield, Asset fee, total Asset in, Quote unlocked. The Term Position is deleted by the simulated action. |
-| `previewSwap`     | `swap` + `getTick`; Quote required, fee, provider proceeds.                                                                                                                       |
-| `previewClose`    | `close` return data + `getTick` / domain getters as needed; provider proceeds and Active/Exit accounting. The Term Position is deleted by the simulated action.                   |
+| SDK preview | Result |
+| --- | --- |
+| `previewSupply` | Ownership output (raw principal or shares), resulting ownership/market state |
+| `previewWithdraw` | Immediate principal outputs, Working moved to Exit, vested Yield, remaining claims; both tokens for Linked |
+| `previewCollect` | Actual/estimated Asset and Quote payouts and remaining claims |
+| `previewUse` | Quote Principal, full-term Yield, maturity and resulting ACTIVE position |
+| `previewRepay` | Gross Yield, Asset fee, total Asset in and full Quote unlocked |
+| `previewSwap` | Quote required, gross/net Asset, Taker fee and domain proceeds |
+| `previewClose` | Exit/Regular/Linked allocations and expected net proceeds |
 
-The SDK MUST NOT attempt to read a resolved Term Position after Repay / Close.
+Core actions have compact returns: Supply returns ownership output; Withdraw/Collect return actual Asset/Quote; Use returns ID; Repay returns Asset paid and Quote unlocked; Swap returns Quote in and net Asset out; Close has no return value. Use shared read math for estimates and canonical receipt logs for executed allocations; ordinary `eth_call` returns are not receipt logs. Do not read a resolved Term Position after Repay/Close. For Use read the new ID or use `nextPositionId` before a fixed-block simulation.
 
-The SDK may use `quoteUse(tickId, assetAmount)` before approval for Quote Principal and full-term Yield. This read-only quotation uses current state and does not simulate an expired cursor settlement. Quote, simulation, and transaction execution can see different market state or timestamps. Preserve `maxFullTermYieldAsset`, `maxYieldAsset`, `maxQuoteIn`, Withdraw's `minImmediateAssetOut`, and deadlines. Passing zero minimum and a permissive deadline keeps an unrestricted Withdraw option.
+Use `quoteUse(tickId, assetAmount)` before approval for current-state Quote and Yield. Quote, simulation and inclusion may differ. Preserve `minOwnershipOut`, both Withdraw minimum principal outputs, `maxFullTermYieldAsset`, `maxYieldAsset`, `maxQuoteIn`, `minAssetOut` and applicable deadlines. Decode each multicall result with its actual ABI. Decode wide X36 integers exactly; do not use JS floating point for economic arithmetic.
 
-The EVM SDK must decode `bytes[]` with each call's ABI entry and verify that `eth_call` did not commit changes. The tests in `protocol/ethereum/test/PreviewIntegration.ts` are the reference integration workflow.
-
-The Solana adapter simulates the corresponding program instruction with the canonical PDA/account bundle required by program-level `settle_one`. It MUST surface:
+The Solana adapter simulates canonical program instructions and required PDA/account bundles, including settlement and possible counterpart accounts. It MUST surface:
 
 ```text
 TermPosition PDA creation deposit on Use
@@ -719,9 +703,7 @@ required ScaleState account creation cost
 changed settlement-account bundle / rebuild requirement
 ```
 
-Both adapters expose the same token-economic preview fields, minimum-immediate-output protection, and deadlines where relevant. Solana's account deposit is chain-native storage funding and is not presented as a YLD protocol fee.
-
-Internal Product-Sum P/scale/generation and fractional remainders remain hidden from normal UX. A zero-value Collect must retain fractional Active and Exit entitlements for future distributions.
+Both adapters expose the same token-economic preview fields, minimum-output protection and deadlines where relevant. Storage deposits are not YLD fees. Internal Product-Sum state, shares and sub-raw precision remain hidden from normal UX.
 
 ---
 
@@ -734,6 +716,7 @@ getMarkets
 getPair
 getTick
 getEarnPosition
+getEarnPositions
 getUsePosition
 
 createPair
@@ -757,6 +740,8 @@ close
 settleTick
 ```
 
+Supply, Withdraw, Collect and provider reads accept the ownership mode. Adapters resolve the canonical Linked pool automatically and keep token ordering consistent with the requested Tick.
+
 Adapters hide:
 
 ```text
@@ -765,6 +750,7 @@ Solana PDAs/accounts
 Product-Sum scale state
 generation state
 fixed-point sub-raw provider principal
+internal shares and mathematical remainders
 settlement cursor account bundles
 ```
 
@@ -801,11 +787,7 @@ resolved Use history
 global history
 ```
 
-Settlement never depends on indexer/yieldlist.
-
-Connected-wallet Orders discovery MUST NOT filter only on transferable whole-raw principal. If the adapter reports a live internal fixed-point principal remainder, nonzero fractional gain carry, pending claim, or unsynchronized historical gain, the position remains discoverable even when the displayed transferable principal is `0`. Fractional gain carry is not independently withdrawable and remains hidden from normal UX.
-
-Current ACTIVE Uses MUST remain discoverable from canonical onchain state without historical Term Position retention.
+Settlement never depends on indexer/yieldlist. Use Bitmap and bounded Lens queries for executable levels and typed provider references for connected-wallet Orders. Read pages at a common block/slot. Keep provider positions with Active ownership, resolving principal, funded/fractional claims, vested credit or unsynchronized entitlements even if displayed whole-raw liquidity is `0`. Current ACTIVE Uses MUST remain discoverable without retaining historical Term Position state.
 
 ---
 
@@ -813,7 +795,7 @@ Current ACTIVE Uses MUST remain discoverable from canonical onchain state withou
 
 The product MUST not imply that immutable YLD can rescue incompatible token behavior. Negative rebases, blacklists, transfer taxes or other incompatible behavior may block affected actions. There is no mutable admin rescue path.
 
-This is product risk disclosure only; it does not change protocol economics or add governance.
+This is product risk disclosure only; it does not change protocol economics or add governance. Linked positions hold exposure to both tokens and their fixed grid prices; no liquidation does not mean no market risk or guaranteed positive return.
 
 ---
 
@@ -844,16 +826,7 @@ Settlement state changed.
 Refresh and try again.
 ```
 
-Never expose:
-
-```text
-P mismatch
-scale state
-generation snapshot
-sum accumulator
-```
-
-as primary product copy.
+For invalid Link counterpart, grid, capacity or ownership output, explain the affected market/amount and ask the user to refresh or adjust. Never expose P mismatch, scale state, generation snapshot or sum accumulator as primary product copy.
 
 ---
 
@@ -884,6 +857,7 @@ Preferred:
 Yield Order
 Ask
 Bid
+Regular / Linked
 Supply
 Use
 Swap
@@ -903,17 +877,18 @@ Claimable
 # 29. Final supplier flow
 
 ```text
-1. Post Asset at a chosen price.
+1. Post Asset at a chosen grid price; choose Regular or Linked.
 2. Asset appears as Available.
 3. Use may move some Available → In Use.
 4. Repay returns Asset + elapsed Asset Yield.
 5. Close converts In Use into Quote at posted price.
 6. Immediate Swap converts Available into Quote immediately.
-7. Withdraw a percentage of current Active principal.
-8. Available portion is received immediately.
-9. In Use portion becomes Resolving.
+7. Regular collects net Quote; Linked reinvests it into the opposite Tick.
+8. Withdraw a percentage of Active ownership (both legs for Linked).
+9. Available portion is received immediately; In Use becomes Resolving.
 10. Repay/Close resolves Resolving first.
-11. Collect resolved Asset and Quote plus the currently collectible net Yield. Collect restarts remaining Yield vesting.
+11. Collect resolved Asset/Quote plus currently collectible net Yield.
+    Collect restarts remaining Yield vesting.
 ```
 
 ---
@@ -933,7 +908,7 @@ Close at/after maturity
 
 Swap:
 pay Quote
-receive Asset immediately
+receive net Asset immediately
 ```
 
 ---
@@ -942,8 +917,8 @@ receive Asset immediately
 
 > **Return → Asset + Asset Yield. Swap → Quote.**
 
-> **Protocol fee: 1%.**
+> **Regular collects. Linked reinvests.**
 
 > **Withdraw liquidity. Collect proceeds.**
 
-The Product-Sum accounting that powers pooled ownership remains entirely internal.
+The Product-Sum and shared-share accounting that powers pooled ownership remains entirely internal.

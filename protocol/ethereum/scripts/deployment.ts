@@ -17,7 +17,7 @@ export const NETWORKS = {
   robinhood: { chainId: 4663, rpc: ROBINHOOD_RPC_URL },
 } as const;
 
-type LensDeployment = {
+type DeploymentPin = {
   rawSalt: Hex;
   guardedSalt: Hex;
   address: Address;
@@ -28,7 +28,8 @@ type LensDeployment = {
 export const MANIFEST_URL = new URL("../deployments/config.json", import.meta.url);
 
 export type DeploymentManifest = {
-  lens: LensDeployment | null;
+  lens: DeploymentPin | null;
+  libraries: Record<LibraryName, DeploymentPin> | null;
   version: typeof PROTOCOL_VERSION;
   feeTo: Address | null;
   saltNamespace: string;
@@ -41,19 +42,31 @@ export type DeploymentManifest = {
   networks: Record<keyof typeof NETWORKS, number>;
 };
 
+export const LIBRARIES = ["YieldOrdersAccounts"] as const;
+export type LibraryName = (typeof LIBRARIES)[number];
+export type ContractName = LibraryName | "YieldOrders" | "YieldOrdersLens";
+type Links = Record<string, Address>;
+type LinkReferences = Record<string, Record<string, { start: number; length: number }[]>>;
+
 type Artifact = {
   abi: readonly unknown[];
   bytecode: Hex;
   deployedBytecode: Hex;
   immutableReferences: Record<string, { start: number; length: number }[]>;
+  linkReferences: LinkReferences;
+  deployedLinkReferences: LinkReferences;
 };
 
-export async function readArtifact(contract: "YieldOrders" | "YieldOrdersLens" = "YieldOrders"): Promise<Artifact> {
+export async function readArtifact(contract: ContractName = "YieldOrders"): Promise<Artifact> {
   const relative =
     contract === "YieldOrders"
-      ? "YieldOrders.sol/YieldOrders.json"
-      : "periphery/YieldOrdersLens.sol/YieldOrdersLens.json";
-  return JSON.parse(await readFile(new URL(`../artifacts/contracts/${relative}`, import.meta.url), "utf8")) as Artifact;
+      ? contract
+      : contract === "YieldOrdersLens"
+        ? `periphery/${contract}`
+        : `libraries/${contract}`;
+  return JSON.parse(
+    await readFile(new URL(`../artifacts/contracts/${relative}.sol/${contract}.json`, import.meta.url), "utf8"),
+  ) as Artifact;
 }
 
 export async function readManifest(): Promise<DeploymentManifest> {
@@ -68,15 +81,39 @@ export function candidateSalt(nonce: bigint): Hex {
   return keccak256(encodeAbiParameters([{ type: "string" }, { type: "uint256" }], [SALT_NAMESPACE, nonce]));
 }
 
-export function creationCode(artifact: Artifact, feeTo: Address): Hex {
-  return encodeDeployData({ abi: artifact.abi as any, bytecode: artifact.bytecode, args: [feeTo] });
+export function librarySalt(name: LibraryName | "YieldOrdersLens"): Hex {
+  return keccak256(encodeAbiParameters([{ type: "string" }, { type: "string" }], [SALT_NAMESPACE, name]));
 }
 
-export function expectedRuntimeCode(artifact: Artifact, immutableAddress: Address): Hex {
-  let code = artifact.deployedBytecode.slice(2);
+function linkBytecode(bytecode: Hex, references: LinkReferences, links: Links): Hex {
+  let code = bytecode.slice(2);
+  for (const libraries of Object.values(references)) {
+    for (const [name, positions] of Object.entries(libraries)) {
+      const address = links[name];
+      if (!address) throw new Error(`Missing library address for ${name}`);
+      for (const { start, length } of positions) {
+        if (length !== 20) throw new Error("Unexpected link reference length");
+        code = code.slice(0, start * 2) + address.slice(2).toLowerCase() + code.slice((start + length) * 2);
+      }
+    }
+  }
+  if (!/^(?:[0-9a-f]{2})+$/i.test(code)) throw new Error("Unresolved or invalid bytecode");
+  return `0x${code}`;
+}
+
+export function creationCode(artifact: Artifact, constructorAddress: Address | undefined, links: Links = {}): Hex {
+  return encodeDeployData({
+    abi: artifact.abi as any,
+    bytecode: linkBytecode(artifact.bytecode, artifact.linkReferences, links),
+    args: constructorAddress ? [constructorAddress] : [],
+  });
+}
+
+export function expectedRuntimeCode(artifact: Artifact, immutableAddress: Address, links: Links = {}): Hex {
+  let code = linkBytecode(artifact.deployedBytecode, artifact.deployedLinkReferences, links).slice(2);
   const addressWord = immutableAddress.slice(2).toLowerCase().padStart(64, "0");
   const references = Object.values(artifact.immutableReferences).flat();
-  if (references.length === 0) throw new Error("Constructor immutable references missing from artifact");
+  if (references.length === 0) throw new Error("Address immutable references missing from artifact");
   for (const { start, length } of references) {
     if (length !== 32) throw new Error("Unexpected immutable reference length");
     code = code.slice(0, start * 2) + addressWord + code.slice((start + length) * 2);
@@ -84,42 +121,78 @@ export function expectedRuntimeCode(artifact: Artifact, immutableAddress: Addres
   return `0x${code}`;
 }
 
-export function predict(
-  artifact: Artifact,
-  immutableAddress: Address,
-  rawSalt: Hex,
-): {
-  address: Address;
-  guardedSalt: Hex;
-  creationCodeHash: Hex;
-  runtimeCodeHash: Hex;
-  initCode: Hex;
-} {
-  const initCode = creationCode(artifact, immutableAddress);
+export function predict(artifact: Artifact, constructorAddress: Address | undefined, rawSalt: Hex, links: Links = {}) {
+  const initCode = creationCode(artifact, constructorAddress, links);
   const guardedSalt = guardSalt(rawSalt);
   const creationCodeHash = keccak256(initCode);
-  const runtimeCodeHash = keccak256(expectedRuntimeCode(artifact, immutableAddress));
-  return {
-    address: getCreate2Address({ from: CREATE_X_ADDRESS, salt: guardedSalt, bytecodeHash: creationCodeHash }),
-    guardedSalt,
-    creationCodeHash,
-    runtimeCodeHash,
-    initCode,
-  };
+  const address = getCreate2Address({ from: CREATE_X_ADDRESS, salt: guardedSalt, bytecodeHash: creationCodeHash });
+  const runtimeCodeHash = keccak256(expectedRuntimeCode(artifact, constructorAddress ?? address, links));
+  return { address, rawSalt, guardedSalt, creationCodeHash, runtimeCodeHash, initCode };
 }
 
 export function predictLens(artifact: Artifact, core: Address) {
-  const rawSalt = keccak256(
-    encodeAbiParameters([{ type: "string" }, { type: "string" }], [SALT_NAMESPACE, "YieldOrdersLens"]),
-  );
-  return { rawSalt, ...predict(artifact, core, rawSalt) };
+  return predict(artifact, core, librarySalt("YieldOrdersLens"));
+}
+
+export async function predictLibraries() {
+  const links: Links = {};
+  const contracts = [];
+  for (const name of LIBRARIES) {
+    const prediction = predict(await readArtifact(name), undefined, librarySalt(name), links);
+    contracts.push({ name, ...prediction, links: { ...links } });
+    links[name] = prediction.address;
+  }
+  return { links, contracts };
+}
+
+export function deploymentPin({ initCode: _, ...pin }: ReturnType<typeof predict>): DeploymentPin {
+  return pin;
+}
+
+export async function deploymentPlan(manifest: DeploymentManifest) {
+  if (!manifest.feeTo || !manifest.rawSalt) throw new Error("Production deployment pins are incomplete");
+  const { contracts, links } = await predictLibraries();
+  for (const library of contracts) {
+    assertPin(`Library ${library.name}`, manifest.libraries?.[library.name], library);
+  }
+  const core = predict(await readArtifact(), manifest.feeTo, manifest.rawSalt, links);
+  const lens = predictLens(await readArtifact("YieldOrdersLens"), core.address);
+  assertManifest(manifest, core);
+  assertLensManifest(manifest, lens);
+  return [
+    ...contracts.map(({ name, links, ...prediction }) => ({
+      name,
+      ...prediction,
+      constructorArgs: [],
+      links,
+      source: `contracts/libraries/${name}.sol:${name}`,
+    })),
+    {
+      name: "YieldOrders",
+      ...core,
+      constructorArgs: [manifest.feeTo],
+      links,
+      source: "contracts/YieldOrders.sol:YieldOrders",
+    },
+    {
+      name: "YieldOrdersLens",
+      ...lens,
+      constructorArgs: [core.address],
+      links: {},
+      source: "contracts/periphery/YieldOrdersLens.sol:YieldOrdersLens",
+    },
+  ];
+}
+
+function assertPin(name: string, pin: DeploymentPin | null | undefined, prediction: ReturnType<typeof predict>) {
+  for (const field of ["rawSalt", "address", "guardedSalt", "creationCodeHash", "runtimeCodeHash"] as const) {
+    if (pin?.[field]?.toLowerCase() !== prediction[field].toLowerCase())
+      throw new Error(`Pinned ${name} ${field} differs from local production build`);
+  }
 }
 
 export function assertLensManifest(manifest: DeploymentManifest, prediction: ReturnType<typeof predictLens>): void {
-  for (const field of ["rawSalt", "address", "guardedSalt", "creationCodeHash", "runtimeCodeHash"] as const) {
-    if (manifest.lens?.[field]?.toLowerCase() !== prediction[field].toLowerCase())
-      throw new Error(`Pinned Lens ${field} differs from local production build`);
-  }
+  assertPin("Lens", manifest.lens, prediction);
 }
 
 export function assertManifest(manifest: DeploymentManifest, prediction: ReturnType<typeof predict>): void {

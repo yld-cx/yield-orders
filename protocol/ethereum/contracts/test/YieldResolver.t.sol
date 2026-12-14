@@ -166,7 +166,7 @@ contract YieldResolverTest {
         tick = yld.createTick(pair, address(a) < address(q) ? 0 : 1, 0);
         a.mint(address(this), 10000);
         a.approve(address(yld), 10000);
-        yld.supply(tick, 10000, address(0));
+        yld.supply(tick, 10000, false, 0, type(uint256).max, address(0));
         a.mint(address(morpho), 10000);
         q.mint(address(morpho), 10000);
         f.mint(address(morpho), 10000);
@@ -447,7 +447,7 @@ contract YieldResolverTest {
         uint256 id = yld.createTick(pair, address(a) < address(f) ? 0 : 1, 100);
         a.mint(address(this), 100);
         a.approve(address(yld), 100);
-        yld.supply(id, 100, address(0));
+        yld.supply(id, 100, false, 0, type(uint256).max, address(0));
         YieldResolver.Execution memory e = order(0);
         e.tickId = id;
         e.amount = 1;
@@ -464,7 +464,7 @@ contract YieldResolverTest {
         uint256 id = yld.createTick(pair, address(hook) < address(q) ? 0 : 1, 0);
         hook.mint(address(this), 100);
         hook.approve(address(yld), 100);
-        yld.supply(id, 100, address(0));
+        yld.supply(id, 100, false, 0, type(uint256).max, address(0));
         hook.mint(address(morpho), 100);
         YieldResolver.Execution memory e = order(1);
         e.tickId = id;
