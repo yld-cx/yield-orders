@@ -152,7 +152,7 @@ describe("live API calldata on real Morpho/Universal Router forks", async () => 
       const snapshot = await networkHelpers.takeSnapshot();
       t.after(() => snapshot.restore());
       const yld = await deployCore(viem, wallet.account.address);
-      const resolver = await viem.deployContract("YieldResolverHarness", [
+      const resolver = await viem.deployContract("YieldResolver", [
         yld.address,
         config.morpho,
         config.router,

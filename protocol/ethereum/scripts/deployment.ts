@@ -231,4 +231,21 @@ export const CREATE_X_ABI = [
     ],
     outputs: [{ type: "address", name: "newContract" }],
   },
+  {
+    type: "function",
+    name: "deployCreate3",
+    stateMutability: "payable",
+    inputs: [
+      { type: "bytes32", name: "salt" },
+      { type: "bytes", name: "initCode" },
+    ],
+    outputs: [{ type: "address", name: "newContract" }],
+  },
+  {
+    type: "function",
+    name: "computeCreate3Address",
+    stateMutability: "view",
+    inputs: [{ type: "bytes32", name: "salt" }],
+    outputs: [{ type: "address", name: "computedAddress" }],
+  },
 ] as const;

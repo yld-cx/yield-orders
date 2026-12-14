@@ -1,6 +1,8 @@
 import {
+  coreDeploymentBlocks,
   DATA_SUFFIX,
   deploymentFor,
+  multiplyAbi,
   protocolAbi,
   resolverAbi,
   resolverDeployments,
@@ -15,6 +17,7 @@ import {
   encodeFunctionData,
   encodePacked,
   erc20Abi,
+  isAddressEqual,
   keccak256,
   parseAbi,
   parseAbiParameters,
@@ -22,47 +25,96 @@ import {
   type PublicClient,
 } from "viem";
 import { CREATE_X_ABI, CREATE_X_ADDRESS, NETWORKS } from "../scripts/deployment.js";
-import { assertCreateXSalt, checkPeripheryDependencies, peripheryPlan } from "../scripts/periphery-deployment.js";
+import {
+  assertPeripherySender,
+  checkPeripheryDependencies,
+  ensurePeripheryDeployment,
+  peripheryPlan,
+} from "../scripts/periphery-deployment.js";
 
 describe("deterministic periphery deployment", async () => {
-  const { networkName, viem } = await network.create();
+  const { networkName, viem, networkHelpers } = await network.create();
   const slug = networkName.replace(/Fork$/, "") as keyof typeof NETWORKS;
   if (!Object.hasOwn(NETWORKS, slug)) throw new Error("Use a supported chain fork");
   const { chainId } = NETWORKS[slug];
   const client = await viem.getPublicClient();
+  const deploymentClient = client as unknown as PublicClient;
   const [wallet] = await viem.getWalletClients();
   for (const contract of ["YieldResolver", "YieldMultiply"] as const) {
+    it(`pins one ${contract} address and distinct constructor runtimes across all three chains`, async () => {
+      const plans = await Promise.all(Object.values(NETWORKS).map(({ chainId }) => peripheryPlan(contract, chainId)));
+      assert.equal(new Set(plans.map(({ address }) => address)).size, 1);
+      assert.equal(new Set(plans.map(({ initCodeHash }) => initCodeHash)).size, plans.length);
+      assert.equal(new Set(plans.map(({ dependencies }) => dependencies.runtimeCodeHash)).size, plans.length);
+    });
+
     it(`deploys ${contract} through CreateX and verifies the pinned runtime`, async () => {
-      const { manifest, dependencies, initCode, address } = await peripheryPlan(contract, chainId);
-      await checkPeripheryDependencies(client as unknown as PublicClient, contract, chainId, dependencies);
-      assertCreateXSalt(manifest.rawSalt, wallet.account.address);
-      if (!(await client.getCode({ address }))) {
-        const hash = await wallet.writeContract({
-          address: CREATE_X_ADDRESS,
-          abi: CREATE_X_ABI,
-          functionName: "deployCreate2",
-          args: [manifest.rawSalt, initCode],
-          dataSuffix: DATA_SUFFIX[chainId],
-        });
-        assert.equal((await client.waitForTransactionReceipt({ hash })).status, "success");
+      const plan = await peripheryPlan(contract, chainId);
+      const { manifest, dependencies, address, deployer, initCode, constructorArgs } = plan;
+      await checkPeripheryDependencies(deploymentClient, plan);
+      assert.throws(() => assertPeripherySender(plan, wallet.account.address), /authorized deployment sender/);
+      const deployment = {
+        address: CREATE_X_ADDRESS,
+        abi: CREATE_X_ABI,
+        functionName: "deployCreate3",
+        args: [manifest.rawSalt, initCode],
+      } as const;
+      const before = await client.getCode({ address });
+      const { result: unauthorizedAddress } = await client.simulateContract({ ...deployment, account: wallet.account });
+      assert.ok(!isAddressEqual(unauthorizedAddress, address));
+      assert.equal(await client.getCode({ address }), before);
+
+      const fromBlock = before ? coreDeploymentBlocks[chainId] : await client.getBlockNumber();
+      const options = { fromBlock, confirmations: 1 };
+      const { block, hash } = await ensurePeripheryDeployment(deploymentClient, plan, async () => {
+        assert.equal(before, undefined);
+        await networkHelpers.impersonateAccount(deployer);
+        try {
+          await networkHelpers.setBalance(deployer, 10n ** 18n);
+          const signer = await viem.getWalletClient(deployer);
+          assertPeripherySender(plan, signer.account.address);
+          return await signer.writeContract({ ...deployment, dataSuffix: DATA_SUFFIX[chainId] });
+        } finally {
+          await networkHelpers.stopImpersonatingAccount(deployer);
+        }
+      }, options);
+      if (hash) {
         const { input } = await client.getTransaction({ hash });
-        const data = encodeFunctionData({
-          abi: CREATE_X_ABI,
-          functionName: "deployCreate2",
-          args: [manifest.rawSalt, initCode],
-        });
+        const data = encodeFunctionData(deployment);
         const suffix = DATA_SUFFIX[chainId];
-        assert.equal(input, suffix ? concatHex([data, suffix]) : data);
+        assert.equal(keccak256(input), keccak256(suffix ? concatHex([data, suffix]) : data));
       }
+      assert.equal(Boolean(hash), !before);
+      const recovered = await ensurePeripheryDeployment(deploymentClient, plan, async () => {
+        assert.fail("Existing runtime should never be redeployed");
+      }, options);
+      assert.deepEqual(recovered, { block });
+
       const code = await client.getCode({ address });
       assert.ok(code);
       assert.equal(keccak256(code), dependencies.runtimeCodeHash);
+      const abi = contract === "YieldResolver" ? resolverAbi : multiplyAbi;
+      for (const [index, functionName] of ["YLD", "MORPHO"].entries()) {
+        const value = await client.readContract({ address, abi, functionName: functionName as "YLD" | "MORPHO" });
+        assert.ok(isAddressEqual(value, constructorArgs[index]));
+      }
+      if (contract === "YieldResolver") {
+        const router = await client.readContract({ address, abi: resolverAbi, functionName: "UNIVERSAL_ROUTER" });
+        const permit2 = await client.readContract({ address, abi: resolverAbi, functionName: "PERMIT2" });
+        assert.ok(isAddressEqual(router, constructorArgs[2]));
+        assert.ok(isAddressEqual(permit2, constructorArgs[3]));
+      } else {
+        const usd = await client.readContract({ address, abi: multiplyAbi, functionName: "USDC" });
+        const multiSend = await client.readContract({ address, abi: multiplyAbi, functionName: "MULTISEND" });
+        assert.ok(isAddressEqual(usd, constructorArgs[2]));
+        assert.ok(isAddressEqual(multiSend, constructorArgs[3]));
+      }
     });
   }
   it("executes an attributed Resolver swap through Base Morpho and Uniswap", { skip: chainId !== 8453 }, async () => {
     const weth = "0x4200000000000000000000000000000000000006";
     const usdc = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
-    const core = deploymentFor("base").address;
+    const core = deploymentFor("eip155:8453").address;
     const resolver = resolverDeployments.address;
     const send = async (hash: Awaited<ReturnType<typeof wallet.sendTransaction>>) => {
       assert.equal((await client.waitForTransactionReceipt({ hash })).status, "success");

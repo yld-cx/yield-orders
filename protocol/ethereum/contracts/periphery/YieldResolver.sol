@@ -7,7 +7,6 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 import {YieldOrders} from "../YieldOrders.sol";
 import {Q128, TRADE_FEE_DIVISOR} from "../libraries/Constants.sol";
-import {PeripheryDependencies as Dependencies} from "./Dependencies.sol";
 
 interface IResolverMorpho {
     function flashLoan(address token, uint256 assets, bytes calldata data) external;
@@ -20,7 +19,7 @@ interface IMorphoFlashLoanCallback {
 }
 
 /// @notice Permissionless flash execution periphery; holds no intentional inventory.
-abstract contract YieldResolverBase is IMorphoFlashLoanCallback {
+contract YieldResolver is IMorphoFlashLoanCallback {
     using SafeERC20 for IERC20;
     uint256 public constant MAX_BATCH = 8;
     uint256 public constant MAX_ORDER_GAS = 2_000_000;
@@ -268,10 +267,4 @@ abstract contract YieldResolverBase is IMorphoFlashLoanCallback {
             IERC20(input).balanceOf(address(this)) < beforeInput - amount
         ) revert BalanceInvariant();
     }
-}
-
-contract YieldResolver is YieldResolverBase {
-    constructor()
-        YieldResolverBase(Dependencies.CORE, Dependencies.morpho(), Dependencies.router(), Dependencies.PERMIT2)
-    {}
 }

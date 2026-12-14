@@ -3,7 +3,6 @@ pragma solidity ^0.8.38;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import {PeripheryDependencies as Dependencies} from "./Dependencies.sol";
 import {YieldOrders} from "../YieldOrders.sol";
 
 interface IMultiplyMorpho {
@@ -36,7 +35,7 @@ interface IMultiplyMultiSend {
 }
 
 /// @notice Executes a user-authorized Position Account strategy and accounts for its USD proceeds.
-abstract contract YieldMultiplyBase {
+contract YieldMultiply {
     using SafeERC20 for IERC20;
 
     enum Kind {
@@ -101,18 +100,18 @@ abstract contract YieldMultiplyBase {
     bytes32 private transient authorizationHash;
     uint256 private transient payout;
 
-    constructor(address yld, address morpho, address usd, address multiSend, address singleton, bytes32 proxyHash) {
+    constructor(address yld, address morpho, address usdToken, address multiSend, address singleton, bytes32 proxyHash) {
         if (
             yld.code.length == 0 ||
             morpho.code.length == 0 ||
-            usd.code.length == 0 ||
+            usdToken.code.length == 0 ||
             multiSend.code.length == 0 ||
             singleton.code.length == 0 ||
             proxyHash == bytes32(0)
         ) revert InvalidExecution();
         YLD = YieldOrders(yld);
         MORPHO = morpho;
-        USDC = IERC20(usd);
+        USDC = IERC20(usdToken);
         MULTISEND = multiSend;
         SAFE_SINGLETON = singleton;
         SAFE_SINGLETON_HASH = singleton.codehash;
@@ -282,17 +281,4 @@ abstract contract YieldMultiplyBase {
         payout = available;
         emit Paid(order.account, order.owner, available);
     }
-}
-
-contract YieldMultiply is YieldMultiplyBase {
-    constructor()
-        YieldMultiplyBase(
-            Dependencies.CORE,
-            Dependencies.morpho(),
-            Dependencies.usdToken(),
-            Dependencies.MULTISEND,
-            Dependencies.SINGLETON,
-            Dependencies.PROXY_HASH
-        )
-    {}
 }

@@ -104,7 +104,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
   const morpho = onBase
     ? getAddress(resolver.chains["8453"].morpho.toLowerCase())
     : (await viem.deployContract("ResolverMorphoMock")).address;
-  const executor = await viem.deployContract("YieldMultiplyHarness", [
+  const executor = await viem.deployContract("YieldMultiply", [
     yld.address,
     morpho,
     usdc.address,
@@ -615,7 +615,7 @@ describe("Multiply with canonical Safe bytecode", async () => {
     const permit2 = getAddress(config.permit2.toLowerCase());
     const owner = wallet.account.address;
     const poolMarket = multiplyMarket("base", weth);
-    const periphery = await viem.deployContract("YieldMultiplyHarness", [
+    const periphery = await viem.deployContract("YieldMultiply", [
       yld.address,
       morpho,
       stable,
@@ -755,8 +755,8 @@ describe("Multiply with canonical Safe bytecode", async () => {
     await send(multiplyApproval(stable, yld.address, maxFunding));
     const deadline = state.block.timestamp + 300n;
     const buy = await route(state.account, stable, weth, size, deadline);
-    // Set the seven-day test tick from the guaranteed opening swap output.
-    const rawPrice = formatRatio(buy.minimum * 999n, flash * 1000n, 18);
+    // Leave room for the seven-day test tick to round up on the price grid.
+    const rawPrice = formatRatio(buy.minimum * 99n, flash * 100n, 18);
     const price = snappedPrice(rawPrice, 0, 0, 100);
     const pumpDirection = BigInt(stable) < BigInt(weth) ? 0 : 1;
     const poolTick = (await yld.simulate.createTick([poolPair, pumpDirection, price.priceTick])).result;

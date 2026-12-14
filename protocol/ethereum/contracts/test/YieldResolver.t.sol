@@ -2,14 +2,9 @@
 pragma solidity ^0.8.38;
 
 import {YieldOrders} from "../YieldOrders.sol";
-import {YieldResolverBase as YieldResolver, IMorphoFlashLoanCallback} from "../periphery/YieldResolver.sol";
+import {YieldResolver, IMorphoFlashLoanCallback} from "../periphery/YieldResolver.sol";
 import {MockERC20} from "./MockERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-
-contract YieldResolverHarness is YieldResolver {
-    constructor(address yld, address morpho, address router, address permit2)
-        YieldResolver(yld, morpho, router, permit2) {}
-}
 
 contract ResolverMorphoMock {
     uint256 public attack;
@@ -165,7 +160,7 @@ contract YieldResolverTest {
         morpho = new ResolverMorphoMock();
         permit2 = new ResolverPermit2Mock();
         router = new ResolverRouterMock(permit2);
-        resolver = new YieldResolverHarness(address(yld), address(morpho), address(router), address(permit2));
+        resolver = new YieldResolver(address(yld), address(morpho), address(router), address(permit2));
         uint256 pair = yld.createPair(address(a), address(q), 100, 7);
         tick = yld.createTick(pair, address(a) < address(q) ? 0 : 1, 0);
         a.mint(address(this), 10000);

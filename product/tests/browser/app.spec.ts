@@ -4831,7 +4831,7 @@ test("market startup RPC requests stay batched", async ({ page }, testInfo) => {
       if (aggregate.functionName === "aggregate3")
         return aggregate.args[0].flatMap((call) => functions(call.callData));
     } catch {}
-    for (const abi of [protocolAbi, erc20Abi]) {
+    for (const abi of [protocolAbi, lensAbi, erc20Abi]) {
       try {
         return [decodeFunctionData({ abi, data }).functionName];
       } catch {}

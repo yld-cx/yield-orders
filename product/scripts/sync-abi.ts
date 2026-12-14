@@ -1,10 +1,16 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-for (const [contract, name, filename] of [
+const check = process.argv.includes("--check");
+const periphery = process.argv.find((arg) => arg.startsWith("--periphery="))?.split("=")[1];
+if (periphery !== undefined && periphery !== "resolver" && periphery !== "multiply") {
+  throw new Error("Select --periphery=resolver or --periphery=multiply");
+}
+const coreContracts = [
   ["YieldOrders", "protocolAbi", "abi"],
   ["YieldOrdersLens", "lensAbi", "lens"],
-] as const) {
+] as const;
+for (const [contract, name, filename] of periphery ? [] : coreContracts) {
   const source: unknown = JSON.parse(
     await readFile(
       require.resolve(`@yld-cx/ethereum-protocol/abi/${contract}.json`),
@@ -15,7 +21,7 @@ for (const [contract, name, filename] of [
     `../packages/sdk/src/ethereum/${filename}.generated.ts`,
     import.meta.url,
   );
-  if (process.argv.includes("--check")) {
+  if (check) {
     const generated = await import(target.href);
     if (JSON.stringify(generated[name]) !== JSON.stringify(source))
       throw new Error(
@@ -33,6 +39,7 @@ for (const [label, contract] of [
   ["resolver", "YieldResolver"],
   ["multiply", "YieldMultiply"],
 ] as const) {
+  if (periphery && periphery !== label) continue;
   const sources = {
     [`${label}Abi`]: new URL(
       `../../protocol/ethereum/abi/${contract}.json`,
@@ -47,7 +54,6 @@ for (const [label, contract] of [
     `../packages/sdk/src/ethereum/${label}.generated.ts`,
     import.meta.url,
   );
-  const check = process.argv.includes("--check");
   const exports = [];
   for (const [name, source] of Object.entries(sources)) {
     const data: unknown = JSON.parse(await readFile(source, "utf8"));
