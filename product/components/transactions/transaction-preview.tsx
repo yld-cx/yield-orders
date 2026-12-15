@@ -134,7 +134,7 @@ export function TransactionPreview({
               </Metric>
             )}
           <Message info className="text-xs">
-            Estimates depend on future Use and are shown before the 1% fee.
+            Estimates depend on future Use.
             {preview.provider?.legs.some(
               (leg) =>
                 wideValue(leg.outstandingYield) +
