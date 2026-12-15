@@ -416,7 +416,7 @@ export const resolverDeployments = {
       "permit2": "0x000000000022D473030F116dDEE9F6B43aC78BA3",
       "runtimeCodeHash": "0x15ae5962a17e69799379177b7497abe9510df3e6081794c00f0bf4e401d293e8",
       "initCodeHash": "0xeae29d51afac14f287462d59b22e2462d10010111ebe1c538e6c8491d5e6d1ec",
-      "deploymentBlock": null
+      "deploymentBlock": 70679603
     }
   }
 } as const;

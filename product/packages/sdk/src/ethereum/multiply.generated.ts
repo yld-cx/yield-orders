@@ -469,7 +469,7 @@ export const multiplyDeployments = {
       "morpho": "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
       "runtimeCodeHash": "0x1318db65ed091404ebe241830ecf324edf4e39094d646d65346203c566200139",
       "initCodeHash": "0x3b55ea939bd0f78fdecd9ea678d8215d95384d2e5f7144ca456386f556dc592f",
-      "deploymentBlock": null
+      "deploymentBlock": 70682039
     }
   }
 } as const;

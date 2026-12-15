@@ -4837,12 +4837,17 @@ test("unlisted tokens allow AMM swaps and use the AMM reference in both display 
 });
 
 test("market startup RPC requests stay batched", async ({ page }, testInfo) => {
+  const tickIds = [id7, bid7];
   await transactionRpc(page, {
     pair: true,
     tick: true,
-    positions: { tickIds: [id7, bid7], use: {} },
+    positions: { tickIds, use: {} },
   });
   await expect(page.locator('[data-slot="position-card"]')).toHaveCount(3);
+  const marketUrl = page.url();
+  // End the setup page before counting RPCs. The wallet session stays in this tab.
+  await page.goto("/robots.txt");
+
   const requests: { methods: string[]; contracts: string[][] }[] = [];
   function functions(data: Hex): string[] {
     try {
@@ -4876,7 +4881,7 @@ test("market startup RPC requests stay batched", async ({ page }, testInfo) => {
       ),
     });
   });
-  await page.reload();
+  await page.goto(marketUrl);
   await expect(page.locator('[data-slot="position-card"]')).toHaveCount(3);
   await expect(
     page
@@ -4888,6 +4893,14 @@ test("market startup RPC requests stay batched", async ({ page }, testInfo) => {
       .getByLabel("Limit order", { exact: true })
       .getByRole("button", { name: "Max", exact: true }),
   ).toBeEnabled();
+  await expect
+    .poll(
+      () =>
+        requests
+          .flatMap(({ contracts }) => contracts.flat())
+          .filter((name) => name === "previewCollect").length,
+    )
+    .toBe(tickIds.length);
   const summary = {
     httpRequests: requests.length,
     rpcMethods: requests.reduce(
