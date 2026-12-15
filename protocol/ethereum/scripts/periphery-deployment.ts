@@ -13,7 +13,15 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
-import { CREATE_X_ABI, CREATE_X_ADDRESS, CREATE_X_RUNTIME_HASH, readManifest } from "./deployment.js";
+import {
+  CREATE_X_ABI,
+  CREATE_X_ADDRESS,
+  CREATE_X_RUNTIME_HASH,
+  deploymentBlockNumber,
+  findDeploymentBlock,
+  isDeploymentBlock,
+  readManifest,
+} from "./deployment.js";
 
 export type PeripheryName = "YieldResolver" | "YieldMultiply";
 type ChainDependencies = {
@@ -47,6 +55,8 @@ export async function peripheryBuild(name: PeripheryName, chainId: number) {
   const manifest = JSON.parse(await readFile(peripheryManifestUrl(name), "utf8")) as Manifest;
   const dependencies = manifest.chains[chainId];
   if (!dependencies) throw new Error(`${name} has no deployment configuration for chain ${chainId}`);
+  if (dependencies.deploymentBlock !== null && !isDeploymentBlock(dependencies.deploymentBlock))
+    throw new Error(`Invalid deployment block configuration for ${name} on chain ${chainId}`);
   const deployer = requiredAddress(manifest.deployer);
   const { rawSalt } = manifest;
   if (!/^0x[0-9a-f]{40}00[0-9a-f]{22}$/i.test(rawSalt) || rawSalt.slice(0, 42).toLowerCase() !== deployer.toLowerCase())
@@ -140,17 +150,12 @@ export async function ensurePeripheryDeployment(
 ) {
   if (await verifyPeripheryRuntime(client, plan)) {
     if (plan.dependencies.deploymentBlock != null) return { block: plan.dependencies.deploymentBlock };
-    let first = fromBlock;
-    let last = await client.getBlockNumber({ cacheTime: 0 }) - BigInt(confirmations - 1);
-    if (last < first || !await verifyPeripheryRuntime(client, plan, last))
-      throw new Error(`Wait for the existing runtime to reach ${confirmations} confirmations`);
     // Recover the manifest if CreateX succeeded before the receipt could be recorded.
-    while (first < last) {
-      const middle = (first + last) / 2n;
-      if (await verifyPeripheryRuntime(client, plan, middle)) last = middle;
-      else first = middle + 1n;
-    }
-    return { block: Number(first) };
+    const confirmedHead = await client.getBlockNumber({ cacheTime: 0 }) - BigInt(confirmations - 1);
+    const block = await findDeploymentBlock(
+      (height) => verifyPeripheryRuntime(client, plan, height), fromBlock, confirmedHead, confirmations,
+    );
+    return { block: deploymentBlockNumber(block) };
   }
 
   if (plan.dependencies.deploymentBlock != null) throw new Error(`Recorded ${plan.name} deployment is missing`);
@@ -160,5 +165,5 @@ export async function ensurePeripheryDeployment(
   const receipt = await client.waitForTransactionReceipt({ hash, confirmations });
   if (receipt.status !== "success" || !await verifyPeripheryRuntime(client, plan, receipt.blockNumber))
     throw new Error(`Deployment runtime verification failed for ${hash}`);
-  return { block: Number(receipt.blockNumber), hash };
+  return { block: deploymentBlockNumber(receipt.blockNumber), hash };
 }

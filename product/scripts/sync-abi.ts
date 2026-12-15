@@ -2,15 +2,26 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const check = process.argv.includes("--check");
-const periphery = process.argv.find((arg) => arg.startsWith("--periphery="))?.split("=")[1];
-if (periphery !== undefined && periphery !== "resolver" && periphery !== "multiply") {
+const coreDeploymentOnly = process.argv.includes("--core-deployment");
+const periphery = process.argv
+  .find((arg) => arg.startsWith("--periphery="))
+  ?.split("=")[1];
+if (
+  periphery !== undefined &&
+  periphery !== "resolver" &&
+  periphery !== "multiply"
+) {
   throw new Error("Select --periphery=resolver or --periphery=multiply");
 }
+if (periphery && coreDeploymentOnly)
+  throw new Error("Select one deployment to sync");
 const coreContracts = [
   ["YieldOrders", "protocolAbi", "abi"],
   ["YieldOrdersLens", "lensAbi", "lens"],
 ] as const;
-for (const [contract, name, filename] of periphery ? [] : coreContracts) {
+for (const [contract, name, filename] of periphery || coreDeploymentOnly
+  ? []
+  : coreContracts) {
   const source: unknown = JSON.parse(
     await readFile(
       require.resolve(`@yld-cx/ethereum-protocol/abi/${contract}.json`),
@@ -35,28 +46,30 @@ for (const [contract, name, filename] of periphery ? [] : coreContracts) {
   }
 }
 
-for (const [label, contract] of [
-  ["resolver", "YieldResolver"],
-  ["multiply", "YieldMultiply"],
-] as const) {
+for (const [label, sources] of Object.entries({
+  "core-deployment": {
+    coreDeployment: "../../protocol/ethereum/deployments/config.json",
+  },
+  resolver: {
+    resolverAbi: "../../protocol/ethereum/abi/YieldResolver.json",
+    resolverDeployments: "../../protocol/ethereum/deployments/resolver.json",
+  },
+  multiply: {
+    multiplyAbi: "../../protocol/ethereum/abi/YieldMultiply.json",
+    multiplyDeployments: "../../protocol/ethereum/deployments/multiply.json",
+  },
+})) {
   if (periphery && periphery !== label) continue;
-  const sources = {
-    [`${label}Abi`]: new URL(
-      `../../protocol/ethereum/abi/${contract}.json`,
-      import.meta.url,
-    ),
-    [`${label}Deployments`]: new URL(
-      `../../protocol/ethereum/deployments/${label}.json`,
-      import.meta.url,
-    ),
-  };
+  if (coreDeploymentOnly && label !== "core-deployment") continue;
   const target = new URL(
     `../packages/sdk/src/ethereum/${label}.generated.ts`,
     import.meta.url,
   );
   const exports = [];
   for (const [name, source] of Object.entries(sources)) {
-    const data: unknown = JSON.parse(await readFile(source, "utf8"));
+    const data: unknown = JSON.parse(
+      await readFile(new URL(source, import.meta.url), "utf8"),
+    );
     if (
       check &&
       JSON.stringify((await import(target.href))[name]) !== JSON.stringify(data)

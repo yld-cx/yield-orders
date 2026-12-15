@@ -12,10 +12,11 @@ import { TransactionPreview } from "@/components/transactions/transaction-previe
 import { distinctConnectors } from "@/components/wallet/wallet-connect";
 import type { Connector } from "wagmi";
 import type { Preview } from "@yld-cx/sdk/ethereum";
-import { explainError } from "@yld-cx/sdk/ethereum";
+import { explainError, networks } from "@yld-cx/sdk/ethereum";
 import { BaseError } from "viem";
 import robots from "@/app/robots";
 import sitemap from "@/app/sitemap";
+import list from "../public/yieldlist.json";
 const a = "0x4200000000000000000000000000000000000006",
   b = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 describe("product identity and security", () => {
@@ -118,11 +119,16 @@ describe("product identity and security", () => {
     expect(() => parseMarketRoute("base", `${a}:${a}`)).toThrow();
   });
   it("includes canonical markets in sitemap and excludes Orders from indexing", () => {
-    expect(
-      sitemap().some(
-        (item) => item.url === `https://yld.cx/market/base/${a}:${b}`,
+    const expectedMarkets = networks.flatMap(({ id, slug }) =>
+      Object.keys(list.markets[id] ?? {}).map(
+        (key) => `https://yld.cx/market/${slug}/${key}`,
       ),
-    ).toBe(true);
+    );
+    expect(sitemap().map(({ url }) => url)).toEqual([
+      "https://yld.cx",
+      "https://yld.cx/market/open",
+      ...expectedMarkets,
+    ]);
     expect(robots().rules).toEqual({
       userAgent: "*",
       allow: "/",

@@ -1,7 +1,7 @@
-import deployment from "@yld-cx/ethereum-protocol/deployments/config.json" with { type: "json" };
 import { mainnet, base, robinhood } from "viem/chains";
 import { isAddress, type Address, type Hex } from "viem";
 import type { EvmNetwork } from "../types/index.ts";
+import { coreDeployment as deployment } from "./core-deployment.generated.ts";
 export const DATA_SUFFIX: Readonly<Partial<Record<number, Hex>>> = {
   [base.id]: "0x62635f78396a6f796164320b0080218021802180218021802180218021", // bc_x9joyad2
 };
@@ -15,15 +15,17 @@ export const networks = [
   { slug: "base", id: "eip155:8453", name: "Base", chain: base },
   { slug: "robinhood", id: "eip155:4663", name: "Robinhood", chain: robinhood },
 ] as const;
-export const coreDeploymentBlocks = {
-  1: 26628830n,
-  8453: 70319348n,
-  4663: 137888746n,
-} as const;
 export type NetworkSlug = (typeof networks)[number]["slug"];
 export const DEFAULT_NETWORK = "base" satisfies NetworkSlug;
 export type NetworkChainId = (typeof networks)[number]["chain"]["id"];
 export const networkChainIds = networks.map(({ chain }) => chain.id);
+export const coreDeploymentBlocks: Readonly<Partial<Record<number, bigint>>> =
+  Object.fromEntries(
+    Object.entries(deployment.chains).flatMap(
+      ([chainId, { deploymentBlock }]) =>
+        deploymentBlock === null ? [] : [[chainId, BigInt(deploymentBlock)]],
+    ),
+  );
 export function getNetwork(slugOrId: string) {
   const network = networks.find(
     (n) => n.slug === slugOrId || n.id === slugOrId,
@@ -40,7 +42,7 @@ export function deploymentFor(network: EvmNetwork): {
 } {
   const config = getNetwork(network);
   if (
-    deployment.networks[config.slug] !== config.chain.id ||
+    !Object.hasOwn(deployment.chains, config.chain.id) ||
     !isAddress(deployment.address) ||
     !isAddress(deployment.lens.address)
   )

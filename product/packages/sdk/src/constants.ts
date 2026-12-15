@@ -1,6 +1,6 @@
-import deployment from "@yld-cx/ethereum-protocol/deployments/config.json" with { type: "json" };
+import { coreDeployment } from "./ethereum/core-deployment.generated.ts";
 
-export const PROTOCOL_VERSION = deployment.version;
+export const PROTOCOL_VERSION = coreDeployment.version;
 
 export const Duration = {
   Weekly: 7,

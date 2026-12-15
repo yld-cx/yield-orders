@@ -39,7 +39,7 @@ export type DeploymentManifest = {
   creationCodeHash: Hex | null;
   runtimeCodeHash: Hex | null;
   compiler: string;
-  networks: Record<keyof typeof NETWORKS, number>;
+  chains: Record<(typeof NETWORKS)[keyof typeof NETWORKS]["chainId"], { deploymentBlock: number | null }>;
 };
 
 export const LIBRARIES = ["YieldOrdersAccounts"] as const;
@@ -71,6 +71,32 @@ export async function readArtifact(contract: ContractName = "YieldOrders"): Prom
 
 export async function readManifest(): Promise<DeploymentManifest> {
   return JSON.parse(await readFile(MANIFEST_URL, "utf8")) as DeploymentManifest;
+}
+
+export function isDeploymentBlock(block: unknown): block is number {
+  return typeof block === "number" && Number.isSafeInteger(block) && block >= 0;
+}
+
+export function deploymentBlockNumber(block: bigint): number {
+  const height = Number(block);
+  if (!isDeploymentBlock(height)) throw new Error(`Invalid deployment block ${block}`);
+  return height;
+}
+
+export async function findDeploymentBlock(
+  hasRuntimeAt: (block: bigint) => Promise<boolean>,
+  first: bigint,
+  last: bigint,
+  confirmations: number,
+) {
+  if (last < first || !await hasRuntimeAt(last))
+    throw new Error(`Wait for the existing runtime to reach ${confirmations} confirmations`);
+  while (first < last) {
+    const middle = (first + last) / 2n;
+    if (await hasRuntimeAt(middle)) last = middle;
+    else first = middle + 1n;
+  }
+  return first;
 }
 
 export function guardSalt(rawSalt: Hex): Hex {
@@ -200,12 +226,14 @@ export function assertManifest(manifest: DeploymentManifest, prediction: ReturnT
   if (manifest.version !== PROTOCOL_VERSION) throw new Error("Wrong protocol version");
   if (manifest.saltNamespace !== SALT_NAMESPACE) throw new Error("Wrong salt namespace");
   if (manifest.compiler !== COMPILER_DESCRIPTION) throw new Error("Wrong compiler configuration");
-  if (!manifest.networks || Object.keys(manifest.networks).sort().join(",") !== Object.keys(NETWORKS).sort().join(","))
-    throw new Error("Wrong network entries");
+  if (!manifest.chains || Object.keys(manifest.chains).length !== Object.keys(NETWORKS).length)
+    throw new Error("Wrong chain entries");
   if (!prediction.address.toLowerCase().startsWith("0x0000"))
     throw new Error("Protocol address must start with 0x0000");
   for (const [name, config] of Object.entries(NETWORKS)) {
-    if (manifest.networks[name as keyof typeof NETWORKS] !== config.chainId) throw new Error(`Wrong ${name} chain ID`);
+    const block = manifest.chains[config.chainId]?.deploymentBlock;
+    if (block !== null && !isDeploymentBlock(block))
+      throw new Error(`Invalid deployment block configuration for ${name}`);
     const onChainPrediction = getCreate2Address({
       from: CREATE_X_ADDRESS,
       salt: prediction.guardedSalt,

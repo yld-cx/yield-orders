@@ -6,7 +6,6 @@ import { canonicalPair, decodeBase58 } from "../registry/addresses.ts";
 import { Category, type NetworkId } from "../types/index.ts";
 export const categorySchema = z.enum([
   Category.BlueChip,
-  Category.Stable,
   Category.Stock,
   Category.Rwa,
   Category.Defi,

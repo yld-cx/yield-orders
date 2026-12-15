@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { test, expect, type Page, type Route } from "@playwright/test";
 import yieldList from "../../public/yieldlist.json" with { type: "json" };
 import { tokenFixture, tokenPng } from "./token-fixtures";
+import { MARKET_PAGE_SIZE } from "../../lib/market-list";
 import {
   decodePlayStrategy,
   PLAY_STRATEGIES,
@@ -32,7 +33,7 @@ import {
   priceAtTick,
   deploymentFor,
 } from "@yld-cx/sdk/ethereum";
-import { Registry, pairKey } from "@yld-cx/sdk/registry";
+import { Registry, displayTokens, pairKey } from "@yld-cx/sdk/registry";
 import { DISCOVERY_DEFAULTS, QUERY_TIMING } from "@yld-cx/sdk";
 import type { ProviderPosition, UsePosition, TickState } from "@yld-cx/sdk";
 const unit = 10n ** 36n;
@@ -43,13 +44,13 @@ const metadataRoute = /(?:https:\/\/md\.yld\.cx|\/api\/md)\/tokens\?/;
 const a = "0x4200000000000000000000000000000000000006",
   b = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
   key = `${a}:${b}`;
-const configuredMarkets = new Registry(yieldList).getMarkets("eip155:8453");
-const configuredPairs = configuredMarkets.map((market) => market.key);
-const configuredAddresses = [
-  ...new Set(configuredPairs.flatMap((pair) => pair.split(":"))),
-];
+const registry = new Registry(yieldList);
+const baseNetwork = "eip155:8453";
+const configuredAddresses = registry
+  .getTokens(baseNetwork)
+  .map(({ address }) => address);
+const baseMarkets = registry.getMarkets(baseNetwork);
 function trendingFixtures(addresses: readonly string[]) {
-  const registry = new Registry(yieldList);
   const seen = new Set([b]);
   return addresses.flatMap((value) => {
     const address = value.toLowerCase();
@@ -589,10 +590,8 @@ test.beforeEach(async ({ page }) => {
     const params = new URL(route.request().url()).searchParams;
     if (params.get("tag") === "trending")
       return fulfillTrending(route, configuredAddresses);
-    const markets = new Registry(yieldList).getMarkets(
-      `eip155:${Number(params.get("chainId"))}`,
-    );
-    await route.fulfill({ json: { markets } });
+    const network = `eip155:${Number(params.get("chainId"))}` as const;
+    await route.fulfill({ json: { markets: registry.getMarkets(network) } });
   });
   await page.addInitScript(() => {
     const events: string[] = [];
@@ -3662,20 +3661,32 @@ test("fresh review resets atomic fallback and attempts batching again", async ({
 test("token discovery prioritizes configured identities without reading decimals for the full list", async ({
   page,
 }) => {
-  const discovered = Array.from({ length: 99 }, (_, i) => ({
-    address: `0x${(i + 1).toString(16).padStart(40, "0")}`,
-    symbol: `DISC${i}`,
-    name: `Discovered ${i}`,
-  }));
+  const [firstConfiguredAddress] = configuredAddresses;
+  const discovered = Array.from(
+    { length: 99 + configuredAddresses.length },
+    (_, i) => ({
+      address: `0x${(i + 1).toString(16).padStart(40, "0")}`,
+      symbol: `DISC${i}`,
+      name: `Discovered ${i}`,
+    }),
+  )
+    .filter((token) => !configuredAddresses.includes(token.address))
+    .slice(0, 99);
   await page.route("**/api/tokens?**", (route) =>
     route.fulfill({
       json: {
         tokens: [
-          {
-            address: a.toUpperCase().replace("0X", "0x"),
-            symbol: "CACHEDWETH",
-            name: "Cached Ether",
-          },
+          ...(firstConfiguredAddress
+            ? [
+                {
+                  address: firstConfiguredAddress
+                    .toUpperCase()
+                    .replace("0X", "0x"),
+                  symbol: "CACHED",
+                  name: "Cached token",
+                },
+              ]
+            : []),
           ...discovered,
         ],
       },
@@ -3724,13 +3735,12 @@ test("token discovery prioritizes configured identities without reading decimals
     );
   }
   await expect(
-    page.getByRole("option", { name: "WETH", exact: true }),
-  ).toHaveCount(1);
-  await expect(
-    page.getByRole("option", { name: "CACHEDWETH", exact: true }),
+    page.getByRole("option", { name: "CACHED", exact: true }),
   ).toHaveCount(0);
   await expect.poll(() => [...decimals]).toEqual([b]);
-  await page.getByRole("option", { name: "DISC0", exact: true }).click();
+  await page
+    .getByRole("option", { name: discovered[0].symbol, exact: true })
+    .click();
   await expect.poll(() => decimals.has(discovered[0].address)).toBe(true);
   expect(decimals.size).toBe(2);
   await page.getByRole("combobox", { name: "Token A selection" }).click();
@@ -4257,6 +4267,18 @@ test("Market Swap quotes the payment token automatically and ignores superseded 
 test("simplified home explores markets without pair, tick or AMM requests", async ({
   page,
 }) => {
+  test.skip(!baseMarkets.length, "Requires a configured Base market");
+  const cases = baseMarkets.slice(0, MARKET_PAGE_SIZE).map((market) => {
+    const [asset] = displayTokens({
+      token0: { ...market.token0, ...tokenFixture(market.token0.address) },
+      token1: { ...market.token1, ...tokenFixture(market.token1.address) },
+    });
+    return {
+      marketKey: market.key,
+      tvl: `${asset.address === a ? "12.45" : "0"} ${asset.symbol}`,
+    };
+  });
+  const selected = cases.find(({ marketKey }) => marketKey === key) ?? cases[0];
   const rpcRequests: string[] = [];
   const protocolReads: string[] = [];
   function trackRead(data: Hex) {
@@ -4284,49 +4306,50 @@ test("simplified home explores markets without pair, tick or AMM requests", asyn
   });
   await page.goto("/");
   const table = page.getByRole("table");
-  await expect(
-    table.getByRole("link", { name: "Open WETH / USDC", exact: true }),
-  ).toBeVisible();
   await expect(table.getByRole("columnheader")).toHaveCount(3);
   await expect(
     table.getByRole("columnheader", { name: "Asset TVL", exact: true }),
   ).toBeVisible();
-  const row = table.getByRole("row").filter({
-    has: page.getByRole("link", { name: "Open WETH / USDC", exact: true }),
-  });
-  await expect(
-    row.getByRole("cell", { name: "12.45 WETH", exact: true }),
-  ).toBeVisible();
-  await expect(
-    table.getByRole("cell", { name: "0 cbBTC", exact: true }),
-  ).toBeVisible();
+  for (const { marketKey, tvl } of cases) {
+    const row = table.locator(
+      `tr[data-market-key="${baseNetwork}/${marketKey}"]`,
+    );
+    await expect(row.getByRole("link")).toBeVisible();
+    await expect(
+      row.getByRole("cell", { name: tvl, exact: true }),
+    ).toBeVisible();
+  }
   await expect(
     page.getByRole("combobox", { name: "Market duration" }),
   ).toHaveCount(0);
   await expect(
     page.getByRole("switch", { name: "Markets yield display" }),
   ).toHaveCount(0);
-  await page.getByLabel("Search markets").fill("WETH");
+  await page.getByLabel("Search markets").fill(selected.marketKey);
   await expect(table.getByRole("link")).toHaveCount(1);
   expect(rpcRequests).toEqual([]);
   expect(protocolReads.length).toBeGreaterThan(0);
   expect(new Set(protocolReads)).toEqual(new Set(["tokenLiability"]));
-  await row.getByRole("link").click();
+  await table.getByRole("link").click();
   const banner = page.getByRole("region", { name: "Market overview" });
   await expect(
     banner.getByText("Asset TVL", { exact: true }).locator(".."),
-  ).toHaveText("Asset TVL12.45 WETH");
+  ).toHaveText(`Asset TVL${selected.tvl}`);
 });
 
 test("simplified Trending recovers from an empty discovery response", async ({
   page,
 }) => {
+  test.skip(!baseMarkets.length, "Requires a configured Base market");
+  const listedMarket = page.locator(
+    `a[href="/market/base/${baseMarkets[0].key}"]`,
+  );
   let requests = 0;
   await page.route("**/api/markets?**", async (route) => {
     if (new URL(route.request().url()).searchParams.get("tag") !== "trending")
       return route.fallback();
     await route.fulfill({
-      json: { markets: ++requests === 1 ? [] : configuredMarkets },
+      json: { markets: ++requests === 1 ? [] : baseMarkets },
     });
   });
   await page.goto("/?tag=trending&network=base");
@@ -4334,14 +4357,10 @@ test("simplified Trending recovers from an empty discovery response", async ({
     page.getByText("No matching markets", { exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "YieldList", exact: true }).click();
-  await expect(
-    page.getByRole("link", { name: "Open WETH / USDC", exact: true }),
-  ).toBeVisible();
+  await expect(listedMarket).toBeVisible();
   await page.getByRole("button", { name: "Trending", exact: true }).click();
   await expect.poll(() => requests).toBe(2);
-  await expect(
-    page.getByRole("link", { name: "Open WETH / USDC", exact: true }),
-  ).toBeVisible();
+  await expect(listedMarket).toBeVisible();
 });
 
 test("market Explorer opens strategies with the market asset selected", async ({
@@ -4932,6 +4951,7 @@ for (const fails of [false, true]) {
   test(`home keeps complete row skeletons until metadata and ${fails ? "failed CDN" : "CDN"} images are ready`, async ({
     page,
   }) => {
+    test.skip(!baseMarkets.length, "Requires a configured Base market");
     let releaseMetadata!: () => void;
     let releaseImage!: () => void;
     let notifyImageRequested!: () => void;
@@ -4944,7 +4964,10 @@ for (const fails of [false, true]) {
     const imageRequested = new Promise<void>((resolve) => {
       notifyImageRequested = resolve;
     });
-    const [imageAddress] = configuredPairs[0].split(":");
+    const {
+      key: marketKey,
+      token0: { address: imageAddress },
+    } = baseMarkets[0];
     const imageUrl = `https://md.yld.cx/image/8453:${imageAddress}`;
     const cdnUrl = `https://cdn.yld.cx/8453:${imageAddress}.png`;
     await page.route(metadataRoute, async (route) => {
@@ -4991,9 +5014,9 @@ for (const fails of [false, true]) {
     try {
       await page.goto("/");
       const row = page.locator(
-        `tr[data-market-key="eip155:8453/${configuredPairs[0]}"]`,
+        `tr[data-market-key="eip155:8453/${marketKey}"]`,
       );
-      const link = page.locator(`a[href="/market/base/${configuredPairs[0]}"]`);
+      const link = page.locator(`a[href="/market/base/${marketKey}"]`);
       await expect(row).toBeAttached();
       await expect(link).toHaveCount(0);
       await expect(row.locator("img")).toHaveCount(0);

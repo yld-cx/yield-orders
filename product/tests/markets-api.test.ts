@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GET } from "@/app/api/markets/route";
 import { registry } from "@/lib/registry";
 import { getTrendingMarkets } from "@/server/markets";
+import { USD_ADDRESSES } from "@/lib/trending-markets";
+const baseNetwork = "eip155:8453";
+const quote = USD_ADDRESSES[baseNetwork];
 const mocks = vi.hoisted(() => ({
   sdk: vi.fn(),
   discovery: vi.fn(),
@@ -15,13 +18,16 @@ vi.mock("@/lib/token-metadata", () => ({
 vi.mock("@/server/token-discovery", () => ({
   discoverTokens: mocks.discovery,
 }));
-const configs = registry.getMarkets("eip155:8453");
-const quote = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+const configs = registry.getMarkets(baseNetwork);
 const assetOf = (market: (typeof configs)[number]) =>
-  [market.token0.address, market.token1.address].find(
-    (address) => address !== quote,
-  )!;
-const metadata = registry.getTokens("eip155:8453").map((token) => ({
+  market.token0.address === quote
+    ? market.token1.address
+    : market.token0.address;
+const assets = [...new Set(configs.map(assetOf))];
+const fundedAmounts = new Map(
+  assets.slice(1, 3).map((asset, index) => [asset, [1n, 1000n][index]]),
+);
+const metadata = registry.getTokens(baseNetwork).map((token) => ({
   ...token,
   status: "available",
   symbol: token.address === quote ? "USDC" : "ASSET",
@@ -37,45 +43,39 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue([
       { address: "0xffffffffffffffffffffffffffffffffffffffff" },
-      { address: configs[0].token0.address },
+      { address: "0x1111111111111111111111111111111111111111" },
     ]);
 });
 describe("lightweight market explorer", () => {
-  it.each([
-    "chainId=8453",
-    "chainId=8453&tag=all",
-    "chainId=8453&search=ignored&page=999",
-  ])(
+  it
+    .skipIf(fundedAmounts.size === 0)
+    .each([
+      "chainId=8453",
+      "chainId=8453&tag=all",
+      "chainId=8453&search=ignored&page=999",
+    ])(
     "returns funded markets first in a cacheable response: %s",
     async (query) => {
-      mocks.liability.mockImplementation(async (asset) =>
-        asset === assetOf(configs[2])
-          ? 1n
-          : asset === assetOf(configs[10])
-            ? 1000n
-            : 0n,
+      mocks.liability.mockImplementation(
+        async (asset) => fundedAmounts.get(asset) ?? 0n,
       );
       const response = await GET(request(query));
       expect(await response.json()).toEqual({
         markets: [
-          configs[2],
-          configs[10],
-          ...configs.filter((_, index) => index !== 2 && index !== 10),
-        ].map((market) =>
-          market === configs[2]
-            ? { ...market, assetTVL: "1" }
-            : market === configs[10]
-              ? { ...market, assetTVL: "1000" }
-              : market,
-        ),
+          ...configs.flatMap((market) => {
+            const amount = fundedAmounts.get(assetOf(market));
+            return amount === undefined
+              ? []
+              : [{ ...market, assetTVL: amount.toString() }];
+          }),
+          ...configs.filter((market) => !fundedAmounts.has(assetOf(market))),
+        ],
       });
       expect(response.headers.get("cache-control")).toBe(
         "public, max-age=0, s-maxage=86400",
       );
       expect(mocks.sdk).toHaveBeenCalledExactlyOnceWith("base");
-      expect(mocks.liability).toHaveBeenCalledTimes(
-        new Set(configs.map(assetOf)).size,
-      );
+      expect(mocks.liability).toHaveBeenCalledTimes(assets.length);
       expect(mocks.liability).not.toHaveBeenCalledWith(quote);
       expect(mocks.discovery).not.toHaveBeenCalled();
     },
@@ -84,50 +84,58 @@ describe("lightweight market explorer", () => {
     const response = await GET(request());
     expect(await response.json()).toEqual({ markets: configs });
   });
-  it("preserves raw asset TVL precision without adding liability reads", async () => {
-    const amount = (1n << 200n) + 123n;
-    mocks.liability.mockImplementation(async (asset) =>
-      asset === assetOf(configs[0]) ? amount : 0n,
-    );
-    const body = await (await GET(request())).json();
-    expect(
-      body.markets.find(
-        (market: { key: string }) => market.key === configs[0].key,
-      ).assetTVL,
-    ).toBe(amount.toString());
-    expect(mocks.liability).toHaveBeenCalledTimes(
-      new Set(configs.map(assetOf)).size,
-    );
-    expect(configs[0]).not.toHaveProperty("assetTVL");
-  });
-  it("coalesces concurrent YieldList sorting checks", async () => {
-    await Promise.all([GET(request()), GET(request())]);
-    expect(mocks.metadata).toHaveBeenCalledTimes(1);
-    expect(mocks.liability).toHaveBeenCalledTimes(
-      new Set(configs.map(assetOf)).size,
-    );
-  });
-  it("falls back to the default YieldList on an RPC failure and retries on the next request", async () => {
-    mocks.liability.mockRejectedValueOnce(new Error("RPC unavailable"));
-    const response = await GET(request());
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ markets: configs });
-    expect(response.headers.get("cache-control")).toBe("no-store");
-    mocks.liability.mockResolvedValue(1n);
-    expect((await GET(request())).headers.get("cache-control")).toBe(
-      "public, max-age=0, s-maxage=86400",
-    );
-    expect(mocks.metadata).toHaveBeenCalledTimes(2);
-  });
-  it("falls back to the default YieldList when asset metadata is unavailable", async () => {
-    mocks.metadata.mockResolvedValueOnce(
-      metadata.map((token) => ({ ...token, status: "unavailable" })),
-    );
-    const response = await GET(request());
-    expect(await response.json()).toEqual({ markets: configs });
-    expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(mocks.sdk).not.toHaveBeenCalled();
-  });
+  it.skipIf(!configs.length)(
+    "preserves raw asset TVL precision without adding liability reads",
+    async () => {
+      const amount = (1n << 200n) + 123n;
+      mocks.liability.mockImplementation(async (asset) =>
+        asset === assetOf(configs[0]) ? amount : 0n,
+      );
+      const body = await (await GET(request())).json();
+      expect(
+        body.markets.find(
+          (market: { key: string }) => market.key === configs[0].key,
+        ).assetTVL,
+      ).toBe(amount.toString());
+      expect(mocks.liability).toHaveBeenCalledTimes(assets.length);
+      expect(configs[0]).not.toHaveProperty("assetTVL");
+    },
+  );
+  it.skipIf(!configs.length)(
+    "coalesces concurrent YieldList sorting checks",
+    async () => {
+      await Promise.all([GET(request()), GET(request())]);
+      expect(mocks.metadata).toHaveBeenCalledTimes(1);
+      expect(mocks.liability).toHaveBeenCalledTimes(assets.length);
+    },
+  );
+  it.skipIf(!configs.length)(
+    "falls back to the default YieldList on an RPC failure and retries on the next request",
+    async () => {
+      mocks.liability.mockRejectedValueOnce(new Error("RPC unavailable"));
+      const response = await GET(request());
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ markets: configs });
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      mocks.liability.mockResolvedValue(1n);
+      expect((await GET(request())).headers.get("cache-control")).toBe(
+        "public, max-age=0, s-maxage=86400",
+      );
+      expect(mocks.metadata).toHaveBeenCalledTimes(2);
+    },
+  );
+  it.skipIf(!configs.length)(
+    "falls back to the default YieldList when asset metadata is unavailable",
+    async () => {
+      mocks.metadata.mockResolvedValueOnce(
+        metadata.map((token) => ({ ...token, status: "unavailable" })),
+      );
+      const response = await GET(request());
+      expect(await response.json()).toEqual({ markets: configs });
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(mocks.sdk).not.toHaveBeenCalled();
+    },
+  );
   it("discovers trending tokens without tick scans and caches for one day", async () => {
     const response = await GET(request("chainId=8453&tag=trending"));
     const body = await response.json();

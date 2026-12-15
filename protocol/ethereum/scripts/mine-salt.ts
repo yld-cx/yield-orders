@@ -62,7 +62,7 @@ for (let nonce = 0n; nonce < 2_000_000n; ++nonce) {
     creationCodeHash: result.creationCodeHash,
     runtimeCodeHash: result.runtimeCodeHash,
     compiler: COMPILER_DESCRIPTION,
-    networks: Object.fromEntries(Object.entries(NETWORKS).map(([name, config]) => [name, config.chainId])),
+    chains: Object.fromEntries(Object.values(NETWORKS).map(({ chainId }) => [chainId, { deploymentBlock: null }])),
   };
   await writeFile(MANIFEST_URL, `${JSON.stringify(manifest, null, 2)}\n`);
   console.log(`Mined salt at nonce ${nonce}: ${result.address}`);

@@ -2,9 +2,13 @@ import { linkedCounterpart } from "@yld-cx/sdk/ethereum";
 import { encodeAbiParameters } from "viem";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import manifest from "@yld-cx/ethereum-protocol/deployments/config.json" with { type: "json" };
+import manifest from "../../../../protocol/ethereum/deployments/config.json" with { type: "json" };
 import { encodeEventTopics, type Hex } from "viem";
-import { indexingNetwork, supportedNetworks } from "../src/networks.ts";
+import {
+  indexingNetwork,
+  supportedNetworks,
+  type SupportedNetwork,
+} from "../src/networks.ts";
 import { scheduledNetwork, synchronize } from "../src/sync.ts";
 import { abi, type RpcLog } from "../src/events.ts";
 import {
@@ -28,10 +32,16 @@ function progress(db: TestDatabase) {
   );
 }
 
+function deployedAt(n: SupportedNetwork): bigint {
+  const block = manifest.chains[n.chainId].deploymentBlock;
+  assert.ok(block != null);
+  return BigInt(block);
+}
+
 test("every manifest network is configured, uses manifest address and permits an optional start block", () => {
   assert.deepEqual(
-    supportedNetworks.map((n) => n.chainId),
-    Object.values(manifest.networks),
+    new Set(supportedNetworks.map((n) => n.chainId)),
+    new Set(Object.keys(manifest.chains).map(Number)),
   );
   const env = environment();
   for (const n of supportedNetworks) {
@@ -42,7 +52,7 @@ test("every manifest network is configured, uses manifest address and permits an
     assert.ok(configured.rpcUrls.every((url) => url.startsWith("https://")));
     assert.equal(
       indexingNetwork({ ...env, NETWORK_CONFIG: "{}" }, n).startBlock,
-      n.deploymentBlock,
+      deployedAt(n),
     );
     assert.deepEqual(
       indexingNetwork(
@@ -59,7 +69,7 @@ test("every manifest network is configured, uses manifest address and permits an
   }
 });
 
-test("one invocation selects one chain and round-robin order follows the manifest", async () => {
+test("one invocation selects one chain in SDK network order", async () => {
   const db = new TestDatabase();
   const env = environment(db);
   const visited: number[] = [];
@@ -497,13 +507,13 @@ test("first runs pin each deployment block and wait for confirmations", async ()
   const expected = Object.fromEntries(
     supportedNetworks.map((n) => [
       `${eventKeyPrefix}${n.chainId}`,
-      Number(n.deploymentBlock - 1n),
+      Number(deployedAt(n) - 1n),
     ]),
   );
   for (let index = 0; index < supportedNetworks.length; index++)
     await synchronize(env, index * 60_000, {
       rpc: (n) => ({
-        ...fakeRpc(n.deploymentBlock + BigInt(n.confirmations) - 1n),
+        ...fakeRpc(deployedAt(n) + BigInt(n.confirmations) - 1n),
         logs: async () => assert.fail("Unconfirmed deployment block"),
       }),
     });
@@ -512,23 +522,20 @@ test("first runs pin each deployment block and wait for confirmations", async ()
   for (let index = 0; index < supportedNetworks.length; index++)
     await synchronize(env, (supportedNetworks.length + index) * 60_000, {
       rpc: (n) => ({
-        ...fakeRpc(n.deploymentBlock + BigInt(n.confirmations) + 10n),
+        ...fakeRpc(deployedAt(n) + BigInt(n.confirmations) + 10n),
         logs: async (from) => {
           ranges.push(from);
           return [];
         },
       }),
     });
-  assert.deepEqual(
-    ranges,
-    supportedNetworks.map((n) => n.deploymentBlock),
-  );
+  assert.deepEqual(ranges, supportedNetworks.map(deployedAt));
   assert.deepEqual(
     progress(db),
     Object.fromEntries(
       supportedNetworks.map((n) => [
         `${eventKeyPrefix}${n.chainId}`,
-        Number(n.deploymentBlock + 10n),
+        Number(deployedAt(n) + 10n),
       ]),
     ),
   );
@@ -548,7 +555,7 @@ test("concurrent first runs share the pinned deployment block", async () => {
   assert.ok(saved);
   assert.equal(
     JSON.parse(String(saved.meta)).startBlock,
-    Number(supportedNetworks[0]!.deploymentBlock),
+    Number(deployedAt(supportedNetworks[0]!)),
   );
 });
 

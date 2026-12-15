@@ -8,7 +8,6 @@ export type NetworkId = EvmNetwork | SolanaNetwork;
 export type Direction = 0 | 1;
 export const enum Category {
   BlueChip = "blue-chip",
-  Stable = "stable",
   Stock = "stock",
   Rwa = "rwa",
   Defi = "defi",

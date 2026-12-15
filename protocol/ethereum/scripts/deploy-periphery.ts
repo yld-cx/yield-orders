@@ -56,7 +56,7 @@ if (generatePins) {
       args: [plan.manifest.rawSalt, plan.initCode],
       dataSuffix: DATA_SUFFIX[chainId],
     });
-  }, { fromBlock: (coreDeploymentBlocks as Readonly<Partial<Record<number, bigint>>>)[chainId] });
+  }, { fromBlock: coreDeploymentBlocks[chainId] });
   console.log(`${networkName}: ${name} runtime verified at ${plan.address} in block ${block}${hash ? ` (${hash})` : ""}`);
 
   const destination = peripheryManifestUrl(name);

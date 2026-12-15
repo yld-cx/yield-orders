@@ -81,7 +81,7 @@ import {
 import { base } from "viem/chains"; // Select mainnet or another supported chain as needed.
 
 const chain = base;
-if (!Object.values(deployments.networks).includes(chain.id)) {
+if (deployments.chains[chain.id]?.deploymentBlock == null) {
   throw new Error("No protocol deployment for the selected chain");
 }
 const rpcUrl = "https://YOUR_RPC_URL"; // Replace with an RPC endpoint for this chain.

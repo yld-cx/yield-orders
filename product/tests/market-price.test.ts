@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getMarketPrice } from "@/server/market-price";
 import { GET } from "@/app/api/market-price/route";
 import { displayReference, referenceAmount } from "@/lib/market-reference";
+import { nearestProductTick } from "@/lib/market-selection";
+import { registry } from "@/lib/registry";
 import {
   enrichReferenceTokens,
   marketReference,
@@ -10,6 +12,19 @@ import {
 } from "@yld-cx/sdk/uniswap";
 const a = "0x4200000000000000000000000000000000000006",
   b = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+const configuredTick = registry.getMarket("eip155:8453", a, b)?.baseTick;
+const configuredPrice =
+  configuredTick === undefined
+    ? undefined
+    : marketReference(
+        8453,
+        { address: a, decimals: 18 },
+        { address: b, decimals: 6 },
+        {
+          baseTick: configuredTick,
+          source: "explicit_base_tick",
+        },
+      ).referencePrice;
 const mocks = vi.hoisted(() => ({
   price: vi.fn(),
   token: vi.fn(),
@@ -128,17 +143,21 @@ describe("indicative references", () => {
       expect(Number(value.price.amm)).toBeCloseTo(3600, 10);
       expect(value.price.meta).toBe("3000");
       expect(displayReference(value, false)).toBe(value.price.amm);
-      expect(value.price.configured).toBeDefined();
+      expect(value.price.configured).toBe(configuredPrice);
     },
   );
-  it("uses configured baseTick after AMM and metadata failure", async () => {
+  it("uses the configured reference when available after AMM and metadata failure", async () => {
     mocks.price.mockRejectedValue(new Error("no route"));
     const value = await getMarketPrice("base", a, b);
-    expect(value.baseTick).toBe(-196000);
-    expect(value.price.configured).toBeDefined();
+    expect(value.baseTick).toBe(
+      configuredTick === undefined
+        ? undefined
+        : nearestProductTick(configuredTick),
+    );
+    expect(value.price.configured).toBe(configuredPrice);
     expect(value.price.amm).toBeUndefined();
     expect(value.price.meta).toBeUndefined();
-    expect(displayReference(value, false)).toBe(value.price.configured);
+    expect(displayReference(value, false)).toBe(configuredPrice);
   });
   it("quotes a meaningful BNKR amount and preserves its canonical USDC price", async () => {
     const bnkr = "0x22af33fe49fd1fa80c7149773dde5890d3c76f3b";

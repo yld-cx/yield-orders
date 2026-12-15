@@ -24,9 +24,15 @@
   "creationCodeHash": "0xd16dbe7d2bc3da5fc7506c2af6c2efd0e65a3df8af95725573ed9cf928b0dde0",
   "runtimeCodeHash": "0x6982d62e9cf1db891efa6c9eaa188e74945942cd0eab107e845e89369ea1ae3c",
   "compiler": "solc 0.8.38; cancun; optimizer 200; viaIR",
-  "networks": {
-    "ethereum": 1,
-    "base": 8453,
-    "robinhood": 4663
+  "chains": {
+    "1": {
+      "deploymentBlock": 26628830
+    },
+    "8453": {
+      "deploymentBlock": 70319348
+    },
+    "4663": {
+      "deploymentBlock": 137888746
+    }
   }
 }
