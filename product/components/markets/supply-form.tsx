@@ -7,6 +7,7 @@ import { Droplets } from "lucide-react";
 import {
   QUERY_TIMING,
   PRODUCT_MARKET,
+  TRANSACTION_DEFAULTS,
   Q128,
   type Market,
   type Token,
@@ -139,6 +140,9 @@ export function SupplyForm({
             kind: "supply",
             tickId: selected.id,
             amount: rawAmount,
+            deadline:
+              (await getSdk(network).publicClient.getBlock()).timestamp +
+              TRANSACTION_DEFAULTS.deadlineSeconds,
             initialize: {
               tokenA: market.token0.address as `0x${string}`,
               tokenB: market.token1.address as `0x${string}`,

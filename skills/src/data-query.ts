@@ -18,7 +18,7 @@ type Param = string | number | readonly (string | number)[] | undefined;
 const addressFields = [
   "asset",
   "quote",
-  "supplier",
+  "owner",
   "user",
   "taker",
   "referrer",
@@ -63,9 +63,14 @@ export interface IndexedTick {
   timestamp: number;
   durationDays?: string;
   workingSupply?: string;
-  exitWorking?: string;
-  activeWorking?: string;
-  activePrincipal?: string;
+  pairId: string;
+  direction: number;
+  priceTick: number;
+  availableX36?: string;
+  exitWorkingX36?: string;
+  regularPrincipalX36?: string;
+  linkedPrincipalX36?: string;
+  totalShares?: string;
   settleCursor?: string;
 }
 

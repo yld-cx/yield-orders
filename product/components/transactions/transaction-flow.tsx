@@ -1,4 +1,9 @@
 "use client";
+import {
+  configureWalletClient,
+  DATA_SUFFIX,
+  type WalletCall,
+} from "@yld-cx/sdk/ethereum";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
@@ -14,12 +19,7 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import {
-  useConnection,
-  useWalletClient,
-  useCapabilities,
-  useSendCalls,
-} from "wagmi";
+import { useConnection, useWalletClient, useCapabilities } from "wagmi";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   RECEIPT_TIMEOUT_MS,
@@ -28,7 +28,11 @@ import {
   type Token,
   type TransactionResult,
 } from "@yld-cx/sdk";
-import { waitForCallsStatus, waitForTransactionReceipt } from "viem/actions";
+import {
+  sendCalls as sendWalletCalls,
+  waitForCallsStatus,
+  waitForTransactionReceipt,
+} from "viem/actions";
 import {
   encodeFunctionData,
   erc20Abi,
@@ -193,7 +197,7 @@ function TransactionSession({
   const [atomicUnavailable, setAtomicUnavailable] = useState("");
   const [required, setRequired] = useState<InputRequirement>();
   const account = useConnection(),
-    wallet = useWalletClient(),
+    wallet = useWalletClient({ query: { select: configureWalletClient } }),
     queries = useQueryClient();
   const sdk = getSdk(network);
   const capabilities = useCapabilities({
@@ -203,7 +207,35 @@ function TransactionSession({
       retry: false,
     },
   });
-  const batch = useSendCalls();
+  const sendCalls = (
+    calls: readonly (WalletCall & { value?: bigint })[],
+    from: Address,
+  ) => {
+    const client = wallet.data;
+    if (!client) throw new Error("Wallet unavailable");
+    const suffix = DATA_SUFFIX[sdk.chainId];
+    const request = {
+      account: from,
+      chain: getNetwork(network).chain,
+      forceAtomic: true,
+    };
+    if (suffix && account.connector?.id === "safe") {
+      // Safe signs each call's calldata. Its connector ignores batch capabilities.
+      return sendWalletCalls(
+        { ...client, dataSuffix: undefined },
+        {
+          ...request,
+          calls: calls.map((call, index) =>
+            index === calls.length - 1 ? { ...call, dataSuffix: suffix } : call,
+          ),
+        },
+      );
+    }
+    return client.sendCalls({
+      ...request,
+      calls,
+    });
+  };
   useEffect(() => {
     if (!marketSwap || stage !== TransactionFlowStage.Review) return;
     const timer = setTimeout(
@@ -397,12 +429,7 @@ function TransactionSession({
           await assertWallet();
           let sent;
           try {
-            sent = await batch.mutateAsync({
-              account: action.owner,
-              chainId: sdk.chainId,
-              calls,
-              forceAtomic: true,
-            });
+            sent = await sendCalls(calls, action.owner);
           } catch (error) {
             if (!atomicRequestUnsupported(error)) throw error;
             calls = await action.calls(signer, false);
@@ -515,12 +542,7 @@ function TransactionSession({
         if (atomic) {
           let sent;
           try {
-            sent = await batch.mutateAsync({
-              account: action.input.swapper,
-              chainId: sdk.chainId,
-              calls,
-              forceAtomic: true,
-            });
+            sent = await sendCalls(calls, action.input.swapper);
           } catch (error) {
             if (atomicRequestUnsupported(error))
               throw new AtomicUnavailableError(
@@ -597,12 +619,7 @@ function TransactionSession({
               "Atomic capability changed. Review a new preview.",
             );
           await sdk.assertWallet(wallet.data!, preview.account);
-          const sent = await batch.mutateAsync({
-            account: preview.account,
-            chainId: sdk.chainId,
-            calls,
-            forceAtomic: true,
-          });
+          const sent = await sendCalls(calls, preview.account);
           return sent.id;
         },
       );

@@ -1,6 +1,11 @@
 import type { ReactNode } from "react";
-import { getNetwork, humanPrice, type Preview } from "@yld-cx/sdk/ethereum";
-import { Q128, type Token } from "@yld-cx/sdk";
+import {
+  getNetwork,
+  humanPrice,
+  wideValue,
+  type Preview,
+} from "@yld-cx/sdk/ethereum";
+import { Q128, UNIT, type Token } from "@yld-cx/sdk";
 import { Message, Metric } from "@/components/forms/financial-fields";
 import { amountText, timestampText, shortAddress } from "@/lib/utils";
 import { priceText } from "@/lib/market-values";
@@ -100,7 +105,6 @@ export function TransactionPreview({
       {action.kind === "createTick" && (
         <>
           <Metric label="Price tick">{action.priceTick}</Metric>
-          <Metric label="Duration">{action.durationDays}D</Metric>
           <Message info className="text-xs">
             Creates the price level. Supply liquidity after confirmation.
           </Message>
@@ -123,23 +127,24 @@ export function TransactionPreview({
                 )
               : "—"}
           </Metric>
-          {preview.provider &&
-            preview.provider.activePrincipal !== action.amount && (
+          {preview.provider?.legs[0] &&
+            preview.provider.legs[0].principalX36 !== action.amount * UNIT && (
               <Metric label="Your Active liquidity after">
-                {a(preview.provider.activePrincipal)}
+                {a(preview.provider.legs[0].principalX36 / UNIT)}
               </Metric>
             )}
           <Message info className="text-xs">
             Estimates depend on future Use and are shown before the 1% fee.
-            {preview.provider &&
-              (preview.provider.outstandingActiveYieldAsset > 0n ||
-                preview.provider.outstandingExitYieldAsset > 0n) && (
-                <p>Supply restarts vesting of uncollected Yield.</p>
-              )}
+            {preview.provider?.legs.some(
+              (leg) =>
+                wideValue(leg.outstandingYield) +
+                  wideValue(leg.exitClaimsX36.yield) >
+                0n,
+            ) && <p>Supply restarts vesting of uncollected Yield.</p>}
           </Message>
         </>
       )}
-      {preview.position && (
+      {action.kind === "use" && preview.position && (
         <>
           <Metric label="You receive">{a(preview.position.assetAmount)}</Metric>
           <Metric label="You provide">
@@ -168,8 +173,8 @@ export function TransactionPreview({
       )}
       {preview.swap && (
         <>
-          <Metric label="You receive">{a(preview.swap.assetAmount)}</Metric>
-          <Metric label="You provide">{q(preview.swap.quotePrincipal)}</Metric>
+          <Metric label="You receive">{a(preview.swap[1])}</Metric>
+          <Metric label="You provide">{q(preview.swap[0])}</Metric>
           <Metric label="Maximum Quote payment">
             {action.kind === "swap" ? q(action.maxQuoteIn) : "—"}
           </Metric>
@@ -178,92 +183,41 @@ export function TransactionPreview({
           </Message>
         </>
       )}
-      {preview.withdraw && (
+      {preview.withdraw && action.kind === "withdraw" && (
         <>
-          <Metric label="Withdraw Asset">
-            {a(preview.withdraw.principalAmount)}
-          </Metric>
-          <Metric label="Receive Asset now">
-            {a(preview.withdraw.availableAssetOut)}
-          </Metric>
-          <Metric label="Move to Resolving">
-            {a(preview.withdraw.workingToExit)}
-          </Metric>
-          <Metric label="Collectible Yield out">
-            {a(preview.withdraw.yieldAssetOut, YIELD_SIGN.earned)}
-          </Metric>
-          <Metric label="Unvested Yield">
-            {a(preview.withdraw.unvestedYield)}
-          </Metric>
-          <Metric label="Minimum Asset now">
-            {action.kind === "withdraw" ? a(action.minImmediateAssetOut) : "—"}
-          </Metric>
+          <Metric label="Receive Asset now">{a(preview.withdraw[0])}</Metric>
+          <Metric label="Receive Quote now">{q(preview.withdraw[1])}</Metric>
+          <Metric label="Minimum Asset now">{a(action.minAssetOut)}</Metric>
           <Message info className="text-xs">
-            In-use liquidity moves to Resolving without unvested Yield.
+            In-use liquidity moves to Resolving.
           </Message>
         </>
       )}
       {preview.collect && (
         <>
-          <Metric label="Asset received">
-            {a(preview.collect.totalAssetOut)}
-          </Metric>
-          <Metric label="Quote received">
-            {q(preview.collect.totalQuoteOut)}
-          </Metric>
-          <Metric label="Resolving after">
-            {a(preview.collect.resolvingPrincipal)}
-          </Metric>
-          <Metric label="Yield outstanding after">
-            {a(
-              preview.collect.outstandingActiveYieldAsset +
-                preview.collect.outstandingExitYieldAsset,
-              YIELD_SIGN.earned,
-            )}
-          </Metric>
-          <Message info className="text-xs">
-            Collect restarts vesting of remaining Yield.
-          </Message>
+          <Metric label="Asset received">{a(preview.collect[0])}</Metric>
+          <Metric label="Quote received">{q(preview.collect[1])}</Metric>
         </>
       )}
-      {preview.repay && (
+      {preview.repay && action.kind === "repay" && (
         <>
-          <Metric label="Return Asset">
-            {a(preview.repay.assetPrincipal)}
-          </Metric>
-          <Metric label="Current Yield due">
-            {a(preview.repay.grossYieldAsset, YIELD_SIGN.paid)}
-          </Metric>
-          <Metric label="Yield fee (included)">
-            {a(preview.repay.yieldFeeAsset, YIELD_SIGN.paid)}
-          </Metric>
-          <Metric label="Total Asset to return">
-            {a(preview.repay.totalAssetIn)}
-          </Metric>
-          <Metric label="Unlock Quote">
-            {q(preview.repay.quotePrincipalUnlocked)}
-          </Metric>
+          <Metric label="Total Asset to return">{a(preview.repay[0])}</Metric>
+          <Metric label="Unlock Quote">{q(preview.repay[1])}</Metric>
           <Metric label="Maximum accepted Yield">
-            {action.kind === "repay"
-              ? a(action.maxYieldAsset, YIELD_SIGN.paid)
-              : "—"}
+            {a(action.maxYieldAsset, YIELD_SIGN.paid)}
           </Metric>
-          <Message info className="text-xs">
-            Yield accrues until repayment.
-          </Message>
+          {preview.position && (
+            <Metric label="Asset remaining">
+              {a(preview.position.assetAmount)}
+            </Metric>
+          )}
         </>
       )}
-      {preview.close && (
-        <>
-          <Metric label="Provider proceeds">
-            {q(preview.close.providerSwapProceeds)}
-          </Metric>
-          <Metric label="Quote fee">{q(preview.close.closeFee)}</Metric>
-          <Metric label="Asset Yield due">0</Metric>
-          <Message info className="text-xs">
-            Renter keeps Asset. Provider gets Quote.
-          </Message>
-        </>
+      {action.kind === "close" && (
+        <Message info className="text-xs">
+          The renter keeps the Asset and the locked Quote goes to providers
+          after fees.
+        </Message>
       )}
       {action.kind === "settle" && (
         <Message info className="text-xs">
@@ -275,7 +229,7 @@ export function TransactionPreview({
           {getNetwork(`eip155:${preview.chainId}`).name} · {preview.chainId}
         </Metric>
         <Metric label="Account">{shortAddress(preview.account)}</Metric>
-        {"deadline" in action && (
+        {"deadline" in action && action.deadline !== undefined && (
           <Metric label="Execution deadline">
             {timestampText(action.deadline)}
           </Metric>

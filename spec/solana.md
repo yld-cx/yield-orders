@@ -1,18 +1,18 @@
 # yld.cx — Yield Orders Protocol
 
 **Solana / Anchor Implementation Specification**  
-**Version:** 0.4
+**Version:** 0.5
 **Depends on:** `spec/protocol.md`
 
 ---
 
 # 1. Goal
 
-Implement exactly the canonical YLD Product-Sum economics on Solana using Solana-native accounts, PDAs, token vaults, instruction composition, and bounded account bundles.
+Implement the canonical YLD Product-Sum and Linked shared-pool economics on Solana using Solana-native accounts, PDAs, token vaults, instruction composition, and bounded account bundles.
 
-No Solana-specific feature may alter Yield pricing, the 1% fee model, Product-Sum accounting, Exit-first resolution, maturity semantics, rounding, or provider economics.
+No Solana-specific feature may alter Yield pricing, the canonical fee schedule, share valuation, Product-Sum accounting, Exit-first resolution, maturity semantics, rounding, or provider economics.
 
-The Solana implementation is architecturally independent from the EVM implementation. Cross-chain parity applies to canonical economic results and invariants, not to storage layout, instruction internals, custody granularity, account lifecycle, or arithmetic library choice.
+The Solana implementation is architecturally independent from the EVM implementation. Cross-chain parity applies to canonical economic results and invariants, not storage layout, instruction internals, custody granularity, account lifecycle, or arithmetic library choice. This is the normative Solana target specification, not a deployed-program ABI description.
 
 TermPosition PDAs are active-only, with protocol-enforced one-sequence settlement. Resolved TermPosition PDAs are closed rather than retained as historical state.
 
@@ -35,31 +35,34 @@ Production has no upgrade authority, writable GlobalConfig, or mutable economics
 
 # 3. Constants
 
-Program constants:
+Program constants follow `spec/protocol.md`:
 
 ```text
 BPS = 10_000
 Q128 = 2^128
-
-PROTOCOL_FEE_BPS = 100
-
+UNIT = 10^36
 MAX_ACCOUNTING_AMOUNT = 10^30
-PRINCIPAL_PRECISION = 10^36
-P_PRECISION = 10^39
+MAX_PRINCIPAL = 10^66
+P_PRECISION = 10^66
 SCALE_FACTOR = 10^9
-P_MIN = 10^30
-MAX_SCALE_SPAN = 8
-MAX_SCALE_JUMP = 4
-
+P_MIN = 10^57
+MAX_SCALE_SPAN = 18
+MAX_SCALE_JUMP = 8
+SHARE_UNIT = 10^18
+MAX_TOTAL_SHARES = 10^48
+SPACING = 100
+YIELD_FEE_DIVISOR = 100
+TRADE_FEE_DIVISOR = 1000
+LINKED_FEE_DIVISOR = 10000
+FLASH_FEE_DIVISOR = 10000
 MIN_DAILY_BPS = 1
 MAX_DAILY_BPS = 100
 CURVE_EXPONENT = 3
 MIN_BILLABLE_SECONDS = 1
-
 FEE_TO = immutable production Pubkey
 ```
 
-All wide math MUST match EVM.
+All wide math MUST match the canonical EVM economic formulas on mutually supported inputs. SPL token transfers use native `u64` amounts; internal X36 principal, shares, Product, Sums and claims require checked wider integers. Do not narrow cumulatively funded amounts to raw transaction bounds.
 
 Canonical time domain:
 
@@ -81,10 +84,10 @@ Canonical sorted mints:
 mint0 < mint1
 ```
 
-Seeds:
+Pair includes immutable grid spacing and duration. Seeds:
 
 ```text
-["pair", mint0, mint1]
+["pair", mint0, mint1, step_ticks_le, duration_days_le]
 ```
 
 Stores:
@@ -92,8 +95,13 @@ Stores:
 ```text
 mint0
 mint1
+step_ticks: u16
+duration_days: u64
+bitmap summary
 bump
 ```
+
+Validate distinct valid mints, supported spacing and duration. Creation grants no economic privilege. Direction 0 uses mint0 as Asset; direction 1 uses mint1.
 
 ---
 
@@ -102,118 +110,84 @@ bump
 Seeds:
 
 ```text
-[
-  "tick",
-  pair,
-  direction,
-  price_tick_le,
-  duration_days_le
-]
+["tick", pair, direction, price_tick_le]
 ```
 
 Stores at least:
 
 ```text
-pair
-direction
-asset_mint
-quote_mint
-price_tick
-price_x128
-duration_days
-
-available_supply
+pair, direction, price_tick, price_x128
+available_x36
 working_supply
-exit_working
-
-// Funded provider reserves and active Use escrow
-exit_asset_reserve
-yield_asset_reserve
-exit_quote_reserve
-active_quote_reserve
-quote_escrow
-
-active_P
-active_scale
-active_generation
-active_yield_sum
-active_quote_sum
-
-exit_P
-exit_scale
-exit_generation
-exit_asset_sum
-exit_yield_sum
-exit_quote_sum
-
-next_position_seq
-settle_cursor
-
+exit_working_x36
+linked_principal_x36
+total_shares              // canonical direction 0 only
+linked_yield_sum          // directional
+active_domain            // Regular scalar Product-Sum
+exit_domain              // shared scalar Product-Sum
+asset_reserve_x36
+quote_reserve_x36
+quote_escrow              // raw
+swaps, next_position_seq, settle_cursor
 bump
 ```
 
 Derived:
 
 ```text
-active_working =
-    working_supply - exit_working
-
-active_principal =
-    available_supply + active_working
+active_working_x36 = working_supply * UNIT - exit_working_x36
+active_principal_x36 = available_x36 + active_working_x36
+regular_principal_x36 = active_principal_x36 - linked_principal_x36
+available_supply = floor(available_x36 / UNIT)
 ```
 
-Token amounts use checked native integers where representable. P/sums/price/Yield intermediates use canonical wide integers sufficient for EVM parity.
+Asset, Quote and duration derive from Pair/direction. Price Tick is signed i32, aligned to grid and within canonical bounds. Counterpart is the Tick PDA for `(pair, 1-direction, step_ticks-price_tick)`. Both Ticks must exist before Linked actions. Direction 0 is the canonical Linked pool key; no separate persistent pool account is needed.
+
+Store availability leaf words in bounded Pair/word accounts or an equivalent canonical onchain layout; a leaf bit is set iff executable Available is positive. Use the same signed word/bit and summary semantics as the canonical protocol. Validate expected leaf addresses and update source/destination summary atomically.
 
 ---
 
 # 6. ProviderPosition PDA
 
-Seeds:
+Regular seeds:
 
 ```text
 ["provider", tick, supplier]
 ```
 
-Stores:
+Linked seeds use a distinct ownership namespace and the canonical Tick:
 
 ```text
-supplier
-tick
-
-active_initial_principal_x36
-active_generation
-active_scale
-active_P_snapshot
-active_yield_sum_snapshot
-active_quote_sum_snapshot
-
-exit_initial_principal_x36
-exit_generation
-exit_scale
-exit_P_snapshot
-exit_asset_sum_snapshot
-exit_yield_sum_snapshot
-exit_quote_sum_snapshot
-
-owed_active_yield_asset
-owed_active_quote
-
-owed_exit_asset
-owed_exit_yield_asset
-owed_exit_quote
-
-// [Active Yield, Active Quote, Exit Asset, Exit Yield, Exit Quote]
-fractional_gain_x36: [u128; 5]
-
-timestamp
-bump
+["linked_provider", canonical_tick, supplier]
 ```
 
-No shares. No Exit shares.
+Reference storage:
 
-ProviderPosition remains persistent while it may contain principal, claims, historical entitlement, or fractional carry. The single non-negative `timestamp` replaces the slot cooldown field; Supply and Collect reset it from `Clock.unix_timestamp`, and Withdraw requires the current Unix timestamp to be strictly greater.
+```text
+Regular:
+  supplier, tick
+  active_account, exit_account
+  vested_credit_x36
+  timestamp, bump
 
-`*_initial_principal_x36` is Asset principal in `PRINCIPAL_PRECISION = 1e36` sub-raw units. It is not a share balance and has no global supply denominator. Positive sub-raw principal remains snapshotted even when its whole-raw-unit preview is zero. Each `fractional_gain_x36` element holds a value in `[0, 1e36)` and therefore fits `u128`; compounded principal and the Product-Sum history still require wider integer types. Preserve nonzero carry even if principal and whole-raw claims reach zero. A residual principal that finally rounds below one fixed-point unit is below `1e-36` raw Asset and, under the shared funded-gain bound, can receive less than `1e-6` raw units from any one funded distribution.
+Linked:
+  supplier, canonical_tick
+  shares
+  timestamp
+  legs[2]:
+    yield_checkpoint
+    owed_yield_x36
+    vested_credit_x36
+    sum_remainder
+    exit_account
+  bump
+
+Account = scalar snapshot + exact funded claims (Asset, Yield, Quote)
+```
+
+The same scalar Account representation and synchronization apply to Regular and both Linked-origin Exit snapshots. All funded economic claims use X36; higher precision remains internal to sums and Products. Linked `sum_remainder` and vested fractional credit are less than UNIT and fit u128. Carry share remainder between checkpoints, clear it on full provider burn with dust remaining backed. Shares are nontransferable internal accounting units.
+
+ProviderPosition remains persistent while it may contain principal, shares, claims, historical entitlement, fractional carry or vested credit. Each ownership mode has one non-negative `timestamp`; the two Linked legs share their clock. Supply and Collect reset the applicable timestamp from `Clock.unix_timestamp`; Withdraw requires the current Unix timestamp to be strictly greater. Do not reset unrelated Regular/Linked clocks.
 
 ---
 
@@ -224,51 +198,16 @@ Scale/generation history must remain available to stale providers.
 Active scale:
 
 ```text
-[
-  "active_scale",
-  tick,
-  generation_le,
-  scale_le
-]
+["active_scale", tick, generation_le, scale_le]
 ```
 
 Exit scale:
 
 ```text
-[
-  "exit_scale",
-  tick,
-  generation_le,
-  scale_le
-]
+["exit_scale", tick, generation_le, scale_le]
 ```
 
-ActiveScaleState stores:
-
-```text
-tick
-generation
-scale
-final_yield_sum
-final_quote_sum
-bump
-```
-
-ExitScaleState stores:
-
-```text
-tick
-generation
-scale
-final_asset_sum
-final_yield_sum
-final_quote_sum
-bump
-```
-
-The scale being left is persisted when P re-denominates or when the generation ends.
-
-If one depletion jumps over intermediate scales, those skipped scales canonically contain zero sums.
+ActiveScaleState stores Tick, generation, scale, final Yield and Quote sums, bump. ExitScaleState additionally stores final Asset sum. Use canonical wide sums and sufficiently wide generation/scale counters (reference u128). Persist the leaving scale when P re-denominates or when a generation ends. Skipped scales canonically contain zero sums. Linked Active has no historical scale or generation accounts.
 
 ---
 
@@ -277,35 +216,16 @@ If one depletion jumps over intermediate scales, those skipped scales canonicall
 Active:
 
 ```text
-[
-  "active_generation",
-  tick,
-  generation_le
-]
+["active_generation", tick, generation_le]
 ```
 
 Exit:
 
 ```text
-[
-  "exit_generation",
-  tick,
-  generation_le
-]
+["exit_generation", tick, generation_le]
 ```
 
-Stores at least:
-
-```text
-tick
-generation
-final_scale
-bump
-```
-
-Created only when the corresponding domain principal reaches zero.
-
-A stale provider therefore resolves its own historical generation directly, without walking later generations.
+Stores at least Tick, generation, final scale, bump. Created only when the corresponding domain principal reaches zero. A Regular Active generation depends on Regular principal only, not Linked. A stale provider resolves its own historical generation directly without walking later generations.
 
 ---
 
@@ -326,760 +246,181 @@ position_seq
 tick
 user
 rent_payer
-
-asset_amount
-quote_principal
-full_term_yield_asset
-close_fee
-
+asset_amount           // remaining Asset
+quote_principal       // remaining locked Quote
+original_asset_amount
+full_term_yield_asset // original full-term Yield
 opened_at
 maturity
-
 bump
 ```
 
-No terminal status/history is retained in the PDA. Existence of a valid program-owned TermPosition at the canonical PDA means the position is ACTIVE.
+No frozen Close fee or terminal history is retained. Existence of a valid program-owned TermPosition at the canonical PDA means the position is ACTIVE.
 
-`rent_payer` is the account that funded creation of this TermPosition PDA. It receives the reclaimed lamports on successful Repay. The payer MAY equal the user and normally does in the official client.
-
-Successful Repay or Close finalizes all economic effects and event data, then closes the PDA:
+`rent_payer` funds creation of this TermPosition PDA and receives reclaimed lamports on full Repay. The payer may be the user.
 
 ```text
-Repay before maturity
+Full Repay before maturity
 → TermPosition lamports → stored rent_payer
 
 Close at/after maturity
 → TermPosition lamports → transaction caller / settlement signer
 ```
 
-This reclaimed SOL is storage rent recovery, **not** a protocol fee, provider deduction, or fee split.
-
-Position sequences are monotonically increasing and never reused. Historical position activity is reconstructed from program events / transaction history.
+This reclaimed SOL is storage rent recovery, **not** a protocol fee, provider deduction, or fee split. Position sequences are monotonically increasing and never reused. History is reconstructed from program events / transaction history.
 
 ---
 
 # 10. Vaults
 
-Per Tick:
+Track logical per-Tick reserves and escrow exactly as in the canonical protocol:
 
 ```text
-Asset Vault
-["asset_vault", tick]
-
-Quote Escrow Vault
-["quote_escrow", tick]
-
-Quote Proceeds Vault
-["quote_proceeds", tick]
+Asset liability X36 = available_x36 + asset_reserve_x36
+Quote liability X36 = quote_escrow * UNIT + quote_reserve_x36
 ```
 
-Asset Vault holds:
+Internal Linked redirection and mixed-domain allocations may be fractional raw units. Therefore physical custody must allow exact internal liability reclassification without a fractional SPL token transfer. Use shared program-controlled physical custody per mint, with a canonical per-mint vault and exact aggregate liability PDA (or an equivalent layout that proves the same backing and transfer semantics). The original logical Asset/Quote escrow/proceeds distinctions remain separate in Tick accounting. Do not independently round each Tick's backing or create a synthetic token balance for an untransferable fraction.
 
-```text
-active Available
-funded Exit Asset claims
-funded net Asset Yield claims
-```
-
-Working Asset is held by Use users.
-
-Quote Escrow holds ACTIVE Position Quote Principal.
-
-Quote Proceeds holds active and Exit Swap/Close claims; any balance above those user reserves is protocol surplus. The Asset Vault likewise holds provider liquidity and funded claims, with any excess treated as surplus. The Quote Escrow Vault backs full Quote Principal locked by ACTIVE Uses and accrues no protocol fees.
+Vault authority is a deterministic program PDA; validate vault address, mint, owner/authority and token program for every affected account. No external authority can withdraw user liabilities. A recommended account derivation is `['vault', mint]` for the program-controlled mint vault and `['liability', mint]` for exact aggregate liability; the concrete account schema must be fixed in the program ABI.
 
 ### 10.1 Surplus and exact vault flows
 
-The Tick stores no accrued-fee counters. Surplus is calculated independently for each Tick's vault from its actual token balance minus user reserves, without global custody or cross-Tick accounting. Any protocol-level per-mint total is an offchain sum of the relevant vault surpluses.
-
-- **Repay:** the taker's Asset principal plus gross Yield enters this Tick's Asset Vault. Fund only net Yield for providers; the Asset-denominated 1% Yield fee remains as surplus.
-- **Withdraw Unvested Yield:** reduce the funded provider Yield reserve by the Unvested Yield in the *same* Asset Vault, leaving that amount as surplus without another token transfer.
-- **Swap:** the taker's entire Quote Principal enters this Tick's Quote Proceeds Vault. Reserve only provider net Quote; the Quote fee remains as surplus.
-- **Close:** move the full frozen Quote Principal from Quote Escrow to Quote Proceeds, reserving only provider net Quote. The frozen Close fee remains as surplus. Do not transfer any fee to `FEE_TO` during Close or automatic settlement.
-
-The following per-Tick vault backing conditions MUST hold after each successful instruction:
-
-```text
-Asset Vault balance >= available_supply + exit_asset_reserve
-                     + yield_asset_reserve
-Quote Escrow Vault balance >= quote_escrow
-Quote Proceeds Vault balance >= active_quote_reserve + exit_quote_reserve
-```
-
-Surplus is the nonnegative difference between the relevant Asset or Quote Proceeds Vault balance and its user reserves. Quote Escrow donations are not included in fee collection. Any vault deficit MUST reject collection and actions that would leave user claims unbacked.
+Aggregate exact X36 liabilities per mint across all Ticks. Required physical backing is `ceil(liability_x36 / UNIT)`. Before/after affected Tick changes reconcile both mint liabilities atomically. Use, Repay, Swap and Withdraw transfer whole raw tokens; Close and Linked redirection reclassify exact internal reserves. Preserve per-mint backing and canonical fee allocations. Working Asset outside custody is not a funded liability. Fees, unvested forfeitures and excess token receipts remain surplus, not provider liabilities.
 
 ### 10.2 Permissionless surplus collection
 
-Implement `collect_protocol_fees(tick, denomination)` for exactly one Tick and either its Asset or Quote mint. The caller may be anyone, but the recipient MUST be immutable `FEE_TO`'s validated associated token account for the correct mint and token program. Transfer only the selected Asset or Quote Proceeds Vault's collectible surplus while preserving all user reserves; do not decrement any fee counter. A failed transfer or absent/uncreatable recipient ATA reverts only this collection transaction; it MUST NOT block settlement, Repay, Swap, Withdraw, Collect, or Close. ATA creation, if supported, occurs only during collection.
-
-No provider loop, cross-Tick loop, or direct fee-recipient transfer occurs during economic actions.
+`collect_protocol_fees` operates on the specified mint's custody surplus. Anyone may invoke it; the recipient MUST be immutable `FEE_TO`'s validated associated token account for the correct mint/token program. Transfer only collectible surplus while preserving required backing. Reject collection during active Flash credit. No accrued-fee counters. Failure to create or pay the treasury ATA must not prevent ordinary economic actions. ATA creation, if supported, occurs during collection only.
 
 ---
 
 # 11. Token compatibility
 
-Legacy SPL Token is supported.
-
-Token-2022 is restricted to extensions that preserve exact deterministic accounting.
-
-Reject:
-
-```text
-transfer fees
-transfer hooks
-confidential transfers
-permanent delegates
-interest-bearing/rebasing semantics
-non-transferable behavior
-default frozen/account-state behavior
-pausable transfer behavior
-equivalent future extensions
-```
-
-Token-2022 interest-bearing and scaled-UI extensions change displayed amounts, not raw vault balances; they are not automatically supported without separate compatibility review. Transfer fees that reduce the recipient's raw amount remain unsupported. Every successful instruction MUST leave the relevant vaults fully backed.
-
-Every supplied account validates:
-
-```text
-mint
-owner
-authority
-token program
-PDA derivation
-extension allowlist
-```
-
-Required `FEE_TO` ATAs must exist or be created/validated by the fee-claim instruction, not ordinary settlement. There is no mutable rescue authority if a mint later becomes incompatible or blocks protocol/user transfers. A recipient-only rejection stops only the fee claim; a blocked protocol or user transfer can still stop the affected Tick action.
+SPL Token is the baseline. Token-2022 is restricted to extensions that preserve deterministic accounting under a frozen safe-extension allowlist. Transfer fees that reduce the recipient's raw amount, incompatible callbacks/hooks, dishonest balances and negative rebases that cause a deficit are unsupported. Interest-bearing and scaled-UI extensions do not change raw accounting; support requires separate compatibility review. Validate mint, token program, PDA derivation and authority. Every successful action MUST leave relevant vaults fully backed, except precisely scoped atomic Flash credit. No rescue/admin bypass.
 
 ---
 
 # 12. Accounting bounds
 
-Solana's executable SPL token amounts are additionally limited by `u64`, which is stricter than the shared `MAX_ACCOUNTING_AMOUNT`.
-
-The shared Product-Sum invariants still apply:
-
-```text
-domain principal <= MAX_ACCOUNTING_AMOUNT
-P >= P_MIN
-positive whole-unit gain → positive sum increment
-```
-
-Provider synchronization uses at most nine canonical scale states per domain:
-
-```text
-snapshot scale + eight subsequent scales
-```
-
-Provider fixed-point principal is bounded by:
-
-```text
-MAX_ACCOUNTING_AMOUNT * PRINCIPAL_PRECISION = 10^66
-P_snapshot * PRINCIPAL_PRECISION <= 10^75
-```
-
-One depletion crosses at most `MAX_SCALE_JUMP = 4` scales under the shared accounting domain.
+Apply canonical §12: `available_x36 + (working_supply + counterpart.quote_escrow)*UNIT <= MAX_PRINCIPAL`; require bounded Quote and Yield, valid maturity, share cap and monotonic counters. Reserve destination capacity when admitting Use, regardless of current ownership mode, and release it on Repay/Close. Additionally enforce SPL `u64` transfer and vault capacity bounds, including future Repay and Close obligations. Admission must not create an unresolvable Term Position. Use checked wide math for exact X36 claims, 512-bit sums/liabilities and transient products; no unchecked truncation.
 
 ---
 
 # 13. supply instruction
 
-Inputs:
-
-```text
-tick
-asset_amount
-referrer
-```
-
-`referrer` is metadata-only. The default Pubkey/zero value is allowed. It has no fee split, ownership, settlement priority, or other economic right and MAY be emitted for attribution only.
-
-Process:
-
-```text
-one settlement step
-sync provider active
-sync provider Exit if needed
-
-exact Asset transfer in
-
-available_supply += asset_amount
-
-new provider active principal_x36 =
-    compounded active principal_x36
-    + asset_amount * PRINCIPAL_PRECISION
-
-snapshot current active:
-P
-scale
-generation
-Yield sum
-Quote sum
-
-timestamp = Clock.unix_timestamp
-```
-
-Active P is unchanged. Every Supply resets `timestamp`, including top-ups, restarting outstanding Yield vesting.
+Inputs: Tick, raw Asset amount, `linked`, minimum ownership output, deadline, optional referrer metadata. Validate signer, canonical accounts and timestamp; perform mandatory settlement step(s). For Regular synchronize directional Active account, add X36 principal. For Linked validate both Ticks and their canonical prices, synchronize both Yield checkpoints, mint directional shares by canonical formula, increase source Linked principal and canonical total shares. Transfer raw Asset to mint vault and increase Available, update Bitmap, reserves/liabilities and provider account. Reset applicable timestamp. Return/event ownership output in raw principal or shares.
 
 ---
 
 # 14. withdraw instruction
 
-Inputs:
-
-```text
-principal_amount
-min_immediate_asset_out
-deadline
-```
-
-No shares. Apply one canonical automatic settlement step before calculating immediate Asset output.
-
-Require:
-
-```text
-principal_amount > 0
-Clock.unix_timestamp > timestamp
-Clock.unix_timestamp <= deadline
-available_out >= min_immediate_asset_out
-```
-
-The minimum is evaluated against the **immediately transferable Available Asset** after settlement, not against Working moved to Resolving or Yield paid on Withdraw. Zero minimum with a permissive deadline allows unrestricted execution. Synchronize both domains before calculating the withdrawal split.
-
-Compute:
-
-```text
-provider_principal_x36 =
-    provider compounded active principal_x36
-
-provider_principal =
-    floor(
-        provider_principal_x36
-        / PRINCIPAL_PRECISION
-    )
-
-x =
-    min(
-        principal_amount,
-        provider_principal
-    )
-
-require x > 0
-require provider_principal_x36 > 0
-
-available_out =
-    floor(
-        x
-        * available_supply
-        / active_principal
-    )
-
-working_to_exit =
-    x - available_out
-```
-
-Mutate:
-
-```text
-available_supply -= available_out
-exit_working += working_to_exit
-```
-
-Active P unchanged.
-
-Refresh provider active snapshot with:
-
-```text
-provider_principal_x36
-- x * PRINCIPAL_PRECISION
-```
-
-A positive sub-raw remainder remains snapshotted.
-
-If `working_to_exit > 0`, add `working_to_exit * PRINCIPAL_PRECISION` to synchronized Exit principal_x36 and refresh Exit snapshot.
-
-After provider synchronization, release vested outstanding Active Yield attributable to the withdrawn principal and accrue the unvested remainder as Asset protocol fees using the exact formula in `spec/protocol.md` §19:
-
-```text
-duration_seconds = duration_days * SECONDS_PER_DAY
-yield_for_withdraw = floor(owed_active_yield_asset * (x * PRINCIPAL_PRECISION) / provider_principal_x36)
-elapsed = min(Clock.unix_timestamp - timestamp, duration_days * SECONDS_PER_DAY)
-yield_asset_out = floor(yield_for_withdraw * elapsed / duration_seconds)
-unvested_yield = yield_for_withdraw - yield_asset_out
-owed_active_yield_asset -= yield_for_withdraw
-```
-
-Any positive Unvested Yield attributable to withdrawn principal becomes Asset protocol surplus. It is not redistributed through the Active Product-Sum domain. Reduce the funded Yield reserve by `unvested_yield`, leaving the same amount unreserved in the Asset Vault. No additional funded liability, fee-recipient ATA or vesting state is created. Preserve outstanding Exit Yield and do not reset `timestamp`.
-
-Transfer `available_out + yield_asset_out` from Asset Vault. Previews and events MUST surface `yield_asset_out` and `unvested_yield`.
+Inputs: Tick, ownership amount (raw principal or shares), `linked`, minimum immediate Asset/Quote principal outputs, deadline; define a full-withdrawal sentinel that does not truncate shares or fractional Regular principal. Validate ownership, strict timestamp cooldown and canonical settlement accounts. Synchronize and redeem exact principal or proportional basket; use canonical §19 X36 Available/Working split, move Working into shared directional Exit, preserve sub-raw funded Exit Asset claim. Use common attributable Yield vesting/forfeiture, preserving credit and unrelated Exit claims. Min outputs exclude vested Yield. Withdraw preserves timestamp. Transfer actual raw payouts in input Tick orientation; update reserves, liabilities, Bitmap and discovery. Clear checkpoint remainder on full provider share burn, not vested/funded claims.
 
 ---
 
 # 15. use instruction
 
-Use changes:
-
-```text
-available_supply -= asset_amount
-working_supply += asset_amount
-```
-
-Active principal and active P are unchanged.
-
-Transfer:
-
-```text
-Asset Vault → user
-Quote user account → Quote Escrow Vault
-```
-
-Freeze:
-
-```text
-full_term_yield_asset
-close_fee
-```
-
-Before mutation, apply every canonical Use admission predicate from `spec/protocol.md` §17, including positive `asset_amount`, positive Quote Principal, positive full-term Yield, deadline validity, Available-liquidity bounds, and the shared timestamp domain. At minimum, require:
-
-```text
-quote_principal > 0
-quote_principal <= MAX_ACCOUNTING_AMOUNT
-full_term_yield_asset > 0
-full_term_yield_asset <= MAX_ACCOUNTING_AMOUNT
-
-duration_days <= MAX_DURATION_DAYS
-opened_at + duration_days * SECONDS_PER_DAY <= MAX_TIMESTAMP
-```
-
-All time and future Repay arithmetic uses checked wide intermediates before conversion to stored/native integer types. Since canonical elapsed Yield is bounded by `full_term_yield_asset`, every future Repay remains representable.
-
-Create the canonical TermPosition PDA using the next Tick sequence. The instruction records `rent_payer` and funds the PDA's required lamports from that payer.
-
-The PDA is active-state only and MUST be closed on terminal Repay / Close.
+Validate signer, deadline, positive amount, available liquidity, Quote Principal, full-term Yield cap, maturity and destination capacity. Perform one source settlement step. Transfer full Quote to mint vault and raw Asset to user; move Available to Working, increase Quote escrow, preserve active ownership. Create canonical TermPosition PDA using next sequence, record `rent_payer` and fund required lamports. Yield fixed at opening; no stored Close fee. Reject if future principal plus gross Yield or Quote release would exceed supported raw transfer bounds.
 
 ---
 
 # 16. repay instruction
 
-Calculate:
+Only the ACTIVE user before maturity. Accept a positive raw Asset amount and a maximum gross Yield. Cap the request at remaining Asset and use `u64::MAX` for full repayment. Process required cursor accounts. Use the canonical partial Repay amounts in `protocol.md` §14 with original principal and full-term Yield. Transfer actual Asset principal plus gross elapsed Yield. Floor the 1% fee on each action and leave it in surplus. Resolve Exit first, fund its Asset/Yield and deplete Exit Product. Fund Regular and Linked net Yield using canonical X36 allocation. Return the Active portion to Available, transfer the unlocked Quote from the mint vault, decrease escrow and Working, and update liabilities.
 
-```text
-gross_yield_asset
-yield_fee_asset
-net_yield_asset
-
-exit_fill
-active_return
-
-exit_yield_asset
-active_yield_asset
-```
-
-Transfer exact Asset principal + gross Yield to Asset Vault.
-
-Return full Quote Principal.
-
-Leave the Yield fee as surplus in this Tick's Asset Vault, outside provider Yield reserves. No `FEE_TO` account is needed for Repay.
-
-Exit:
-
-```text
-add Exit Asset gain at pre-depletion Exit P
-add Exit Yield gain at pre-depletion Exit P
-decrease Exit principal
-update Exit P or finalize Exit generation
-```
-
-Active:
-
-```text
-working → available
-active principal unchanged
-add active Yield gain
-active P unchanged
-```
-
-
-
-Cursor handling follows `spec/protocol.md` §25. If the Repay target is the cursor sequence, Repay itself is the single cursor step and advances `settle_cursor` once. Otherwise the instruction first executes exactly one program-level `settle_one`, then Repays the requested target.
-
-After all Repay transfers, accounting changes, return/event fields, and cursor updates are finalized:
-
-```text
-close target TermPosition PDA
-reclaimed lamports → stored rent_payer
-```
-
-No lamports from the TermPosition become protocol revenue. A non-cursor Repay may therefore close at most two TermPosition PDAs in one instruction: one mature cursor PDA through `settle_one`, plus its own target PDA. Work remains bounded O(1).
+Emit the settled amounts and remaining Asset principal. Partial Repay updates the two remaining principals, keeps the PDA live and preserves the sequence and cursor entry. Full Repay releases all remaining Quote and closes the target PDA, returning lamports to `rent_payer`. A non-cursor Repay can also close at most one cursor PDA through the usual settlement step.
 
 ---
 
 # 17. close instruction
 
-Use frozen Close fee.
-
-Split provider Quote into Exit and active portions.
-
-For each nonzero domain portion:
-
-```text
-add Quote gain using pre-depletion P
-then reduce principal
-then update P / scale / generation
-```
-
-Move the **entire** Quote Principal from the Quote Escrow Vault into this Tick's Quote Proceeds Vault. Reserve only provider net Quote there; the frozen fee remains as surplus. After this movement no fee remains in Escrow. No `FEE_TO` account is required for direct or automatic Close.
-
-The Close instruction return/event data MUST expose at least `exit_fill`, `active_fill`, `exit_quote`, and `active_quote` together with the position identity/sequence and frozen Close fee, so terminal history can be reconstructed after the TermPosition PDA is closed.
-
-
-
-Cursor handling follows `spec/protocol.md` §25. If the Close target is the cursor sequence, Close itself is the single cursor step and advances `settle_cursor` once. Otherwise the instruction first executes exactly one program-level `settle_one`, then Closes the requested target.
-
-After all Close transfers, accounting changes, return/event fields, and cursor updates are finalized:
-
-```text
-close target TermPosition PDA
-reclaimed lamports → transaction caller / settlement signer
-```
-
-The caller may be the Use owner or any permissionless closer. The reclaimed lamports are the only native settlement incentive; there is no keeper fee and no split of the 1% protocol fee.
-
-A non-cursor Close may close at most two TermPosition PDAs in one instruction: one mature cursor PDA through `settle_one`, plus its own target PDA. Work remains bounded O(1).
+At/after maturity, permissionless signer. Process cursor accounts as required. Compute canonical Exit-first X36 allocation using remaining Asset principal and locked Quote, then fees on actual Regular/Exit (0.1%) and Linked (0.01%) gross Quote. Fund scalar Quote before depletion; redirect net Linked Quote into counterpart Available and Linked principal without changing shares or physically transferring fractions. Release source escrow and consume destination reservation. Decrease Working/Exit, update Bitmap and exact liabilities atomically. No recursive destination settlement, Asset Yield, taker fee or treasury transfer. Emit terminal allocation and close target TermPosition PDA; reclaimed lamports go to closing signer. A non-cursor Close can close at most one cursor PDA plus target PDA.
 
 ---
 
 # 18. swap instruction
 
-Immediate Swap:
-
-```text
-compute Quote Principal
-compute fixed 1% fee
-compute provider Quote
-
-add active Quote gain
-decrease available_supply
-update active P / scale / generation
-```
-
-Transfer:
-
-```text
-Asset Vault → taker
-taker full Quote Principal → this Tick's Quote Proceeds Vault
-    provider net Quote → provider proceeds reserve
-    Quote fee → surplus in the same vault
-```
-
-Exit is untouched.
+Inputs: Tick, gross raw Asset, max Quote in, min net Asset out, deadline, optional referrer. Perform one source settlement step. Quote is ceiled; taker receives gross Asset minus 0.1% raw fee. Allocate exact Regular/Linked principal and Quote using canonical §18, apply respective Maker fees, fund/deplete Regular, redirect net Linked Quote to counterpart and check capacity. Pull full raw Quote, transfer net raw Asset, decrease source Available, update both bitmaps and liabilities. No TermPosition PDA, share mint or recursive counterpart settlement.
 
 ---
 
 # 19. collect instruction
 
-One settlement step.
-
-Synchronize active and Exit snapshots.
-
-Transfer:
-
-```text
-Asset Vault:
-    time-weighted collectible active Yield
-    Exit Asset principal (fully collectible)
-    time-weighted collectible Exit Yield
-
-Quote Proceeds Vault:
-    active Quote
-    Exit Quote
-```
-
-```text
-elapsed = min(Clock.unix_timestamp - timestamp, duration_days * SECONDS_PER_DAY)
-active_yield_out = floor(owed_active_yield_asset * elapsed / duration_seconds)
-exit_yield_out = floor(owed_exit_yield_asset * elapsed / duration_seconds)
-```
-
-Clear only paid Yield; retain the remainder. Clear fully paid Exit Asset and Quote claims. Reset `timestamp = Clock.unix_timestamp` on every successful Collect, including zero-value calls. Repeated Collect at the same timestamp MUST NOT release additional Yield.
-
-No fee.
-
-Principal snapshots remain active if unresolved principal remains.
+Perform mandatory settlement step(s), synchronize the applicable accounts, calculate eligible Yield using the shared vesting clock and unconditional credits. Regular collects directional claims; Linked collects both legs, combining eligible same-token claims, including opposite-leg Exit Quote. Floor whole raw outputs, deduct exactly from corresponding reserves/claims, retain remaining fractional and unvested claims. Reset applicable timestamp, even if payout is zero. No Collect fee. Return actual outputs in input Tick orientation and retain discoverable positions until all ownership and economic claims resolve.
 
 ---
 
 # 20. Scale transition mechanics
 
-When a non-empty depletion would push P below the safe precision threshold:
-
-1. persist the scale being left;
-2. multiply the P numerator by `SCALE_FACTOR`;
-3. increment scale;
-4. repeat if required;
-5. new current-scale sums start at zero.
-
-A single instruction may cross multiple scales.
-
-The number of scale transitions per action MUST be bounded by canonical arithmetic limits.
-
-The payer for new ScaleState PDAs receives no rights.
-
-The SDK preview MUST surface any additional rent/account creation cost.
+Use canonical Product-Sum recurrence, P range, exact scale normalization, full-depletion generation reset and bounded Horner historical gain evaluation (`protocol.md` §§5, 8–11). Persist leaving scale accounts, finalize historical generation metadata only on actual full depletion. Skipped scales have zero sums. The payer of ScaleState/Generation metadata accounts receives no protocol rights. Linked Yield uses constant-Product Sum with share checkpoint and remainder, no scale history. Use the same wide funding primitive for both ownership models.
 
 ---
 
 # 21. Provider synchronization account bundle
 
-Provider sync remains bounded.
+The program derives every expected PDA, validates owner, discriminator, Tick, domain, generation, scale and uniqueness, and rejects omitted or substituted required accounts. Current-scale sums come from Tick; finalized historical scales come from the respective ScaleState PDAs. Skipped scales are zero only after validating their canonical account keys/state.
 
-The client supplies canonical historical scale states required by the provider snapshot.
+| State | Historical ScaleState PDAs per scalar account | Generation metadata |
+| --- | ---: | ---: |
+| Current generation | up to 19 (up to 18 if the current scale is within the window) | 0 |
+| Finalized historical generation | up to 19 | 1 |
 
-The program derives every expected PDA and rejects:
-
-```text
-substitution
-wrong generation
-wrong scale
-wrong order
-extra non-canonical protocol state
-```
-
-No provider enumeration.
-
-No generation walk.
-
-The maximum historical scale bundle is a protocol constant shared with EVM and SDK.
-
-Provider gains MUST use the exact bounded cross-scale recurrence from `spec/protocol.md` §9.
-
-The Solana implementation MUST preserve the same exact remainder across scales, then carry independent X36 sub-raw gain fractions across provider checkpoints for Active Yield/Quote and Exit Asset/Yield/Quote. Do not mix fractions with different snapshot denominators. Match the EVM/reference SDK integer result and the canonical `N / 1e36` raw-unit checkpoint dust bound in `spec/protocol.md` §9.
-
-The program MUST retain a positive `principal_x36` snapshot even when `floor(principal_x36 / PRINCIPAL_PRECISION) == 0`.
-
-
-ProviderPosition discovery / filtering MUST keep a provider Tick visible while any of:
-
-```text
-active principal_x36 > 0
-Exit principal_x36 > 0
-any owed_* > 0
-unsynchronized historical gain exists
-any fractional_gain_x36[i] > 0
-```
-
-A zero whole-raw preview MUST NOT make the position disappear.
-
-Worst-case historical synchronization bundle per provider domain:
-
-| State | ScaleState PDAs | Generation metadata |
-|---|---:|---:|
-| Current generation, maximum span | up to 8 historical ScaleState PDAs; current scale lives in Tick | 0 |
-| Finalized historical generation, maximum span | up to 9 ScaleState PDAs (`k .. k+8`) | 1 |
-
-Across Active + Exit, a stale provider may therefore require up to **18 ScaleState PDAs + 2 Generation metadata PDAs**, in addition to Tick, ProviderPosition, vault/token accounts, and any settlement accounts.
-
-The SDK MUST derive this list canonically, preview any rent/account-creation requirement, and use versioned transactions / address lookup tables where needed by transaction-size constraints. Clients MUST NOT guess or truncate the account bundle.
+Regular has two scalar accounts (Active and Exit); Linked has two directional Exit scalar accounts and two current Yield checkpoints. A stale provider can therefore require up to 38 historical ScaleState accounts and two generation metadata accounts, in addition to provider, Tick, counterpart, vault and settlement accounts. The program MUST remain bounded and the SDK derive the exact bundle. Preview rent/account creation, transaction size and compute budget; use versioned transactions/ALTs where necessary. Do not truncate mandatory history to fit account limits. Worst-case account/compute feasibility is an implementation acceptance requirement.
 
 ---
 
 # 22. Protocol-level settlement account bundle
 
-The one-position cursor model is enforced **inside the program**. It is not delegated to the official UI or SDK.
-
-`settle` itself requires a transaction caller / settlement signer so a mature PDA can return its reclaimed lamports to that signer.
-
-Every economic instruction touching a Tick MUST execute the canonical `settle_one` path before its own economics, except that a Repay/Close whose target sequence equals `settle_cursor` resolves that target directly as its single cursor step.
-
-The caller MUST provide the canonical cursor candidate and any accounts required to settle that candidate. The program derives and validates the expected PDA. Omitting or substituting the required settlement accounts MUST fail the instruction rather than bypass settlement.
-
-The expected cursor PDA is deterministic:
+`settle` requires the caller/settlement signer and canonical cursor candidate accounts. For every Regular provider action, Use and Swap, validate the expected source cursor PDA; for Linked provider actions validate both cursors in direction-0 then direction-1 order. Include all required counterpart, historical-scale creation, vault/authority, liability and Bitmap accounts for any mature cursor Close and its possible redirection.
 
 ```text
-["position", tick, settle_cursor_le]
+cursor == next_position_seq → no-op
+expected cursor PDA already closed → cursor++ and stop
+valid ACTIVE cursor PDA not mature → no-op
+valid ACTIVE cursor PDA mature → Close + close PDA + cursor++
 ```
 
-For one settlement step:
-
-```text
-settle_cursor == next_position_seq
-→ queue empty
-→ no-op
-
-expected cursor PDA has no valid ACTIVE TermPosition
-and settle_cursor < next_position_seq
-→ sequence was already resolved / PDA closed
-→ settle_cursor += 1
-→ stop
-
-valid ACTIVE cursor PDA, not mature
-→ no-op
-→ stop
-
-valid ACTIVE cursor PDA, mature
-→ canonical Close
-→ close cursor PDA
-→ reclaimed lamports → transaction caller
-→ settle_cursor += 1
-→ stop
-```
-
-A non-program-owned / uninitialized account at the exact expected cursor PDA is never treated as an ACTIVE position. The program MUST still validate that the supplied account key is exactly the PDA derived from the current Tick and cursor sequence. A wrong or omitted account is an error.
-
-For a mature cursor Close, the transaction includes as required:
-
-```text
-cursor TermPosition PDA
-caller / settlement signer
-Quote Escrow Vault
-Quote Proceeds Vault
-
-any ActiveScaleState required by scale transition
-any ExitScaleState required by scale transition
-
-ActiveGeneration metadata if active reaches zero
-ExitGeneration metadata if Exit reaches zero
-```
-
-For Repay/Close targeting a different position, the instruction additionally includes the target TermPosition and its action-specific accounts. The cursor candidate MAY alias the target when the target sequence equals `settle_cursor`; the implementation must validate this without requiring a second independent position state.
-
-The bundle is canonical and simulation-derived. If state changes make a different bundle necessary before inclusion, the transaction MUST fail and be rebuilt.
-
-Complexity is protocol-bounded:
-
-```text
-at most one cursor sequence per settle_one
-at most one requested Repay/Close target
-no cursor scan
-no provider loop
-no generation walk
-bounded historical scale bundle
-O(1) with protocol-fixed bounds
-```
-
-A client MAY compose additional explicit `settle` instructions in the same transaction, but each instruction independently processes at most one cursor sequence.
+Wrong or omitted canonical cursor/account bundles fail rather than bypass settlement. Direct Repay/Close targeting the cursor resolves it directly; otherwise attempt one cursor step then resolve target. If a changed cursor makes the supplied bundle stale, rebuild and retry with user bounds intact. No recursive settlement of a redirection destination. Every cursor step remains bounded O(1); account derivation and settlement are enforced by program rather than relying on client goodwill.
 
 ---
 
-# 23. Fixed fees
+# 23. Fixed fees and Flash
 
-```text
-Swap  → floor(Quote Principal × 1%)
-Close → frozen floor(Quote Principal × 1%)
-Repay → floor(gross Asset Yield × 1%)
-```
+Use the canonical fee table and raw-unit downward rounding:
 
-Principal is fee-free.
+| Activity | Fee |
+| --- | ---: |
+| Repay Yield | 1% |
+| Swap taker (Asset) | 0.1% |
+| Regular Swap/Close and Exit Close (Quote) | 0.1% |
+| Linked Swap/Close (Quote) | 0.01% |
+| Flash | 0.01% |
 
-Collect is fee-free. Surplus is derived and collected **per Tick and denomination**, not from a global multi-Tick vault: Asset surplus remains in that Tick's Asset Vault, Quote surplus in its Quote Proceeds Vault. `collect_protocol_fees(tick, denomination)` pays only the immutable recipient and cannot drain provider reserves. Collection failure affects only that call.
+No frozen Close fee, fee split or keeper token reward. Collect is fee-free; surplus remains outside user reserves and is collectible only to immutable FEE_TO. Storage rent recovery is separate.
+
+Flash target semantics: borrow whole raw tokens from backed custody and repay exact amount plus floored fee within one atomic transaction. Use a Solana-native atomic instruction/composition design with authenticated start/finish and guaranteed end-of-transaction repayment; reject unsupported invocation paths, omitted finish, mismatched token/borrower, nested Flash and fee collection while credit is active. Only the borrowed mint receives temporary credit up to borrowed amount; all other custody remains backed and final repayment restores strict backing. No persistent debt. EVM callbacks are not a Solana ABI requirement; prove the actual instruction/account composition and runtime reentrancy rules before exposing Flash.
 
 ---
 
 # 24. Cross-chain parity
 
-For equivalent representable inputs, EVM and Solana MUST match:
-
-```text
-Pair/direction semantics
-Tick price
-Quote Principal
-Yield quote
-elapsed Yield
-fees
-
-P updates
-scale transitions
-gain sums
-provider compounded principal
-provider realized gains
-Yield vesting / Withdraw Unvested Yield / protocol fees
-Withdraw min-immediate-Asset and deadline semantics
-per-Tick protocol-fee amounts, vault surplus and user backing, aggregated to equivalent per-mint economics
-
-Exit split
-maturity
-settlement economics
-active-only TermPosition lifecycle
-one-sequence bounded cursor progression
-```
-
-Publish shared raw-unit golden vectors for directional price ticks, X36 withdrawal Unvested Yield reclassification, vesting, Exit resolution and final reserve conservation.
-
-
-
-Storage recovery is chain-native rather than numerically identical: EVM deletes resolved storage under EVM gas semantics; Solana closes the resolved PDA and transfers its lamports according to §9 / §§16–17. This difference MUST NOT alter canonical token economics.
+Canonical integer results MUST match for mutually supported amounts and states: Pair configuration/directional pricing (identity encoding is chain-native), utilization and Yield, Quote rounding, ownership and share mint/burn, scalar P/sums, Linked checkpoints, X36 principal and claim allocation, fees, Exit priority, vesting, custody and settlement timing. No provider iteration or indexer dependency. Account rent, PDA encoding, storage limits and physical layout are chain-native; they do not alter token economics. Expose active provider references and active Use accounts without requiring resolved history retention. Emit events sufficient for canonical history, including ownership mode and detailed settlement allocation.
 
 ---
 
 # 25. Required Solana tests
 
-Mirror EVM plus:
+In addition to the canonical reference vectors and protocol adversarial tests:
 
-```text
-PDA canonicalization
-ScaleState creation
-Generation metadata creation
+- PDA canonicalization, sorted Pair configuration and aligned/counterpart Tick identity; invalid account substitution/ownership/mint/token program rejection.
+- Bitmap leaf/summary updates, fractional redirection and aggregate per-mint vault solvency.
+- Regular and Linked single/mixed ownership, directional minting, full/partial burn, checkpoint remainder, empty-pool reopening, and shared Exit snapshots with independent clocks.
+- Wide arithmetic parity, scale jumps, stale scale/generation account bundles, skipped scales, funded dust, compute/account limits and transaction size.
+- Use admission bounds, escrow reservation, zero Yield rejection, maturity, Swap/Repay/Close allocation, actual domain fees and exact token transfers.
+- TermPosition stays ACTIVE after partial Repay. Full Repay refunds the stored rent payer. Close and automatic Close recover lamports to the caller. Rent recovery is independent of token settlement.
+- Wrong/omitted cursor PDA rejected; removed cursor advances once; canonical two-Tick order; no recursive destination settlement.
+- SPL/Token-2022 rejection matrix, immutable treasury validation, fee collection isolated from ordinary actions, vault deficits and underpayment rejection.
+- Fractional Max withdrawal, funded claims with zero Active ownership, vesting reset, cooldown, exact combined payouts.
+- Flash atomic repayment, mint-scoped temporary credit, nesting, unsupported invocation paths, failure rollback, strict final backing.
 
-multi-scale jump account bundle
-
-missing historical scale account rejection
-wrong scale/gen PDA rejection
-
-fixed-size ProviderPosition filters
-
-Token-2022 rejection matrix
-
-exact vault solvency
-
-transaction composition
-
-cross-chain Product-Sum vectors restricted to Solana-representable token amounts for executable parity cases
-Use rejects zero full-term Yield before PDA creation/token mutation
-Withdraw rejects x == 0 after whole-raw min calculation
-Product-Sum rounding remainder cannot affect Withdraw Unvested Yield accounting
-one provider timestamp per Tick; Supply and Collect reset it
-same-timestamp Withdraw rejection
-partial/full-term Collect and repeat Collect at same timestamp
-partial/full Withdraw Yield release and Unvested Yield retained as Asset surplus
-Active entirely Working, Unvested Yield -> Asset surplus
-repeated partial Withdraw cannot reclaim Unvested Yield through residual Active
-historical Yield collectible after Swap/Close and generation rollover
-cross-chain vesting/Unvested Yield/rounding golden vectors
-Withdraw Unvested Yield leaves Active Yield sums and all provider timestamps unchanged
-Withdraw Unvested Yield accounting with fractional principal and Product-Sum rounding remainder
-complete pool cleanup independently reconciles provider gains, precision dust, Tick reserves, fees and vault balances
-independently calculated vesting/Unvested Yield timestamps and reserve reference state; never reuse contract outputs as expected values
-both direction price ticks with decimal-adjusted reciprocal vectors; out-of-order Repay/Close and cursor terminal skips
-passive provider across 9+ scale transitions
-1-raw + 1-raw fractional-principal preservation
-sub-raw provider snapshot retention
-Max Withdraw preserves positive sub-raw principal_x36
-fractional-only ProviderPosition stays discoverable and can combine carry with later gains
-Withdraw minimum-immediate-output and deadline front-run protection
-Close moves full escrowed Quote Principal into Quote Proceeds including accrued fee
-blocked FEE_TO ATA causes fee-claim failure only, never settlement failure
-multiple Ticks with the same mint retain independent fully backed user reserves and collectible surplus
-Asset/Quote Proceeds donations and positive surplus collected only to FEE_TO
-vault deficits and recipient-underpaying transfers revert without spending user reserves
-
-TermPosition PDA exists only while ACTIVE
-Repay closes target PDA and refunds lamports to stored rent_payer
-Close closes target PDA and sends lamports to closing caller
-automatic mature cursor Close sends PDA lamports to outer instruction caller
-PDA rent recovery never changes token fee/provider accounting
-position sequences never reused
-
-protocol-level settle_one cannot be bypassed by direct instruction caller
-wrong / omitted cursor PDA rejected
-closed cursor PDA advances settle_cursor exactly once and stops
-many closed cursor gaps are never scanned in one instruction
-ACTIVE non-mature cursor remains blocking
-cursor-target Repay resolves directly and advances once
-cursor-target Close resolves directly and advances once
-non-cursor Repay executes exactly one settle_one then target Repay
-non-cursor Close executes exactly one settle_one then target Close
-worst-case non-cursor Repay/Close touches at most one cursor target plus one requested target
-all economic instructions remain bounded O(1)
-```
-
-There is no upgrade authority in the final production deployment.
+Run independent economic differential and invariant tests. Verify worst-case program resource limits and immutable deployment configuration before production acceptance.

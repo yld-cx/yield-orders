@@ -1,3 +1,4 @@
+import { UNIT } from "@yld-cx/sdk";
 import { describe, it, expect } from "vitest";
 import { encodeAbiParameters, keccak256 } from "viem";
 import {
@@ -69,15 +70,17 @@ describe("protocol price and Tick identity", () => {
     for (const availableSupply of [1n, 1000000n, 10n ** 30n]) {
       expect(
         marginalYieldPercent({
-          availableSupply,
-          activeWorking: 0n,
+          availableX36: availableSupply * UNIT,
+          workingSupply: 0n,
+          exitWorkingX36: 0n,
           durationDays: 7n,
         }),
       ).toBe("0.07");
       expect(
         marginalYieldPercent({
-          availableSupply,
-          activeWorking: 0n,
+          availableX36: availableSupply * UNIT,
+          workingSupply: 0n,
+          exitWorkingX36: 0n,
           durationDays: 30n,
         }),
       ).toBe("0.3");
@@ -85,15 +88,17 @@ describe("protocol price and Tick identity", () => {
     // At 50% utilization: 7 * (1 + 99 * 0.5^3) / 100 = 0.93625%.
     expect(
       marginalYieldPercent({
-        availableSupply: 500n,
-        activeWorking: 500n,
+        availableX36: 500n * UNIT,
+        workingSupply: 500n,
+        exitWorkingX36: 0n,
         durationDays: 7n,
       }),
     ).toBe("0.9362");
     expect(
       marginalYieldPercent({
-        availableSupply: 0n,
-        activeWorking: 500n,
+        availableX36: 0n * UNIT,
+        workingSupply: 500n,
+        exitWorkingX36: 0n,
         durationDays: 7n,
       }),
     ).toBeUndefined();
@@ -107,24 +112,19 @@ describe("protocol price and Tick identity", () => {
     expect(() => priceAtTick(887273)).toThrow();
   });
   it("computes ABI-encoded nonsequential IDs with the canonical widths", () => {
-    const args = [42n, 1, -196000, 7n] as const;
+    const args = [42n, 1, -196000] as const;
     expect(tickIdFor(...args)).toBe(
       BigInt(
         keccak256(
           encodeAbiParameters(
-            [
-              { type: "uint256" },
-              { type: "uint8" },
-              { type: "int32" },
-              { type: "uint64" },
-            ],
+            [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }],
             args,
           ),
         ),
       ),
     );
-    expect(tickIdFor(42n, 1, -196000, 7)).not.toBe(
-      tickIdFor(42n, 1, -195000, 7) + 1n,
+    expect(tickIdFor(42n, 1, -196000)).not.toBe(
+      tickIdFor(42n, 1, -195000) + 1n,
     );
     expect(
       pairIdFor(
@@ -159,12 +159,24 @@ describe("protocol price and Tick identity", () => {
     ]);
     expect(new Set(ticks.map((t) => t.id)).size).toBe(ticks.length);
     expect(DURATIONS).toEqual([Duration.Weekly]);
-    const monthly = tickCandidates(42n, -196000, 1000, 1, Duration.Monthly);
+    const monthlyPair = pairIdFor(
+      "0x0000000000000000000000000000000000000001",
+      "0x0000000000000000000000000000000000000002",
+      100,
+      Duration.Monthly,
+    );
+    const monthly = tickCandidates(
+      monthlyPair,
+      -196000,
+      1000,
+      1,
+      Duration.Monthly,
+    );
     expect(monthly).toHaveLength(ticks.length);
     for (const tick of monthly) {
       expect(tick.durationDays).toBe(Duration.Monthly);
       expect(tick.id).toBe(
-        tickIdFor(42n, tick.direction, tick.priceTick, Duration.Monthly),
+        tickIdFor(monthlyPair, tick.direction, tick.priceTick),
       );
       expect(ticks.some((weekly) => weekly.id === tick.id)).toBe(false);
     }
@@ -178,7 +190,7 @@ describe("protocol price and Tick identity", () => {
     expect(() => candidateLevels(0, 0)).toThrow();
     expect(() => candidateLevels(1, 1000)).toThrow();
     expect(() => candidateLevels(0, 1000, 129)).toThrow();
-    expect(() => tickIdFor(1n, 0, 0, 0)).toThrow();
+    expect(() => tickIdFor(1n, 0, 1)).toThrow();
   });
   it("converts token amounts without floating point or silently rounding", () => {
     expect(tokenAmount("1.000001", 6)).toBe(1000001n);

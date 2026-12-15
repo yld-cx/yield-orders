@@ -1,8 +1,9 @@
 import "dotenv/config";
 import hardhatToolboxViemPlugin from "@nomicfoundation/hardhat-toolbox-viem";
 import { configVariable, defineConfig } from "hardhat/config";
+import deployment from "./deployments/config.json" with { type: "json" };
 
-export const PROTOCOL_VERSION = "0.4" as const;
+export const PROTOCOL_VERSION = deployment.version;
 export const SALT_NAMESPACE = `yld.cx-v${PROTOCOL_VERSION}` as const;
 export const SOLC_VERSION = "0.8.38" as const;
 export const SOLC_SETTINGS = { evmVersion: "cancun", optimizer: { enabled: true, runs: 200 }, viaIR: true } as const;
@@ -17,6 +18,7 @@ export const YLD_DEPLOYER = configVariable("YLD_DEPLOYER");
 export const YLD_NETWORK = process.env.YLD_NETWORK;
 export const YLD_CHECK_ONLY = process.env.YLD_CHECK_ONLY === "true";
 export const ETHERSCAN_API_KEY = configVariable("ETHERSCAN_API_KEY");
+const deploymentAccounts = YLD_CHECK_ONLY ? [] : [YLD_DEPLOYER];
 
 export default defineConfig({
   plugins: [hardhatToolboxViemPlugin],
@@ -55,21 +57,21 @@ export default defineConfig({
       chainType: "l1",
       chainId: 1,
       url: ETHEREUM_RPC_URL,
-      accounts: [YLD_DEPLOYER],
+      accounts: deploymentAccounts,
     },
     base: {
       type: "http",
       chainType: "op",
       chainId: 8453,
       url: BASE_RPC_URL,
-      accounts: [YLD_DEPLOYER],
+      accounts: deploymentAccounts,
     },
     robinhood: {
       type: "http",
       chainType: "generic",
       chainId: 4663,
       url: ROBINHOOD_RPC_URL,
-      accounts: [YLD_DEPLOYER],
+      accounts: deploymentAccounts,
     },
     ethereumFork: {
       type: "edr-simulated",

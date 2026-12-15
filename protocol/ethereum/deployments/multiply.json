@@ -1,22 +1,33 @@
 {
+  "address": "0xC299B2A2b276B48A4EB4CD58a64FD7869F0Ff39b",
+  "deployer": "0x0A729596Ed76F99009583000222226E8766bEd42",
+  "rawSalt": "0x0A729596Ed76F99009583000222226E8766bEd4200596c644d756c7469706c79",
+  "guardedSalt": "0xc63f06d65c7e71d5070dbf991b0e35df507659796effe5cda3b314c2a42864a9",
+  "creationCodeHash": "0xd28902c29449a9f9af5b5a15894a39b1796822942ade264f33556de767d2d661",
   "chains": {
     "1": {
       "usdToken": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
       "usdSymbol": "USDC",
-      "multiply": null,
-      "codeHash": null
+      "morpho": "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
+      "runtimeCodeHash": "0x2e966fd79fd4dfc51d3e5a66f085a0982ba2ab947f21d5465a94695108418d7d",
+      "initCodeHash": "0xf28f174640ee713f87fd318c793db4e3c5f679e14894ac284889a43584fe51a4",
+      "deploymentBlock": null
     },
     "4663": {
       "usdToken": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
       "usdSymbol": "USDG",
-      "multiply": null,
-      "codeHash": null
+      "morpho": "0x9D53d5E3bd5E8d4Cbfa6DB1ca238AEA02E651010",
+      "runtimeCodeHash": "0xa5302fd2a44a6ca570e9cc73b570036b045af93c7149d31cfdcbe9ce4cd5e80f",
+      "initCodeHash": "0xa399b383cf38691bd5def15e87bf99941cb8c8645b5464f4b4e6a4d7219967da",
+      "deploymentBlock": null
     },
     "8453": {
       "usdToken": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
       "usdSymbol": "USDC",
-      "multiply": "0xdd38fdec9ba5c33c49ebff6602b43b75f743e07a",
-      "codeHash": "0x344fdde9b98b7a03cb60cdba17d6c62f7844fed407d2f7b1cf36280768290842"
+      "morpho": "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
+      "runtimeCodeHash": "0x1318db65ed091404ebe241830ecf324edf4e39094d646d65346203c566200139",
+      "initCodeHash": "0x3b55ea939bd0f78fdecd9ea678d8215d95384d2e5f7144ca456386f556dc592f",
+      "deploymentBlock": 70682039
     }
   }
 }

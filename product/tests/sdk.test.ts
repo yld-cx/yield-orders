@@ -1,6 +1,8 @@
+import { providerFixture } from "./fixtures/protocol";
 import { describe, it, expect, vi } from "vitest";
 import {
   BaseError,
+  decodeFunctionData,
   ContractFunctionRevertedError,
   TransactionReceiptNotFoundError,
   keccak256,
@@ -9,18 +11,14 @@ import {
 } from "viem";
 import {
   EthereumClient,
+  flashData,
+  flashFee,
   actionData,
   protocolAbi,
-  tickCandidates,
   Q128,
   type Preview,
 } from "@yld-cx/sdk/ethereum";
-import {
-  DISCOVERY_DEFAULTS,
-  DISCOVERY_BATCH_SIZE,
-  MAX_DISCOVERY_RADIUS,
-  type EconomicAction,
-} from "@yld-cx/sdk";
+import { type EconomicAction } from "@yld-cx/sdk";
 const address = "0x0000000000000000000000000000000000000001";
 const owner = "0x0000000000000000000000000000000000000002";
 const state = {
@@ -29,22 +27,38 @@ const state = {
   durationDays: 7n,
   priceX128: Q128,
   availableSupply: 1n,
+  availableX36: 1n * 10n ** 36n,
+  pairId: 1n,
+  direction: 0,
+  priceTick: 0,
+  linkedPrincipalX36: 0n,
+  totalShares: 0n,
   workingSupply: 0n,
-  exitWorking: 0n,
-  activeWorking: 0n,
-  activePrincipal: 1n,
+  exitWorkingX36: 0n * 10n ** 36n,
+  regularPrincipalX36: 1n * 10n ** 36n,
   settleCursor: 0n,
 };
 function client(methods: object) {
-  return new EthereumClient(methods as PublicClient, "eip155:8453", {
-    address,
-    runtimeCodeHash: keccak256("0x1234"),
-  });
+  return new EthereumClient(
+    {
+      readContract: async ({ functionName }: { functionName: string }) =>
+        functionName === "getTicks"
+          ? [[], 0, false]
+          : [address, owner, 100, 7n, true, 0n],
+      ...methods,
+    } as unknown as PublicClient,
+    "eip155:8453",
+    {
+      address,
+      runtimeCodeHash: keccak256("0x1234"),
+    },
+  );
 }
 describe("balance requirements and approval caps", () => {
   const repay: EconomicAction = {
     kind: "repay",
     positionId: 1n,
+    amount: 1000n,
     maxYieldAsset: 100n,
   };
   const swap: EconomicAction = {
@@ -52,6 +66,7 @@ describe("balance requirements and approval caps", () => {
     tickId: 42n,
     amount: 1000n,
     maxQuoteIn: 1005n,
+    minAssetOut: 999n,
     deadline: 300n,
   };
   function setup(balance: bigint, allowance = 0n, timestamp = 110n) {
@@ -62,10 +77,14 @@ describe("balance requirements and approval caps", () => {
           return {
             tickId: 42n,
             assetAmount: 1000n,
+            originalAssetAmount: 1000n,
+            remainingYieldAsset: timestamp > 100n ? timestamp - 100n : 1n,
             fullTermYieldAsset: 100n,
             openedAt: 100n,
             maturity: 200n,
           };
+        if (functionName === "previewSwap")
+          return [{ quoteIn: 1000n, assetOut: 999n }, false];
         if (functionName === "quoteUse") return [1000n, 100n];
         if (functionName === "balanceOf") return balance;
         if (functionName === "allowance") return allowance;
@@ -265,10 +284,22 @@ describe("direct reads and write safety", () => {
       });
       const sdk = client(methods);
       const preview: Preview = {
-        action: { kind: "createPair", tokenA: address, tokenB: owner },
+        action: {
+          kind: "createPair",
+          tokenA: address,
+          tokenB: owner,
+          stepTicks: 100,
+          durationDays: 7,
+        },
         plan: {
           calls: [
-            actionData({ kind: "createPair", tokenA: address, tokenB: owner }),
+            actionData({
+              kind: "createPair",
+              tokenA: address,
+              tokenB: owner,
+              stepTicks: 100,
+              durationDays: 7,
+            }),
           ],
         },
         account: owner,
@@ -316,156 +347,66 @@ describe("direct reads and write safety", () => {
       }).verifyDeployment(),
     ).resolves.toBeUndefined();
   });
-  it("reads an exact ten-level window on one side without a 30D scan", async () => {
+  it("reads an explicit grid with no executable liquidity at one block", async () => {
     const multicall = vi.fn(async ({ contracts }) =>
       contracts.map(() => ({ status: "success", result: state })),
     );
-    const sdk = client({ multicall });
-    const canonicalTicks = Array.from(
-      { length: 10 },
-      (_, i) => -196500 + i * 100,
-    );
-    const result = await sdk.discover(42n, {
-      canonicalTicks,
-      stepTicks: 100,
-      duration: 7,
+    const result = await client({ multicall }).discover(42n, {
+      canonicalTicks: [0, 100],
+      includeEmpty: true,
       direction: 1,
       blockNumber: 123n,
     });
-    expect(result.reads).toHaveLength(10);
-    expect(
-      result.reads.every(
-        (r) => r.identity.direction === 1 && r.identity.durationDays === 7,
-      ),
-    ).toBe(true);
-    expect(result.reads.map((r) => -r.identity.priceTick)).toEqual(
-      canonicalTicks,
-    );
-    expect(multicall).toHaveBeenCalledTimes(1);
-    await expect(sdk.discover(42n, { canonicalTicks: [0, 0] })).rejects.toThrow(
-      "Invalid discovery window",
-    );
-    await expect(
-      sdk.discover(42n, {
-        canonicalTicks: Array.from({ length: 258 }, (_, i) => i),
-      }),
-    ).rejects.toThrow("Invalid discovery window");
-  });
-  it("keeps successful reads and distinguishes NotFound from failed RPC reads", async () => {
-    const { encodeErrorResult } = await import("viem");
-    const missing = new BaseError("revert", {
-      cause: new ContractFunctionRevertedError({
-        abi: protocolAbi,
-        data: encodeErrorResult({ abi: protocolAbi, errorName: "NotFound" }),
-        functionName: "getTick",
-      }),
-    });
-    const sdk = client({
-      getBlockNumber: async () => 12n,
-      multicall: async () => [
-        { status: "success", result: state },
-        { status: "failure", error: missing },
-        { status: "failure", error: new Error("RPC timeout") },
-        { status: "success", result: state },
-      ],
-    });
-    const result = await sdk.discover(42n, { canonicalTicks: [0, 100] });
-    expect(result.reads.map((r) => r.status)).toEqual([
-      "exists",
-      "missing",
-      "failed",
-      "exists",
+    expect(result.reads.map((read) => read.identity.priceTick)).toEqual([
+      -0, -100,
     ]);
-    expect(result.complete).toBe(false);
-    expect(sdk.knownTicks.size).toBe(2);
+    expect(multicall).toHaveBeenCalledWith(
+      expect.objectContaining({ blockNumber: 123n }),
+    );
   });
-  it("bounds multicall batches and does not stop at empty levels", async () => {
-    const multicall = vi.fn(async ({ contracts }: { contracts: unknown[] }) =>
+
+  it("paginates occupied bitmap levels from Lens with a pinned inclusive cursor", async () => {
+    const readContract = vi.fn(async ({ functionName, args }) =>
+      functionName === "pairs"
+        ? [address, owner, 100, 7n, true, 0n]
+        : args[2] < 100
+          ? [[{ priceTick: -100 }], 100, true]
+          : [[{ priceTick: 100 }], 0, false],
+    );
+    const multicall = vi.fn(async ({ contracts }) =>
       contracts.map(() => ({ status: "success", result: state })),
     );
-    const sdk = client({ getBlockNumber: async () => 12n, multicall });
-    const result = await sdk.discover(42n);
-    expect(
-      multicall.mock.calls.every(
-        ([call]) => call.contracts.length <= DISCOVERY_BATCH_SIZE,
-      ),
-    ).toBe(true);
-    expect(result.radius).toBe(DISCOVERY_DEFAULTS.radius);
-    expect(result.reads).toHaveLength(tickCandidates(42n).length);
-    expect(result.reads.every((read) => read.identity.durationDays === 7)).toBe(
-      true,
-    );
-  });
-  it("stops scheduling discovery batches after cancellation", async () => {
-    const controller = new AbortController();
-    const multicall = vi.fn(async ({ contracts }: { contracts: unknown[] }) => {
-      controller.abort();
-      return contracts.map(() => ({ status: "success", result: state }));
+    const result = await client({ readContract, multicall }).discover(42n, {
+      direction: 0,
+      blockNumber: 123n,
     });
-    const sdk = client({ multicall });
+    expect(result.reads.map((read) => read.identity.priceTick)).toEqual([
+      -100, 100,
+    ]);
+    expect(
+      readContract.mock.calls
+        .filter(([read]) => read.functionName === "getTicks")
+        .map(([read]) => read.args[2]),
+    ).toEqual([-887272, 100]);
+  });
+
+  it("stops a bitmap scan after cancellation", async () => {
+    const controller = new AbortController();
+    const readContract = vi.fn(async ({ functionName }) => {
+      if (functionName === "pairs") return [address, owner, 100, 7n, true, 0n];
+      controller.abort();
+      return [[{ priceTick: -100 }], 100, true];
+    });
     await expect(
-      sdk.discover(42n, {
-        blockNumber: 12n,
-        radius: MAX_DISCOVERY_RADIUS,
-        direction: 1,
+      client({ readContract }).discover(42n, {
+        direction: 0,
+        blockNumber: 123n,
         signal: controller.signal,
       }),
-    ).rejects.toMatchObject({ name: "AbortError" });
-    expect(multicall).toHaveBeenCalledTimes(1);
-    expect(multicall.mock.calls[0][0].contracts).toHaveLength(
-      DISCOVERY_BATCH_SIZE,
-    );
+    ).rejects.toThrow();
+    expect(readContract).toHaveBeenCalledTimes(2);
   });
-  it.each([7, 30] as const)(
-    "discovers only the selected %sD duration",
-    async (duration) => {
-      const multicall = vi.fn(
-        async ({ contracts }: { contracts: { args: readonly [bigint] }[] }) =>
-          contracts.map(() => ({ status: "success", result: state })),
-      );
-      const sdk = client({ getBlockNumber: async () => 12n, multicall });
-      const expected = tickCandidates(
-        42n,
-        undefined,
-        undefined,
-        undefined,
-        duration,
-      );
-      const result = await sdk.discover(42n, { duration });
-      expect(result.reads.map((read) => read.identity)).toEqual(expected);
-      expect(
-        multicall.mock.calls.flatMap(([call]) =>
-          call.contracts.map((contract) => contract.args[0]),
-        ),
-      ).toEqual(expected.map((tick) => tick.id));
-      expect(expected).toHaveLength(tickCandidates(42n).length);
-    },
-  );
-  it.each([0, 1] as const)(
-    "discovers only direction %s at a shared block without another head read",
-    async (direction) => {
-      const getBlockNumber = vi.fn();
-      const multicall = vi.fn(
-        async ({ contracts }: { contracts: { args: readonly [bigint] }[] }) =>
-          contracts.map(() => ({ status: "success", result: state })),
-      );
-      const sdk = client({ getBlockNumber, multicall });
-      const result = await sdk.discover(42n, { direction, blockNumber: 123n });
-      const expected = tickCandidates(42n).filter(
-        (tick) => tick.direction === direction,
-      );
-      expect(result.reads.map((read) => read.identity)).toEqual(expected);
-      expect(result.reads).toHaveLength(tickCandidates(42n).length / 2);
-      expect(getBlockNumber).not.toHaveBeenCalled();
-      expect(
-        multicall.mock.calls.flatMap(([call]) =>
-          call.contracts.map((contract) => contract.args[0]),
-        ),
-      ).toEqual(expected.map((tick) => tick.id));
-      for (const [call] of multicall.mock.calls)
-        expect(call).toMatchObject({ blockNumber: 123n });
-    },
-  );
+
   it("pins portfolio reads, shares repeated ticks and retains a zero-raw supplier position", async () => {
     const blocks: bigint[] = [];
     const readContract = vi.fn(
@@ -477,11 +418,20 @@ describe("direct reads and write safety", () => {
         blockNumber: bigint;
       }) => {
         blocks.push(blockNumber);
-        if (functionName === "getEarnPositions") return [42n];
-        if (functionName === "getUsePositions") return [1n, 2n];
-        if (functionName === "getPosition") return { tickId: 42n };
-        if (functionName === "getEarnPosition")
-          return { activePrincipal: 0n, activePrincipalX36: 1n };
+        if (functionName === "getPortfolio")
+          return {
+            earn: [
+              {
+                provider: { tickId: 42n, linked: false },
+                position: providerFixture(0n, { principalX36: 1n }),
+              },
+            ],
+            terms: [
+              { positionId: 1n, position: { tickId: 42n } },
+              { positionId: 2n, position: { tickId: 42n } },
+            ],
+            hasMore: false,
+          };
         return state;
       },
     );
@@ -490,7 +440,7 @@ describe("direct reads and write safety", () => {
       readContract,
     }).portfolio(owner);
     expect(page.providers).toHaveLength(1);
-    expect(page.providers[0].position.activePrincipal).toBe(0n);
+    expect(page.providers[0].position.legs[0].principalX36).toBe(1n);
     expect(page.uses).toHaveLength(2);
     expect(
       readContract.mock.calls.filter(
@@ -510,4 +460,40 @@ describe("direct reads and write safety", () => {
       }).portfolio(owner),
     ).rejects.toThrow("RPC failed");
   });
+});
+
+it("quotes partial Repay against the original principal after an earlier repayment", async () => {
+  const sdk = client({
+    readContract: async ({ functionName }: { functionName: string }) =>
+      functionName === "getTick"
+        ? state
+        : {
+            tickId: 42n,
+            originalAssetAmount: 1_000n,
+            assetAmount: 400n,
+            fullTermYieldAsset: 100n,
+            openedAt: 100n,
+            maturity: 200n,
+            remainingYieldAsset: 20n,
+          },
+  });
+  const result = await sdk.requiredInput(
+    { kind: "repay", positionId: 1n, amount: 250n, maxYieldAsset: 15n },
+    { number: 42n, timestamp: 150n },
+  );
+  expect(result).toEqual({
+    token: address,
+    amount: 263n,
+    allowanceAmount: 265n,
+  });
+});
+
+it("encodes native Flash with opaque callback data and the canonical fee", () => {
+  const amount = 29_999n;
+  const data = flashData(address, amount, "0xa1b2");
+  expect(decodeFunctionData({ abi: protocolAbi, data })).toEqual({
+    functionName: "flash",
+    args: [address, amount, "0xa1b2"],
+  });
+  expect(flashFee(amount)).toBe(2n);
 });

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import {
   pairIdFor,
+  lensAbi,
   multiplyAbi,
   multiplyMarket,
   multiplyNetwork,
@@ -25,7 +26,7 @@ import {
 } from "viem";
 import { multiplyPath } from "../../lib/multiply-route";
 import { protocolAbi } from "../../packages/sdk/src/ethereum/abi";
-import { morphoDeployments } from "../../packages/sdk/src/ethereum/multiply.generated";
+import { multiplyDeployments } from "../../packages/sdk/src/ethereum/multiply.generated";
 import { tokenFixture } from "./token-fixtures";
 import { safeAbi, safeDeployment } from "@yld-cx/sdk/safe";
 import safeRuntime from "../fixtures/safe-runtime.json" with { type: "json" };
@@ -34,11 +35,14 @@ const weth = resolverChainConfig[8453].wrappedNative;
 const path = multiplyPath("base", weth);
 const usdc = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 const pairId = pairIdFor(weth, usdc);
-const pumpTick = tickIdFor(pairId, 1, 12_800, 7);
-const dumpTick = tickIdFor(pairId, 0, 12_800, 7);
+const pumpTick = tickIdFor(pairId, 1, 12_800);
+const dumpTick = tickIdFor(pairId, 0, 12_800);
 const tickPrice = priceAtTick(12_800);
 const dumpTickPrice = (4n * Q128) / 10n;
 const tickSelector = toFunctionSelector("getTick(uint256)");
+const levelsSelector = toFunctionSelector(
+  "getTicks(uint256,uint8,int32,int32,uint16)",
+);
 const executor = multiplyNetwork(8453).multiply;
 
 test("keeps Multiply open with optional recovery for leftover balances", async ({
@@ -196,6 +200,14 @@ test("keeps Multiply open with optional recovery for leftover balances", async (
   );
   await page.goto(`${path}?spy=${owner}`, { waitUntil: "domcontentloaded" });
   const multiply = page.getByRole("region", { name: "Multiply" });
+  if (!executor) {
+    await expect(multiply.getByText("Remaining USDC")).toBeVisible();
+    await expect(multiply.getByText("$7", { exact: true })).toBeVisible();
+    await expect(
+      multiply.getByRole("button", { name: "Close", exact: true }),
+    ).toBeEnabled();
+    return;
+  }
   const recover = multiply.getByRole("button", { name: "Recover assets" });
   await expect(recover).toBeEnabled();
   const durationBox = await multiply.getByText("7 days to play").boundingBox();
@@ -294,7 +306,7 @@ for (const pairExists of [true, false]) {
     : "disables opening until an executor is deployed";
   test(`${behavior} (${marketState})`, async ({ page, isMobile }) => {
     const tickBatches: number[] = [];
-    const firstTicks: bigint[] = [];
+    const levelScans: [number, number][] = [];
     let pumpSupply = 30_000_000n;
     if (pairExists) await page.clock.install();
     const missing = encodeErrorResult({
@@ -338,11 +350,6 @@ for (const pairExists of [true, false]) {
           throw new Error(`Unexpected multicall ${functionName}`);
         if (args[0].every((call) => call.callData.startsWith(tickSelector))) {
           tickBatches.push(args[0].length);
-          const first = decodeFunctionData({
-            abi: protocolAbi,
-            data: args[0][0].callData,
-          });
-          if (first.functionName === "getTick") firstTicks.push(first.args[0]);
         }
         return encodeFunctionResult({
           abi: multicall3Abi,
@@ -354,6 +361,36 @@ for (const pairExists of [true, false]) {
               returnData: result ?? missing,
             };
           }),
+        });
+      }
+      if (selector === levelsSelector) {
+        const { functionName, args } = decodeFunctionData({
+          abi: lensAbi,
+          data,
+        });
+        if (functionName !== "getTicks")
+          throw new Error(`Unexpected Lens read ${functionName}`);
+        const [, direction, from] = args;
+        levelScans.push([direction, from]);
+        const supply = direction === 1 ? pumpSupply : 200_000_000n;
+        return encodeFunctionResult({
+          abi: lensAbi,
+          functionName: "getTicks",
+          result: [
+            [
+              {
+                priceTick: 12_800,
+                availableSupply: supply,
+                workingSupply: 0n,
+                availableX36: supply * 10n ** 36n,
+                linkedPrincipalX36: 0n,
+                regularPrincipalX36: supply * 10n ** 36n,
+                exitWorkingX36: 0n,
+              },
+            ],
+            0,
+            false,
+          ],
         });
       }
       if (
@@ -371,7 +408,8 @@ for (const pairExists of [true, false]) {
             abi: erc20Abi,
             functionName,
             result:
-              args[0].toLowerCase() === morphoDeployments[8453].toLowerCase()
+              args[0].toLowerCase() ===
+              multiplyDeployments.chains[8453].morpho.toLowerCase()
                 ? 100_000_000n
                 : 0n,
           });
@@ -402,10 +440,15 @@ for (const pairExists of [true, false]) {
             durationDays: 7n,
             priceX128: pump ? tickPrice : dumpTickPrice,
             availableSupply: pump ? pumpSupply : 200_000_000n,
+            availableX36: (pump ? pumpSupply : 200_000_000n) * 10n ** 36n,
+            pairId,
+            direction: pump ? 1 : 0,
+            priceTick: 12_800,
+            linkedPrincipalX36: 0n,
+            totalShares: 0n,
             workingSupply: 0n,
-            exitWorking: 0n,
-            activeWorking: 0n,
-            activePrincipal: 30_000_000n,
+            exitWorkingX36: 0n * 10n ** 36n,
+            regularPrincipalX36: 30_000_000n * 10n ** 36n,
             settleCursor: 0n,
           },
         });
@@ -418,6 +461,12 @@ for (const pairExists of [true, false]) {
           result: [(args[1] * price + Q128 - 1n) / Q128, 1n],
         });
       }
+      if (functionName === "pairs")
+        return encodeFunctionResult({
+          abi: protocolAbi,
+          functionName,
+          result: [weth, usdc, 100, 7n, pairExists, 0n],
+        });
       if (functionName !== "getPair")
         throw new Error(`Unexpected ABI read ${functionName}`);
       return encodeFunctionResult({
@@ -520,10 +569,8 @@ for (const pairExists of [true, false]) {
     await expect(pumpTab).toHaveAttribute("aria-selected", "true");
     await expect(dump).toHaveCount(0);
     await expect(pump).toBeDisabled();
-    expect(tickBatches).toEqual(pairExists ? [100, 100, 57] : []);
-    expect(firstTicks[0]).toBe(
-      pairExists ? tickIdFor(pairId, 1, -1000, 7) : undefined,
-    );
+    expect(tickBatches).toEqual(pairExists ? [1] : []);
+    expect(levelScans).toEqual(pairExists ? [[1, -1000]] : []);
     expect(swapAmounts).toEqual(pairExists ? ["2000000"] : []);
     expect(swapInputs).toEqual(pairExists ? [usdc] : []);
     const share = page
@@ -586,7 +633,7 @@ for (const pairExists of [true, false]) {
       await expect(slider).toHaveValue("3");
       try {
         await expect.poll(() => swapAmounts.at(-1)).toBe("37500000");
-        expect(tickBatches).toEqual([100, 100, 57]);
+        expect(tickBatches).toEqual([1]);
         const canceled = page.waitForEvent(
           "requestfailed",
           (request) =>
@@ -609,15 +656,15 @@ for (const pairExists of [true, false]) {
         ),
       ).toEqual(["62500000"]);
       await expect(slider).toHaveAttribute("max", "4");
-      expect(tickBatches).toEqual([100, 100, 57, 100, 100, 57]);
-      expect(firstTicks[3]).toBe(tickIdFor(pairId, 0, -1100, 7));
+      expect(tickBatches).toEqual([1, 1]);
+      expect(levelScans[1]).toEqual([0, -1100]);
     }
     await expect(link).toHaveAttribute(
       "href",
       `/market/base/${weth.toLowerCase()}:${usdc}`,
     );
     await expect(pairExists ? dump : pump).toBeDisabled();
-    expect(tickBatches).toEqual(pairExists ? [100, 100, 57, 100, 100, 57] : []);
+    expect(tickBatches).toEqual(pairExists ? [1, 1] : []);
     if (pairExists) {
       await pumpTab.click();
       const slider = page.getByRole("slider", { name: /Multiplier/ });
@@ -628,8 +675,8 @@ for (const pairExists of [true, false]) {
       await page.clock.fastForward(60_000);
       await expect(slider).toHaveValue("2");
       await expect(slider).toHaveAttribute("max", "2");
-      expect(tickBatches).toEqual([100, 100, 57, 100, 100, 57, 100, 100, 57]);
-      expect(firstTicks[6]).toBe(tickIdFor(pairId, 1, -1000, 7));
+      expect(tickBatches).toEqual([1, 1, 1]);
+      expect(levelScans[2]).toEqual([1, -1000]);
     }
   });
 }

@@ -1,16 +1,38 @@
 {
-  "version": "0.4",
+  "version": "0.5",
+  "address": "0x00005bb92400ff0D6FF5683aF63C61FBE56f29b0",
+  "lens": {
+    "address": "0xfD1aD0126F5070dB912F98EFE756E2C4227065b1",
+    "rawSalt": "0x89571f142972bc3e9bc570a6e53c920b02e8c11aee6ff94a9ca0c4bb63edc99b",
+    "guardedSalt": "0x298439ddb741a88b5c40ee4142911be59fd478449431f112546fdfbd362ad481",
+    "creationCodeHash": "0x7507f1876df3a9a155ca6e4f0f671d563d96a31b88e58b24b61e916c7566421e",
+    "runtimeCodeHash": "0x5c6abf42ef63f77e8c06371778ea7606aa11de076b7c231c9210a1f7e996d0c6"
+  },
+  "libraries": {
+    "YieldOrdersAccounts": {
+      "address": "0xb915EA59983cfa50B742d1742CBCAdD98d7e68B1",
+      "rawSalt": "0x28b588139883a0280a5aae5640efaa8f1a2e5cec1f283430dc10e6bc70c0669d",
+      "guardedSalt": "0x3d66d2a5e4f96575d239e580b621b9736ad4ec65d0189afb0cbce658a42276cc",
+      "creationCodeHash": "0xc69a95c16f9d83a1059ca029f03eb1edb09052457a41e60313010f453cf68fed",
+      "runtimeCodeHash": "0xc81794c991505c51f8362ddb083b4b86b83fc13f3a503f0011d617ad71fa2af9"
+    }
+  },
   "feeTo": "0xD5744d1f326273514dd6d94922a87b6CC326CA8E",
-  "saltNamespace": "yld.cx-v0.4",
-  "rawSalt": "0xd607542fdd7f44474296842e24a57c1434b7d1fcc348f48b7d9f80de03572126",
-  "guardedSalt": "0xabf3064d07bd40c7f5cf3abf4ac0e195225031ee3e493fd3df7f6b4c43e9648c",
-  "address": "0x00007e639751Af64b8b108c3E40b1Cd7faDdE627",
-  "creationCodeHash": "0xf8688017a3cc5ff9b43aabfe201d890fef2d1cedc03e0b671535297a6c6539f4",
-  "runtimeCodeHash": "0x998d5b3ad18763a17bc1c5d13514c62d342ab5572938970fbfce1e6d4edd11ef",
+  "saltNamespace": "yld.cx-v0.5",
+  "rawSalt": "0x315df234e4a8bf0754229c37d2e47b70ff0015ba386d81da43ee6f158930fe3e",
+  "guardedSalt": "0xb74935a51572440bb5355701c6eed225dc0db5368372b045df2ab38ead8b65bb",
+  "creationCodeHash": "0xd16dbe7d2bc3da5fc7506c2af6c2efd0e65a3df8af95725573ed9cf928b0dde0",
+  "runtimeCodeHash": "0x6982d62e9cf1db891efa6c9eaa188e74945942cd0eab107e845e89369ea1ae3c",
   "compiler": "solc 0.8.38; cancun; optimizer 200; viaIR",
-  "networks": {
-    "ethereum": 1,
-    "base": 8453,
-    "robinhood": 4663
+  "chains": {
+    "1": {
+      "deploymentBlock": 26628830
+    },
+    "8453": {
+      "deploymentBlock": 70319348
+    },
+    "4663": {
+      "deploymentBlock": 137888746
+    }
   }
 }

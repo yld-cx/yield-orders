@@ -1,8 +1,12 @@
+import { wide } from "./reference.js";
+import { withdrawal as withdrawalResult } from "./helpers/results.js";
+import { directionalEarn, tickAmounts } from "./helpers/positions.js";
+import { deployCore, deployLibraries } from "./helpers/deploy.js";
 import { surplus } from "./helpers/custody.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { network } from "hardhat";
-import { encodeAbiParameters, getContract, getContractAddress, keccak256, parseEventLogs, zeroAddress } from "viem";
+import { encodeAbiParameters, getContract, getContractAddress, keccak256, parseEventLogs, zeroAddress, maxUint256 } from "viem";
 import protocolAbiJson from "../abi/YieldOrders.json" with { type: "json" };
 import type { YieldOrders$Type } from "../artifacts/contracts/YieldOrders.sol/artifacts.js";
 import { mockERC20Abi } from "./abi/mocks.js";
@@ -18,10 +22,11 @@ describe("audit regressions", async () => {
   const client = await viem.getPublicClient();
 
   it("rejects zero and self fee recipients", async () => {
-    await assert.rejects(viem.deployContract("YieldOrders", [zeroAddress]));
+    const libraries = await deployLibraries(viem);
+    await assert.rejects(viem.deployContract("YieldOrders", [zeroAddress], { libraries }));
     const nonce = await client.getTransactionCount({ address: fee.account.address });
     const ownAddress = getContractAddress({ from: fee.account.address, nonce: BigInt(nonce) });
-    await assert.rejects(viem.deployContract("YieldOrders", [ownAddress]));
+    await assert.rejects(viem.deployContract("YieldOrders", [ownAddress], { libraries }));
   });
 
   async function setup(blocked: "quote" | "asset" | "none" | "reducingQuote" = "none") {
@@ -35,23 +40,20 @@ describe("audit regressions", async () => {
         ? await viem.deployContract("BalanceReducingToken")
         : await makeToken("Quote", "QUO", blocked === "quote");
     const market = getContract({
-      address: (await viem.deployContract("YieldOrders", [fee.account.address])).address,
+      address: (await deployCore(viem, fee.account.address)).address,
       abi,
       client: { public: client, wallet: fee },
     });
-    await market.write.createPair([asset.address, quote.address]);
-    const [pairId] = await market.read.getPair([asset.address, quote.address]);
     const direction = asset.address.toLowerCase() < quote.address.toLowerCase() ? 0 : 1;
     const createTick = async (days: bigint) => {
+      await market.write.createPair([asset.address, quote.address, 100, days]);
+      const [pairId] = await market.read.getPair([asset.address, quote.address, 100, days]);
       const id = BigInt(
         keccak256(
-          encodeAbiParameters(
-            [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }, { type: "uint64" }],
-            [pairId, direction, 0, days],
-          ),
+          encodeAbiParameters([{ type: "uint256" }, { type: "uint8" }, { type: "int32" }], [pairId, direction, 0]),
         ),
       );
-      await market.write.createTick([pairId, direction, 0, days]);
+      await market.write.createTick([pairId, direction, 0]);
       return id;
     };
     const tickId = await createTick(1n);
@@ -78,20 +80,28 @@ describe("audit regressions", async () => {
       await asset.write.mint([actor.account.address, 10n ** 33n]);
       await quote.write.mint([actor.account.address, 10n ** 33n]);
     }
-    await market.write.supply([tickId, M - 123n, zeroAddress], { account: alice.account });
-    await market.write.swap([tickId, M - 123n - 2n * 10n ** 21n, MAX, MAX, zeroAddress], {
+    await market.write.supply([tickId, M - 123n, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
+    await market.write.swap([tickId, M - 123n - 2n * 10n ** 21n, MAX, 0n, MAX, zeroAddress], {
       account: taker.account,
     });
-    await market.write.supply([tickId, M - 2n * 10n ** 21n, zeroAddress], { account: alice.account });
+    await market.write.supply([tickId, M - 2n * 10n ** 21n, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
     for (let i = 0; i < 4; i++) {
       const { availableSupply } = await market.read.getTick([tickId]);
-      await market.write.swap([tickId, availableSupply / 100n + BigInt(i * 199 + 1), MAX, MAX, zeroAddress], {
+      await market.write.swap([tickId, availableSupply / 100n + BigInt(i * 199 + 1), MAX, 0n, MAX, zeroAddress], {
         account: taker.account,
       });
     }
-    const tick = await market.read.getTick([tickId]);
-    const principal = await market.read.getEarnPosition([alice.account.address, tickId]);
-    assert.ok(tick.activePrincipal * X - principal.activePrincipalX36 > X, "audit principal gap exceeds one raw unit");
+    const tick = tickAmounts(await market.read.getTick([tickId]));
+    const principal = await directionalEarn(market, client, alice.account.address, tickId);
+    const roundingGap = tick.activePrincipal * X - principal.activePrincipalX36;
+    assert.ok(
+      roundingGap > 0n && roundingGap <= 5n * 10n ** 9n,
+      "sub-raw rounding stays within the five Product updates at P >= P_MIN",
+    );
 
     // Independently calculate funding at full utilization and its elapsed Repay fee.
     const fullYield = (tick.availableSupply * 103n + 39_999n) / 40_000n;
@@ -100,13 +110,14 @@ describe("audit regressions", async () => {
     const position = await market.read.getPosition([positionId]);
     assert.equal(position.fullTermYieldAsset, fullYield);
     await networkHelpers.time.increase(3_600);
-    const repay = await market.write.repay([positionId, fullYield], { account: taker.account });
+    const swapFees = await surplus(market, asset);
+    const repay = await market.write.repay([positionId, maxUint256, fullYield], { account: taker.account });
     const repayReceipt = await client.getTransactionReceipt({ hash: repay });
     const elapsed = (await client.getBlock({ blockNumber: repayReceipt.blockNumber })).timestamp - position.openedAt;
     const grossYield = (fullYield * elapsed + DAY - 1n) / DAY;
     const repayFee = grossYield / 100n;
     const netYield = grossYield - repayFee;
-    assert.equal(await surplus(market, asset), repayFee);
+    assert.equal(await surplus(market, asset), swapFees + repayFee);
     assert.equal(
       (await market.read.tokenLiability([asset.address])) - (await market.read.getTick([tickId])).availableSupply,
       netYield,
@@ -114,25 +125,26 @@ describe("audit regressions", async () => {
     await assert.rejects(market.read.getPosition([positionId]), /NotFound/);
     assert.deepEqual(await market.read.getUsePositions([taker.account.address, 0n, 10n]), []);
 
-    const sumBefore = (await market.read.getDomain([tickId, 0])).yieldSum;
+    const sumBefore = (await market.read.getDomain([tickId, 0])).sums.yield;
     const aliceBefore = await asset.read.balanceOf([alice.account.address]);
-    const withdraw = await market.write.withdraw([tickId, MAX, 0n, MAX], { account: alice.account });
-    const w = parseEventLogs({
-      abi,
-      logs: (await client.getTransactionReceipt({ hash: withdraw })).logs,
-      eventName: "Withdrawn",
-    })[0].args;
+    const withdraw = await market.write.withdraw([tickId, MAX, false, 0n, 0n, MAX], { account: alice.account });
+    const w = withdrawalResult(
+      parseEventLogs({
+        abi,
+        logs: (await client.getTransactionReceipt({ hash: withdraw })).logs,
+        eventName: "Withdrawn",
+      })[0].args,
+    );
     assert.ok(w.unvestedYield > 0n);
-    assert.equal((await surplus(market, asset)) - repayFee, w.unvestedYield);
-    assert.equal((await market.read.getDomain([tickId, 0])).yieldSum, sumBefore);
+    assert.equal((await surplus(market, asset)) - swapFees - repayFee, w.unvestedYield);
+    assert.deepEqual((await market.read.getDomain([tickId, 0])).sums.yield, sumBefore);
     assert.equal(w.principalAmount, principal.activePrincipal);
     assert.equal(w.availableAssetOut, principal.activePrincipal);
     assert.equal(w.workingToExit, 0n);
     await networkHelpers.time.increase(Number(DAY));
-    await market.write.collect([tickId], { account: alice.account });
-    const paidYield =
-      BigInt(await asset.read.balanceOf([alice.account.address])) - BigInt(aliceBefore) - principal.activePrincipal;
-    const claim = await market.read.getEarnPosition([alice.account.address, tickId]);
+    await market.write.collect([tickId, false], { account: alice.account });
+    const paid = BigInt(await asset.read.balanceOf([alice.account.address])) - BigInt(aliceBefore);
+    const claim = await directionalEarn(market, client, alice.account.address, tickId);
     assert.equal(claim.activePrincipal, 0n);
     assert.equal(claim.resolvingPrincipal, 0n);
     assert.equal(claim.outstandingActiveYieldAsset + claim.outstandingExitYieldAsset, 0n);
@@ -146,38 +158,39 @@ describe("audit regressions", async () => {
     assert.equal((await asset.read.balanceOf([fee.account.address])) - feeBalanceBefore, fees);
     assert.equal(await surplus(market, asset), 0n);
 
-    // Claimant conservation: exclude remaining principal, then bound the unclaimed Yield itself.
-    // This check uses independently calculated funding and actual provider/fee payouts, not the reference model.
+    // Principal and Yield fractions can combine in Collect. Check conservation jointly and bound exact residual dust.
     const terminal = await market.read.getTick([tickId]);
     assert.equal(terminal.workingSupply, 0n);
-    assert.equal(terminal.exitWorking, 0n);
-    const residualYield = (await asset.read.balanceOf([market.address])) - terminal.availableSupply;
-    assert.ok(residualYield >= 0n && residualYield <= 1n, `orphan Yield exceeds rounding dust: ${residualYield}`);
-    assert.equal(netYield, paidYield + (fees - repayFee) + residualYield);
-    assert.equal(await market.read.tokenLiability([asset.address]), terminal.availableSupply + residualYield);
+    assert.equal(terminal.exitWorkingX36, 0n);
+    assert.equal(terminal.availableX36, roundingGap);
+    const residual = await asset.read.balanceOf([market.address]);
+    assert.equal(tick.availableSupply + netYield, paid + (fees - swapFees - repayFee) + residual);
+    const liabilityX36 = wide(await market.read.tokenLiabilityX36([asset.address]));
+    assert.ok(liabilityX36 - terminal.availableX36 < 2n * X, "only exact fractional Exit and Yield claims remain");
+    assert.equal(await market.read.tokenLiability([asset.address]), residual);
     assert.ok((await quote.read.balanceOf([market.address])) <= 6n, "only per-swap Quote rounding dust remains");
   });
 
   it("preserves half-raw Quote proceeds across zero-value Collects and generation rollover", async () => {
     const run = async (checkpoint: boolean) => {
       const { market, quote, tickId, deadline } = await setup();
-      await market.write.supply([tickId, 1n, zeroAddress], { account: alice.account });
-      await market.write.supply([tickId, 1n, zeroAddress], { account: bob.account });
-      await market.write.swap([tickId, 1n, 1n, await deadline(), zeroAddress], { account: taker.account });
+      await market.write.supply([tickId, 1n, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: alice.account });
+      await market.write.supply([tickId, 1n, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: bob.account });
+      await market.write.swap([tickId, 1n, 1n, 0n, await deadline(), zeroAddress], { account: taker.account });
       if (checkpoint) {
         for (const actor of [alice, bob]) {
           const before = await quote.read.balanceOf([actor.account.address]);
-          await market.write.collect([tickId], { account: actor.account });
-          await market.write.collect([tickId], { account: actor.account });
+          await market.write.collect([tickId, false], { account: actor.account });
+          await market.write.collect([tickId, false], { account: actor.account });
           assert.equal(await quote.read.balanceOf([actor.account.address]), before);
         }
       }
-      await market.write.swap([tickId, 1n, 1n, await deadline(), zeroAddress], { account: taker.account });
+      await market.write.swap([tickId, 1n, 1n, 0n, await deadline(), zeroAddress], { account: taker.account });
       assert.equal((await market.read.getDomain([tickId, 0])).generation, 1n);
       const results: bigint[] = [];
       for (const actor of [alice, bob]) {
         const before = await quote.read.balanceOf([actor.account.address]);
-        await market.write.collect([tickId], { account: actor.account });
+        await market.write.collect([tickId, false], { account: actor.account });
         results.push(BigInt(await quote.read.balanceOf([actor.account.address])) - BigInt(before));
       }
       return results;
@@ -189,43 +202,43 @@ describe("audit regressions", async () => {
 
   it("keeps earned fractions when a supplier adds principal without giving new funds historical gains", async () => {
     const { market, quote, tickId, deadline } = await setup();
-    await market.write.supply([tickId, 1n, zeroAddress], { account: alice.account });
-    await market.write.supply([tickId, 1n, zeroAddress], { account: bob.account });
-    await market.write.swap([tickId, 1n, 1n, await deadline(), zeroAddress], { account: taker.account });
-    await market.write.collect([tickId], { account: alice.account });
-    await market.write.supply([tickId, 1n, zeroAddress], { account: alice.account });
-    await market.write.swap([tickId, 1n, 1n, await deadline(), zeroAddress], { account: taker.account });
-    await market.write.collect([tickId], { account: alice.account });
-    await market.write.collect([tickId], { account: bob.account });
+    await market.write.supply([tickId, 1n, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: alice.account });
+    await market.write.supply([tickId, 1n, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: bob.account });
+    await market.write.swap([tickId, 1n, 1n, 0n, await deadline(), zeroAddress], { account: taker.account });
+    await market.write.collect([tickId, false], { account: alice.account });
+    await market.write.supply([tickId, 1n, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: alice.account });
+    await market.write.swap([tickId, 1n, 1n, 0n, await deadline(), zeroAddress], { account: taker.account });
+    await market.write.collect([tickId, false], { account: alice.account });
+    await market.write.collect([tickId, false], { account: bob.account });
     assert.equal(await quote.read.balanceOf([alice.account.address]), 10n ** 27n + 1n);
     assert.equal(await quote.read.balanceOf([bob.account.address]), 10n ** 27n);
-    await market.write.swap([tickId, 1n, 1n, await deadline(), zeroAddress], { account: taker.account });
-    await market.write.collect([tickId], { account: alice.account });
-    await market.write.collect([tickId], { account: bob.account });
+    await market.write.swap([tickId, 1n, 1n, 0n, await deadline(), zeroAddress], { account: taker.account });
+    await market.write.collect([tickId, false], { account: alice.account });
+    await market.write.collect([tickId, false], { account: bob.account });
     assert.equal(await quote.read.balanceOf([alice.account.address]), 10n ** 27n + 2n);
     assert.equal(await quote.read.balanceOf([bob.account.address]), 10n ** 27n + 1n);
   });
 
   it("collects backed protocol fees permissionlessly while preserving supplier liabilities", async () => {
     const { market, quote, tickId, deadline, backed } = await setup();
-    await market.write.supply([tickId, 10_000n, zeroAddress], { account: alice.account });
-    await market.write.swap([tickId, 10_000n, 10_000n, await deadline(), zeroAddress], { account: taker.account });
-    assert.equal(await surplus(market, quote), 100n);
-    assert.equal(await market.read.tokenLiability([quote.address]), 9_900n);
+    await market.write.supply([tickId, 10_000n, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: alice.account });
+    await market.write.swap([tickId, 10_000n, 10_000n, 0n, await deadline(), zeroAddress], { account: taker.account });
+    assert.equal(await surplus(market, quote), 10n);
+    assert.equal(await market.read.tokenLiability([quote.address]), 9_990n);
     const before = await quote.read.balanceOf([fee.account.address]);
     await market.write.collectProtocolFees([quote.address, await surplus(market, quote)], { account: keeper.account });
-    assert.equal(await quote.read.balanceOf([fee.account.address]), before + 100n);
-    assert.equal(await quote.read.balanceOf([market.address]), 9_900n);
-    assert.equal(await market.read.tokenLiability([quote.address]), 9_900n);
+    assert.equal(await quote.read.balanceOf([fee.account.address]), before + 10n);
+    assert.equal(await quote.read.balanceOf([market.address]), 9_990n);
+    assert.equal(await market.read.tokenLiability([quote.address]), 9_990n);
     assert.equal(await surplus(market, quote), 0n);
     await backed();
   });
 
   it("reverts fee collection under a backing deficit and rolls back accounting and transfers", async () => {
     const { market, quote, tickId, deadline } = await setup("reducingQuote");
-    await market.write.supply([tickId, 10_000n, zeroAddress], { account: alice.account });
-    await market.write.swap([tickId, 10_000n, 10_000n, await deadline(), zeroAddress], { account: taker.account });
-    await quote.write.reduceBalance([market.address, 101n]);
+    await market.write.supply([tickId, 10_000n, false, 0n, (1n << 256n) - 1n, zeroAddress], { account: alice.account });
+    await market.write.swap([tickId, 10_000n, 10_000n, 0n, await deadline(), zeroAddress], { account: taker.account });
+    await quote.write.reduceBalance([market.address, 11n]);
     const balances = async () => ({
       fees: await surplus(market, quote),
       liability: await market.read.tokenLiability([quote.address]),
@@ -236,8 +249,8 @@ describe("audit regressions", async () => {
     });
     const before = await balances();
     assert.equal(before.fees, -1n);
-    assert.equal(before.liability, 9_900n);
-    assert.equal(before.protocol, 9_899n);
+    assert.equal(before.liability, 9_990n);
+    assert.equal(before.protocol, 9_989n);
     await assert.rejects(
       market.write.collectProtocolFees([quote.address, 1n], { account: keeper.account, gas: 1_000_000n }),
       /Invariant/,
@@ -247,9 +260,13 @@ describe("audit regressions", async () => {
 
   it("keeps Close, automatic settlement, Withdraw and Collect live when Quote fee transfers fail", async () => {
     const { market, asset, quote, tickId, secondTick, deadline, backed } = await setup("quote");
-    await market.write.supply([tickId, 1_000n * E, zeroAddress], { account: alice.account });
-    await market.write.supply([secondTick, 500n * E, zeroAddress], { account: bob.account });
-    await market.write.swap([secondTick, 100n * E, 100n * E, await deadline(), zeroAddress], {
+    await market.write.supply([tickId, 1_000n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
+    await market.write.supply([secondTick, 500n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: bob.account,
+    });
+    await market.write.swap([secondTick, 100n * E, 100n * E, 0n, await deadline(), zeroAddress], {
       account: taker.account,
     });
     for (let i = 0; i < 2; i++) {
@@ -259,31 +276,35 @@ describe("audit regressions", async () => {
     await networkHelpers.time.increase(Number(DAY));
     await market.write.close([1n], { account: keeper.account });
     await assert.rejects(market.read.getPosition([1n]), /NotFound/);
-    const withdrawal = await market.write.withdraw([tickId, 100n * E, 0n, MAX], { account: alice.account });
+    const withdrawalHash = await market.write.withdraw([tickId, 100n * E, false, 0n, 0n, MAX], {
+      account: alice.account,
+    });
     await assert.rejects(market.read.getPosition([2n]), /NotFound/);
     assert.equal((await market.read.getTick([tickId])).settleCursor, 2n);
     assert.equal(
       parseEventLogs({
         abi,
-        logs: (await client.getTransactionReceipt({ hash: withdrawal })).logs,
+        logs: (await client.getTransactionReceipt({ hash: withdrawalHash })).logs,
         eventName: "Withdrawn",
       }).length,
       1,
     );
-    await market.write.collect([tickId], { account: alice.account });
-    assert.equal(await surplus(market, quote), 3n * E);
+    await market.write.collect([tickId, false], { account: alice.account });
+    assert.equal(await surplus(market, quote), (3n * E) / 10n);
     await backed();
     const liability = await market.read.tokenLiability([quote.address]);
     await assert.rejects(market.write.collectProtocolFees([quote.address, await surplus(market, quote)]));
     assert.equal(await market.read.tokenLiability([quote.address]), liability);
-    assert.equal(await surplus(market, quote), 3n * E);
-    await market.write.supply([secondTick, 1n * E, zeroAddress], { account: bob.account });
+    assert.equal(await surplus(market, quote), (3n * E) / 10n);
+    await market.write.supply([secondTick, 1n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: bob.account,
+    });
     await backed();
     await quote.write.setBlocking([false]);
     const before = await quote.read.balanceOf([fee.account.address]);
     if ((await surplus(market, quote)) > 0n)
       await market.write.collectProtocolFees([quote.address, await surplus(market, quote)]);
-    assert.equal((await quote.read.balanceOf([fee.account.address])) - before, 3n * E);
+    assert.equal((await quote.read.balanceOf([fee.account.address])) - before, (3n * E) / 10n);
     assert.equal(await surplus(market, quote), 0n);
     await backed();
     assert.ok((await asset.read.balanceOf([market.address])) >= (await market.read.tokenLiability([asset.address])));
@@ -291,28 +312,32 @@ describe("audit regressions", async () => {
 
   it("accrues backed Asset Repay fees and Unvested Yield without requiring the fee recipient", async () => {
     const { market, asset, tickId, deadline, backed } = await setup("asset");
-    await market.write.supply([tickId, 1_000n * E, zeroAddress], { account: alice.account });
+    await market.write.supply([tickId, 1_000n * E, false, 0n, (1n << 256n) - 1n, zeroAddress], {
+      account: alice.account,
+    });
     const [, maxYield] = await market.read.quoteUse([tickId, 500n * E]);
     await market.write.use([tickId, 500n * E, maxYield, await deadline(), zeroAddress], { account: taker.account });
     await networkHelpers.time.increase(3_600);
-    const repayHash = await market.write.repay([1n, maxYield], { account: taker.account });
+    const repayHash = await market.write.repay([1n, maxUint256, maxYield], { account: taker.account });
     const feeOnRepay = parseEventLogs({
       abi,
       logs: (await client.getTransactionReceipt({ hash: repayHash })).logs,
       eventName: "TermRepaid",
-    })[0].args.yieldFeeAsset;
+    })[0].args.settlement.yieldFeeAsset;
     assert.ok(feeOnRepay > 0n);
-    const withdrawal = await market.write.withdraw([tickId, MAX, 0n, MAX], { account: alice.account });
-    const unvested = parseEventLogs({
-      abi,
-      logs: (await client.getTransactionReceipt({ hash: withdrawal })).logs,
-      eventName: "Withdrawn",
-    })[0].args.unvestedYield;
+    const withdrawalHash = await market.write.withdraw([tickId, MAX, false, 0n, 0n, MAX], { account: alice.account });
+    const unvested = withdrawalResult(
+      parseEventLogs({
+        abi,
+        logs: (await client.getTransactionReceipt({ hash: withdrawalHash })).logs,
+        eventName: "Withdrawn",
+      })[0].args,
+    ).unvestedYield;
     assert.ok(unvested > 0n);
     assert.equal(await surplus(market, asset), feeOnRepay + unvested);
     await backed();
     await assert.rejects(market.write.collectProtocolFees([asset.address, await surplus(market, asset)]));
-    await market.write.collect([tickId], { account: alice.account });
+    await market.write.collect([tickId, false], { account: alice.account });
     await backed();
     await asset.write.setBlocking([false]);
     const before = await asset.read.balanceOf([fee.account.address]);

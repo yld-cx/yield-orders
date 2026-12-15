@@ -156,18 +156,18 @@ contract YieldMultiplyTest {
             address(batch),
             address(safe).codehash
         );
-        uint256 pair = yld.createPair(address(usdc), address(token));
+        uint256 pair = yld.createPair(address(usdc), address(token), 100, 7);
         uint8 direction = address(usdc) < address(token) ? 0 : 1;
-        pump = yld.createTick(pair, direction, 0, 7);
-        secondPump = yld.createTick(pair, direction, 1, 7);
-        dump = yld.createTick(pair, 1 - direction, 0, 7);
+        pump = yld.createTick(pair, direction, 0);
+        secondPump = yld.createTick(pair, direction, 100);
+        dump = yld.createTick(pair, 1 - direction, 0);
         usdc.mint(address(this), 100_000);
         token.mint(address(this), 100_000);
         usdc.approve(address(yld), 60_000);
         token.approve(address(yld), 30_000);
-        yld.supply(pump, 30_000, address(0));
-        yld.supply(secondPump, 30_000, address(0));
-        yld.supply(dump, 30_000, address(0));
+        yld.supply(pump, 30_000, false, 0, type(uint256).max, address(0));
+        yld.supply(secondPump, 30_000, false, 0, type(uint256).max, address(0));
+        yld.supply(dump, 30_000, false, 0, type(uint256).max, address(0));
         usdc.mint(address(morpho), 100_000);
         usdc.mint(address(multiply), 123);
     }
@@ -267,7 +267,7 @@ contract YieldMultiplyTest {
         bytes[] memory repayments = new bytes[](ids.length);
         uint256 locked;
         for (uint256 i; i < ids.length; ++i) {
-            repayments[i] = abi.encodeCall(yld.repay, (ids[i], 100));
+            repayments[i] = abi.encodeCall(yld.repay, (ids[i], type(uint256).max, 100));
             locked += yld.getPosition(ids[i]).quotePrincipal;
         }
         return
@@ -330,7 +330,7 @@ contract YieldMultiplyTest {
         calls = bytes.concat(
             swap(usdc, token, 1020, 1001),
             approval(address(token), address(yld), 1001),
-            entry(address(yld), abi.encodeCall(yld.repay, (rentalId(), 1))),
+            entry(address(yld), abi.encodeCall(yld.repay, (rentalId(), type(uint256).max, 1))),
             approval(address(token), address(yld), 0),
             metadata(0, 0, 0)
         );
@@ -488,7 +488,7 @@ contract YieldMultiplyTest {
     }
 
     function testCloseAfterHighestRentalSettlesExternally() external {
-        (YieldMultiply.Execution memory e, bytes memory calls) = opening(true, true, 902);
+        (YieldMultiply.Execution memory e, bytes memory calls) = opening(true, true, 906);
         authorize(e, calls);
         multiply.execute(e, calls, hex"01");
         vm.warp(yld.getPosition(2).maturity);

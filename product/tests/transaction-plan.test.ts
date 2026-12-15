@@ -1,3 +1,5 @@
+import { providerFixture } from "./fixtures/protocol";
+import { maxUint256 } from "viem";
 import { describe, it, expect, vi } from "vitest";
 import {
   BaseError,
@@ -33,8 +35,8 @@ vi.mock("../packages/sdk/src/constants.ts", async (original) => ({
   ...(await original<object>()),
   RECEIPT_TIMEOUT_MS: 200,
 }));
-const a = "0x0000000000000000000000000000000000000001";
-const b = "0x0000000000000000000000000000000000000002";
+const a = "0x0000000000000000000000000000000000000001" as const;
+const b = "0x0000000000000000000000000000000000000002" as const;
 const owner = "0x0000000000000000000000000000000000000003";
 const hash = `0x${"12".repeat(32)}` as Hex;
 function missing() {
@@ -49,7 +51,7 @@ function missing() {
 function supply(direction: 0 | 1 = 0): EconomicAction {
   return {
     kind: "supply",
-    tickId: tickIdFor(pairIdFor(a, b), direction, 100, Duration.Monthly),
+    tickId: tickIdFor(pairIdFor(a, b, 100, Duration.Monthly), direction, 100),
     amount: 123n,
     referrer: b,
     initialize: {
@@ -89,6 +91,7 @@ function fixture(pair = true, tick = true) {
       if (functionName === "balanceOf") return state.balance;
       if (functionName === "allowance") return state.allowance;
       if (functionName === "quoteUse") return [200n, 10n];
+      if (functionName === "previewSwap") return [{ quoteIn: 200n }, false];
       if (functionName === "nextPositionId") return 9n;
       if (functionName === "getPosition") return position;
       throw new Error(`Unexpected read ${functionName}`);
@@ -100,10 +103,15 @@ function fixture(pair = true, tick = true) {
     durationDays: 30n,
     priceX128: Q128,
     availableSupply: 123n,
+    availableX36: 123n * 10n ** 36n,
+    pairId: 1n,
+    direction: 0,
+    priceTick: 0,
+    linkedPrincipalX36: 0n,
+    totalShares: 0n,
     workingSupply: 0n,
-    exitWorking: 0n,
-    activeWorking: 0n,
-    activePrincipal: 123n,
+    exitWorkingX36: 0n * 10n ** 36n,
+    regularPrincipalX36: 123n * 10n ** 36n,
     settleCursor: 0n,
   };
   const position: UsePosition = {
@@ -111,9 +119,10 @@ function fixture(pair = true, tick = true) {
     tickSeq: 0n,
     user: owner,
     assetAmount: 123n,
+    originalAssetAmount: 123n,
     quotePrincipal: 200n,
     fullTermYieldAsset: 10n,
-    closeFee: 2n,
+    remainingYieldAsset: 1n,
     openedAt: 1n,
     maturity: 1000n,
     status: 1,
@@ -149,21 +158,18 @@ function fixture(pair = true, tick = true) {
         const abi = protocolAbi.find(
           (entry) => entry.type === "function" && entry.name === name,
         )!;
-        // Build zero-valued protocol result tuples, with a recognizable economic field.
-        const output = "outputs" in abi ? abi.outputs[0] : undefined;
-        if (output?.type === "tuple") {
-          const values = Object.fromEntries(
-            output.components.map((c) => [
-              c.name,
-              c.name === "activePrincipal" ? 123n : 0n,
-            ]),
-          );
+        if (name === "getEarnPosition")
           return encodeFunctionResult({
             abi: protocolAbi,
             functionName: name,
-            result: values as never,
+            result: providerFixture(123n),
           });
-        }
+        if (abi.type === "function" && abi.outputs.length === 2)
+          return encodeFunctionResult({
+            abi: protocolAbi,
+            functionName: name,
+            result: [123n, 200n] as never,
+          });
         return encodeFunctionResult({
           abi: protocolAbi,
           functionName: name,
@@ -302,7 +308,7 @@ describe("atomic Provide plans", () => {
           "supply",
         ];
         expect(f.names(preview.plan.calls)).toEqual(expected);
-        expect(preview.provider?.activePrincipal).toBe(123n);
+        expect(preview.provider?.legs[0].principalX36).toBe(123n * 10n ** 36n);
         expect(preview.tick?.availableSupply).toBe(123n);
         expect(f.simulateContract.mock.calls[0][0].args[0]).toEqual([
           ...preview.plan.calls,
@@ -319,6 +325,9 @@ describe("atomic Provide plans", () => {
         expect(supplyCall.args).toEqual([
           "tickId" in action ? action.tickId : 0n,
           123n,
+          false,
+          0n,
+          maxUint256,
           b,
         ]);
         await f.sdk.execute(preview, f.wallet);
@@ -511,17 +520,23 @@ describe("validation and transaction confirmation", () => {
           tickId: 1n,
           amount: 123n,
           maxQuoteIn: 210n,
+          minAssetOut: 123n,
           deadline: 500n,
         },
         withdraw: {
           kind: "withdraw",
           tickId: 1n,
           amount: 123n,
-          minImmediateAssetOut: 100n,
+          minAssetOut: 100n,
           deadline: 500n,
         },
         collect: { kind: "collect", tickId: 1n },
-        repay: { kind: "repay", positionId: 9n, maxYieldAsset: 10n },
+        repay: {
+          kind: "repay",
+          positionId: 9n,
+          amount: 123n,
+          maxYieldAsset: 10n,
+        },
         close: { kind: "close", positionId: 9n },
         settle: { kind: "settle", tickId: 1n },
       };
@@ -778,7 +793,7 @@ it.each(["supply", "use", "swap", "repay"] as const)(
       kind === "supply"
         ? supply()
         : kind === "repay"
-          ? { kind, positionId: 9n, maxYieldAsset: 11n }
+          ? { kind, positionId: 9n, amount: 123n, maxYieldAsset: 11n }
           : kind === "use"
             ? {
                 kind,
@@ -792,6 +807,7 @@ it.each(["supply", "use", "swap", "repay"] as const)(
                 tickId: 1n,
                 amount: 123n,
                 maxQuoteIn: 210n,
+                minAssetOut: 123n,
                 deadline: 500n,
               };
     const preview = await f.sdk.preview(action, owner, { atomic: true });
@@ -811,3 +827,33 @@ it.each(["supply", "use", "swap", "repay"] as const)(
     expect(preview.plan.calls.at(-1)).toBe(actionData(action));
   },
 );
+
+it("prepares a Linked Grid with one Pair initialization and both legs per level", async () => {
+  const { sdk, names } = fixture(false, false);
+  const pairId = pairIdFor(a, b, 100, Duration.Monthly);
+  const levels = [100, 200].map((priceTick) => ({
+    kind: "supply" as const,
+    tickId: tickIdFor(pairId, 0, priceTick),
+    amount: 25n,
+    linked: true,
+    initialize: {
+      tokenA: a,
+      tokenB: b,
+      durationDays: Duration.Monthly,
+      direction: 0 as const,
+      priceTick,
+    },
+  }));
+  const grid = await sdk.prepareGrid(levels, owner);
+  expect(names(grid.plan.calls)).toEqual([
+    "createPair",
+    "createTick",
+    "createTick",
+    "createTick",
+    "createTick",
+    "supply",
+    "supply",
+  ]);
+  expect(grid.input).toEqual({ token: a, amount: 50n, allowanceAmount: 50n });
+  expect(grid.walletCalls).toHaveLength(1);
+});

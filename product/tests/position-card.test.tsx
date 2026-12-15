@@ -1,3 +1,5 @@
+import { providerFixture, emptyLeg } from "./fixtures/protocol";
+import { maxUint256 } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ComponentProps } from "react";
@@ -7,7 +9,7 @@ import type {
   Token,
   UsePosition,
 } from "@yld-cx/sdk";
-import { protocolAbi, type Preview } from "@yld-cx/sdk/ethereum";
+import { accruedRepayYield, type Preview } from "@yld-cx/sdk/ethereum";
 import { ProviderCard, UseCard } from "@/components/orders/position-card";
 import { OrdersScreen } from "@/components/orders/orders-screen";
 import { MarketPositions } from "@/components/markets/market-positions";
@@ -24,6 +26,10 @@ const mocks = vi.hoisted(() => ({
   tick: vi.fn(),
   preview: vi.fn(),
   block: vi.fn(),
+  quoteCollect: vi.fn(),
+}));
+vi.mock("@tanstack/react-query", () => ({
+  useQuery: () => ({ isSuccess: true, data: mocks.quoteCollect() }),
 }));
 vi.mock("wagmi", () => ({
   useConnection: () => ({
@@ -46,6 +52,7 @@ vi.mock("@/components/wallet/wallet-connect", () => ({
 vi.mock("@/lib/rpc", () => ({
   getSdk: () => ({
     getEarnPosition: mocks.principal,
+    quoteCollect: mocks.quoteCollect,
     getTick: mocks.tick,
     preview: mocks.preview,
     publicClient: { getBlock: mocks.block },
@@ -80,34 +87,28 @@ const tick: TickState = {
   quote: b,
   durationDays: 7n,
   priceX128: 1n << 128n,
-  activePrincipal: 100n,
-  activeWorking: 60n,
+  regularPrincipalX36: 100n * 10n ** 36n,
   availableSupply: 40n,
+  availableX36: 40n * 10n ** 36n,
+  pairId: 1n,
+  direction: 0,
+  priceTick: 0,
+  linkedPrincipalX36: 0n,
+  totalShares: 0n,
   workingSupply: 60n,
-  exitWorking: 0n,
+  exitWorkingX36: 0n * 10n ** 36n,
   settleCursor: 0n,
 };
-const providerFields = protocolAbi.find(
-  (f) => f.type === "function" && f.name === "getEarnPosition",
-)!.outputs[0].components;
-const empty = Object.fromEntries(
-  providerFields.map((field) => [field.name, 0n]),
-) as ProviderPosition;
-const provider: ProviderPosition = {
-  ...empty,
-  activePrincipal: 100n,
-  activePrincipalX36: 100n * 10n ** 36n,
-  activeAvailable: 40n,
-  activeWorking: 60n,
-};
+const provider = providerFixture(100n);
 const use: UsePosition = {
   tickId: 1n,
   tickSeq: 0n,
   user: a,
   assetAmount: 100n,
+  originalAssetAmount: 100n,
   quotePrincipal: 200n,
   fullTermYieldAsset: 11n,
-  closeFee: 2n,
+  remainingYieldAsset: 0n,
   openedAt: 100n,
   maturity: 200n,
   status: 1,
@@ -115,6 +116,7 @@ const use: UsePosition = {
 function provide(position = provider, state = tick) {
   return renderToStaticMarkup(
     <ProviderCard
+      linked={false}
       network="base"
       tickId={1n}
       position={position}
@@ -127,7 +129,13 @@ function using(timestamp: bigint, position = use) {
     <UseCard
       network="base"
       positionId={2n}
-      position={position}
+      position={{
+        ...position,
+        remainingYieldAsset:
+          timestamp < position.maturity
+            ? accruedRepayYield(position, position.assetAmount, timestamp)
+            : 0n,
+      }}
       tick={tick}
       timestamp={timestamp}
     />,
@@ -146,19 +154,7 @@ function collectPreview(assetOut = 0n, quoteOut = 0n, cursor = 0n): Preview {
     timestamp: 100n,
     gas: 1n,
     tick: { ...tick, settleCursor: cursor },
-    collect: {
-      exitAsset: assetOut,
-      activeYieldAsset: 0n,
-      exitYieldAsset: 0n,
-      activeQuote: quoteOut,
-      exitQuote: 0n,
-      totalAssetOut: assetOut,
-      totalQuoteOut: quoteOut,
-      resolvingPrincipal: 0n,
-      outstandingActiveYieldAsset: 0n,
-      outstandingExitYieldAsset: 0n,
-      vestingRemainingSeconds: 0n,
-    },
+    collect: [assetOut, quoteOut],
   };
 }
 beforeEach(() => {
@@ -167,13 +163,14 @@ beforeEach(() => {
     data: address === a ? asset : quote,
   }));
   mocks.principal.mockResolvedValue(provider);
-  mocks.block.mockResolvedValue({ timestamp: 100n });
+  mocks.block.mockResolvedValue({ number: 9n, timestamp: 100n });
+  mocks.quoteCollect.mockReturnValue([0n, 0n, false]);
   mocks.tick.mockResolvedValue(tick);
   mocks.portfolio.mockReturnValue({
     data: {
       pages: [
         {
-          providers: [{ tickId: 1n, position: provider, tick }],
+          providers: [{ tickId: 1n, linked: false, position: provider, tick }],
           uses: [{ positionId: 2n, position: use, tick }],
           timestamp: 150n,
         },
@@ -200,6 +197,7 @@ describe("compact shared position cards", () => {
         const html = renderToStaticMarkup(
           kind === "provide" ? (
             <ProviderCard
+              linked={false}
               network="base"
               tickId={1n}
               position={provider}
@@ -262,35 +260,41 @@ describe("compact shared position cards", () => {
   });
   it("reads fresh onchain principal and prepares an unrestricted withdrawal without an extra simulation", async () => {
     provide();
-    mocks.principal.mockResolvedValue({ ...provider, activePrincipal: 7n });
+    mocks.principal.mockResolvedValue(providerFixture(7n));
     expect(await flow("Preview Withdraw").prepare()).toEqual({
       kind: "withdraw",
       tickId: 1n,
-      amount: 7n,
-      minImmediateAssetOut: 0n,
+      amount: maxUint256,
+      linked: false,
+      minAssetOut: 0n,
       deadline: 400n,
     });
     expect(mocks.principal).toHaveBeenCalledWith(
       "0x0000000000000000000000000000000000000001",
       1n,
+      false,
+      9n,
     );
     expect(mocks.preview).not.toHaveBeenCalled();
   });
   it("blocks a withdrawal if fresh principal has rounded down to zero", async () => {
     provide();
-    mocks.principal.mockResolvedValue({ ...provider, activePrincipal: 0n });
+    mocks.principal.mockResolvedValue(providerFixture(0n));
     await expect(flow("Preview Withdraw").prepare()).rejects.toThrow(
       "No transferable principal",
     );
-    expect(mocks.block).not.toHaveBeenCalled();
     expect(mocks.preview).not.toHaveBeenCalled();
   });
   it.each([
-    { ...empty, resolvingPrincipal: 5n, exitPrincipalX36: 5n * 10n ** 36n },
-    { ...empty, claimableExitAsset: 1n },
-    { ...empty, claimableExitYieldAsset: 1n },
-    { ...empty, claimableActiveQuote: 1n },
-    { ...empty, outstandingExitYieldAsset: 1n },
+    providerFixture(0n, { exitPrincipalX36: 5n * 10n ** 36n }),
+    providerFixture(0n, {
+      exitClaimsX36: { ...emptyLeg.exitClaimsX36, asset: { hi: 0n, lo: 1n } },
+    }),
+    providerFixture(0n, {
+      exitClaimsX36: { ...emptyLeg.exitClaimsX36, yield: { hi: 0n, lo: 1n } },
+    }),
+    providerFixture(0n, { activeQuoteX36: { hi: 0n, lo: 1n } }),
+    providerFixture(0n, { outstandingYield: { hi: 0n, lo: 1n } }),
   ])(
     "keeps zero Active positions accessible with remaining claims or Resolving",
     (position) => {
@@ -298,7 +302,7 @@ describe("compact shared position cards", () => {
         data: {
           pages: [
             {
-              providers: [{ tickId: 1n, position, tick }],
+              providers: [{ tickId: 1n, linked: false, position, tick }],
               uses: [],
               timestamp: 150n,
             },
@@ -313,11 +317,12 @@ describe("compact shared position cards", () => {
     },
   );
   it("disables Collect for idle liquidity with no collectible amounts", () => {
-    provide({ ...provider, activeWorking: 0n }, { ...tick, workingSupply: 0n });
+    provide(provider, { ...tick, workingSupply: 0n });
     expect(flow("Preview Collect").disabled).toBe(true);
   });
   it("leaves Collect available to advance settlement for fractional Resolving positions", () => {
-    provide({ ...empty, exitPrincipalX36: 1n });
+    mocks.quoteCollect.mockReturnValue([0n, 0n, true]);
+    provide(providerFixture(0n, { exitPrincipalX36: 1n }));
     expect(flow("Preview Collect").disabled).toBe(false);
   });
   it("blocks a zero-output Collect with no settlement progress", async () => {
@@ -467,8 +472,8 @@ describe("Use information without execution simulation", () => {
     [101n, 1n],
     [150n, 6n],
     [199n, 11n],
-    [200n, 11n],
-    [201n, 11n],
+    [200n, 0n],
+    [201n, 0n],
   ])(
     "estimates contract-rounded Yield at timestamp %s",
     (timestamp, accrued) => {
@@ -496,6 +501,7 @@ describe("Use information without execution simulation", () => {
           : {
               kind: "repay",
               positionId: 2n,
+              amount: maxUint256,
               maxYieldAsset: use.fullTermYieldAsset,
             },
       );
@@ -511,35 +517,23 @@ describe("Use information without execution simulation", () => {
   );
 });
 
-it("keeps withdrawal outcomes and forfeited Yield in the transaction preview", () => {
+it("shows both immediate withdrawal outputs", () => {
   const preview: Preview = {
     ...collectPreview(),
+    collect: undefined,
     action: {
       kind: "withdraw",
       tickId: 1n,
       amount: 10n,
-      minImmediateAssetOut: 0n,
+      minAssetOut: 0n,
       deadline: 400n,
     },
-    withdraw: {
-      providerPrincipal: 10n,
-      remainingActivePrincipal: 0n,
-      principalAmount: 10n,
-      availableAssetOut: 4n,
-      workingToExit: 6n,
-      yieldAssetOut: 1n,
-      unvestedYield: 2n,
-      resolvingPrincipal: 6n,
-    },
+    withdraw: [5n, 2n],
   };
   const html = renderToStaticMarkup(
     <TransactionPreview preview={preview} asset={asset} quote={quote} />,
   );
-  for (const label of [
-    "Withdraw Asset",
-    "Receive Asset now",
-    "Move to Resolving",
-    "Unvested Yield",
-  ])
-    expect(html).toContain(label);
+  expect(html).toContain("Receive Asset now");
+  expect(html).toContain("Receive Quote now");
+  expect(html).toContain("In-use liquidity moves to Resolving.");
 });

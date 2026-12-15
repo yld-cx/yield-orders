@@ -8,7 +8,6 @@ export type NetworkId = EvmNetwork | SolanaNetwork;
 export type Direction = 0 | 1;
 export const enum Category {
   BlueChip = "blue-chip",
-  Stable = "stable",
   Stock = "stock",
   Rwa = "rwa",
   Defi = "defi",
@@ -88,6 +87,9 @@ export type EconomicAction =
       kind: "supply";
       tickId: bigint;
       amount: bigint;
+      linked?: boolean;
+      minOwnershipOut?: bigint;
+      deadline?: bigint;
       referrer?: Address;
       /** Resolve and atomically initialize this identity when necessary. */
       initialize?: {
@@ -102,10 +104,13 @@ export type EconomicAction =
       kind: "withdraw";
       tickId: bigint;
       amount: bigint;
-      minImmediateAssetOut: bigint;
+      linked?: boolean;
+      minAssetOut: bigint;
+      minQuoteOut?: bigint;
       deadline: bigint;
     }
-  | { kind: "collect" | "settle"; tickId: bigint }
+  | { kind: "collect"; tickId: bigint; linked?: boolean }
+  | { kind: "settle"; tickId: bigint }
   | {
       kind: "use";
       tickId: bigint;
@@ -119,16 +124,22 @@ export type EconomicAction =
       tickId: bigint;
       amount: bigint;
       maxQuoteIn: bigint;
+      minAssetOut: bigint;
       deadline: bigint;
       referrer?: Address;
     }
-  | { kind: "repay"; positionId: bigint; maxYieldAsset: bigint }
+  | { kind: "repay"; positionId: bigint; amount: bigint; maxYieldAsset: bigint }
   | { kind: "close"; positionId: bigint }
-  | { kind: "createPair"; tokenA: Address; tokenB: Address }
+  | {
+      kind: "createPair";
+      tokenA: Address;
+      tokenB: Address;
+      stepTicks: number;
+      durationDays: number;
+    }
   | {
       kind: "createTick";
       pairId: bigint;
       direction: Direction;
       priceTick: number;
-      durationDays: number;
     };

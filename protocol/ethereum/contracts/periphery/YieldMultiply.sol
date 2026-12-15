@@ -100,18 +100,18 @@ contract YieldMultiply {
     bytes32 private transient authorizationHash;
     uint256 private transient payout;
 
-    constructor(address yld, address morpho, address usd, address multiSend, address singleton, bytes32 proxyHash) {
+    constructor(address yld, address morpho, address usdToken, address multiSend, address singleton, bytes32 proxyHash) {
         if (
             yld.code.length == 0 ||
             morpho.code.length == 0 ||
-            usd.code.length == 0 ||
+            usdToken.code.length == 0 ||
             multiSend.code.length == 0 ||
             singleton.code.length == 0 ||
             proxyHash == bytes32(0)
         ) revert InvalidExecution();
         YLD = YieldOrders(yld);
         MORPHO = morpho;
-        USDC = IERC20(usd);
+        USDC = IERC20(usdToken);
         MULTISEND = multiSend;
         SAFE_SINGLETON = singleton;
         SAFE_SINGLETON_HASH = singleton.codehash;

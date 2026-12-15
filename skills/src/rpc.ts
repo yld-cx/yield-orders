@@ -1,3 +1,4 @@
+import { viemNetworkConfig } from "@yld-cx/sdk/ethereum";
 import { RPC_TIMEOUT_MS } from "@yld-cx/sdk";
 import {
   createRpcFallbackTransport,
@@ -28,7 +29,7 @@ export function createSkillsClient(
 
   if (local)
     return createPublicClient({
-      chain,
+      ...viemNetworkConfig(chain),
       transport: createRpcHttpTransport(http, endpoint.href, {
         batch: false,
         timeout: RPC_TIMEOUT_MS,
@@ -41,7 +42,7 @@ export function createSkillsClient(
     ...new Set(endpoint ? [endpoint.href, defaultUrl] : [defaultUrl]),
   ];
   return createPublicClient({
-    chain,
+    ...viemNetworkConfig(chain),
     transport: createRpcFallbackTransport({ http, fallback }, urls, {
       timeout: RPC_TIMEOUT_MS,
       signal: AbortSignal.timeout(2 * RPC_TIMEOUT_MS),

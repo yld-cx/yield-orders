@@ -5,6 +5,7 @@ import type { PublicClient } from "viem";
 import { EthereumClient, snappedPrice } from "@yld-cx/sdk/ethereum";
 import { DISCOVERY_DEFAULTS, PRODUCT_MARKET, type Token } from "@yld-cx/sdk";
 import { queryKeys } from "@/lib/query-keys";
+import { registry } from "@/lib/registry";
 import { useMarket, useToken } from "@/hooks/use-market";
 import { calculatedBaseTick, discoveryBaseTick } from "@/lib/market-values";
 import { fallbackToken, type TokenMetadata } from "@/lib/token-metadata";
@@ -184,7 +185,10 @@ describe("canonical reference price discovery", () => {
     );
     expect(
       renderHook(client, () => useMarket("base", `${a}:${b}`)).market!.baseTick,
-    ).toBe(-196000);
+    ).toBe(
+      registry.getMarket("eip155:8453", a, b)?.baseTick ??
+        DISCOVERY_DEFAULTS.baseTick,
+    );
     const custom = setup(arbitrary, 8, "unknown");
     custom.setQueryData(queryKeys.token("base", b), token(b, 6));
     custom.setQueryData(

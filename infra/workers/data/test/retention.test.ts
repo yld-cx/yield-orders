@@ -4,6 +4,7 @@ import { cleanupEvents, retentionCutoff } from "../src/retention.ts";
 import { checkpoint, persistChunk, synchronize } from "../src/sync.ts";
 import { indexingNetwork, supportedNetworks } from "../src/networks.ts";
 import {
+  eventKeyPrefix,
   TestDatabase,
   environment,
   fakeRpc,
@@ -89,7 +90,8 @@ test("bounded cleanup resumes over later batches without modifying token metadat
   assert.equal(await cleanupEvents(db.db, 8453, cutoff, 2), 0);
   assert.equal(db.rows("SELECT * FROM tokens").length, 1);
   assert.equal(
-    db.rows("SELECT meta FROM state WHERE key='events:8453'")[0]!.meta,
+    db.rows(`SELECT meta FROM state WHERE key='${eventKeyPrefix}8453'`)[0]!
+      .meta,
     saved,
   );
 });
@@ -123,7 +125,7 @@ test("atomic ingestion never restores expired events but still advances historic
   );
   assert.equal(
     db.rows(
-      "SELECT json_extract(meta, '$.lastBlock') AS n FROM state WHERE key='events:8453'",
+      `SELECT json_extract(meta, '$.lastBlock') AS n FROM state WHERE key='${eventKeyPrefix}8453'`,
     )[0]!.n,
     20,
   );

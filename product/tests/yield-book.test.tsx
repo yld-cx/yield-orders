@@ -23,7 +23,12 @@ const mocks = vi.hoisted(() => ({
   flow: vi.fn(),
 }));
 vi.mock("@tanstack/react-query", () => ({ useQuery: mocks.query }));
-vi.mock("@/lib/rpc", () => ({ getSdk: () => ({ discover: mocks.discover }) }));
+vi.mock("@/lib/rpc", () => ({
+  getSdk: () => ({
+    discover: mocks.discover,
+    publicClient: { getBlock: async () => ({ timestamp: 100n }) },
+  }),
+}));
 vi.mock("wagmi", () => ({ useConnection: () => ({}) }));
 vi.mock("@/components/transactions/transaction-flow", () => ({
   TransactionFlow: (props: { label: string }) => {
@@ -67,10 +72,15 @@ const state: TickState = {
   priceX128: priceAtTick(identities[0].priceTick),
   durationDays: 7n,
   availableSupply: 500n,
+  availableX36: 500n * 10n ** 36n,
+  pairId: 1n,
+  direction: 0,
+  priceTick: 0,
+  linkedPrincipalX36: 0n,
+  totalShares: 0n,
   workingSupply: 0n,
-  exitWorking: 0n,
-  activeWorking: 0n,
-  activePrincipal: 500n,
+  exitWorkingX36: 0n * 10n ** 36n,
+  regularPrincipalX36: 500n * 10n ** 36n,
   settleCursor: 0n,
 };
 const result: DiscoveryResult = {
@@ -126,8 +136,7 @@ describe("single-side discovery", () => {
     expect(mocks.discover).toHaveBeenCalledWith(42n, {
       canonicalTicks: window,
       direction: 1,
-      duration: 7,
-      stepTicks: 100,
+      includeEmpty: true,
     });
     expect(options.refetchInterval).toBe(QUERY_TIMING.liveRefresh);
     expect(book.levels).toHaveLength(10);
@@ -202,6 +211,7 @@ describe("Limit execution", () => {
         kind: "supply",
         tickId: identity.id,
         amount: 0n,
+        deadline: 400n,
         initialize: {
           tokenA: a,
           tokenB: b,

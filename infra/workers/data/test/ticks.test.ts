@@ -1,3 +1,5 @@
+import { PROTOCOL_DATA_PATH } from "@yld-cx/sdk/endpoints";
+import { pairIdFor } from "@yld-cx/sdk/ethereum";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { dataQuery } from "@yld-cx/skills/data-query";
@@ -38,8 +40,16 @@ function testDatabase() {
       .run(
         `${chainId}:${id}`,
         chainId,
-        JSON.stringify({ ...state, tickId: id, active }, (_, value) =>
-          typeof value === "bigint" ? value.toString() : value,
+        JSON.stringify(
+          {
+            ...state,
+            tickId: id,
+            active,
+            pairId: pairIdFor(state.asset, state.quote),
+            direction:
+              state.asset.toLowerCase() < state.quote.toLowerCase() ? 0 : 1,
+          },
+          (_, value) => (typeof value === "bigint" ? value.toString() : value),
         ),
         timestamp,
       );
@@ -186,7 +196,7 @@ test("/ticks canonicalizes valid queries, caches results and preserves uint256 s
   putTick(8453, { ...tick, asset: B, id: 2n, availableSupply: 9n }, true, 8);
   putTick(8453, { ...tick, id: 3n });
   putTick(1, { ...tick, asset: B, id: 4n, availableSupply: 100n }, true, 10);
-  const raw = new URL("https://data.test/ticks");
+  const raw = new URL(`https://data.test${PROTOCOL_DATA_PATH}/ticks`);
   raw.search = new URLSearchParams({
     quote: Q,
     asset: B.toUpperCase().replace("0X", "0x"),
@@ -204,7 +214,7 @@ test("/ticks canonicalizes valid queries, caches results and preserves uint256 s
   const location = redirect.headers.get("location")!;
   assert.equal(
     location,
-    `/ticks?asset=${B}&chainIds=1%2C8453&limit=1&order=desc&page=2&quote=${Q}&sort=availableSupply`,
+    `${PROTOCOL_DATA_PATH}/ticks?asset=${B}&chainIds=1%2C8453&limit=1&order=desc&page=2&quote=${Q}&sort=availableSupply`,
   );
   const before = db.queries;
   const selected = await request(new URL(location, raw));
@@ -245,6 +255,8 @@ test("/ticks canonicalizes valid queries, caches results and preserves uint256 s
       {
         chainId: 8453,
         tickId: "1",
+        pairId: pairIdFor(B, Q).toString(),
+        direction: 1,
         asset: B,
         quote: Q,
         priceX128: tick.priceX128.toString(),
@@ -280,7 +292,9 @@ test("/ticks canonicalizes valid queries, caches results and preserves uint256 s
     "page=0&page=1",
     "where=anything",
   ]) {
-    const invalid = await request(new URL(`/ticks?${query}`, raw));
+    const invalid = await request(
+      new URL(`${PROTOCOL_DATA_PATH}/ticks?${query}`, raw),
+    );
     assert.equal(invalid.status, 400, query);
     assert.equal(invalid.headers.get("cache-control"), "no-store");
   }

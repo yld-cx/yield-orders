@@ -1,7 +1,8 @@
+import { providerFixture, emptyLeg } from "./fixtures/protocol";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ProviderPosition, Token } from "@yld-cx/sdk";
-import { protocolAbi, Q128, type Preview } from "@yld-cx/sdk/ethereum";
+import type { Token } from "@yld-cx/sdk";
+import { Q128, type Preview } from "@yld-cx/sdk/ethereum";
 import { TransactionPreview } from "@/components/transactions/transaction-preview";
 
 const asset: Token = {
@@ -19,12 +20,6 @@ const quote: Token = {
   name: "USD Coin",
   decimals: 6,
 };
-const providerFields = protocolAbi.find(
-  (f) => f.type === "function" && f.name === "getEarnPosition",
-)!.outputs[0].components;
-const emptyProvider = Object.fromEntries(
-  providerFields.map((field) => [field.name, 0n]),
-) as ProviderPosition;
 const base = {
   account: asset.address as `0x${string}`,
   chainId: 8453,
@@ -79,10 +74,15 @@ describe("action previews", () => {
             priceX128: price,
             durationDays: 7n,
             availableSupply: amount,
+            availableX36: amount * 10n ** 36n,
+            pairId: 1n,
+            direction: 0,
+            priceTick: 0,
+            linkedPrincipalX36: 0n,
+            totalShares: 0n,
             workingSupply: 0n,
-            activeWorking: 0n,
-            activePrincipal: amount,
-            exitWorking: 0n,
+            regularPrincipalX36: amount * 10n ** 36n,
+            exitWorkingX36: 0n * 10n ** 36n,
             settleCursor: 0n,
           },
         },
@@ -102,20 +102,22 @@ describe("action previews", () => {
       const { main, details } = render({
         ...base,
         action: { kind: "supply", tickId: 1n, amount: 10n ** 18n },
-        provider: {
-          ...emptyProvider,
-          activePrincipal: (existing ? 2n : 1n) * 10n ** 18n,
-        },
+        provider: providerFixture((existing ? 2n : 1n) * 10n ** 18n),
         tick: {
           asset: asset.address as `0x${string}`,
           quote: quote.address as `0x${string}`,
           priceX128: (1n << 128n) / 10n ** 12n,
           durationDays: 7n,
           availableSupply: 10n ** 18n,
+          availableX36: 10n ** 18n * 10n ** 36n,
+          pairId: 1n,
+          direction: 0,
+          priceTick: 0,
+          linkedPrincipalX36: 0n,
+          totalShares: 0n,
           workingSupply: 0n,
-          activeWorking: 0n,
-          activePrincipal: 10n ** 18n,
-          exitWorking: 0n,
+          regularPrincipalX36: 10n ** 18n * 10n ** 36n,
+          exitWorkingX36: 0n * 10n ** 36n,
           settleCursor: 0n,
         },
       });
@@ -138,13 +140,13 @@ describe("action previews", () => {
   );
 
   it.each([
-    "outstandingActiveYieldAsset",
-    "outstandingExitYieldAsset",
-  ] as const)("preserves the vesting warning for %s", (field) => {
+    { outstandingYield: { hi: 0n, lo: 1n } },
+    { exitClaimsX36: { ...emptyLeg.exitClaimsX36, yield: { hi: 0n, lo: 1n } } },
+  ])("preserves the vesting warning for outstanding Yield", (leg) => {
     const { main } = render({
       ...base,
       action: { kind: "supply", tickId: 1n, amount: 1n },
-      provider: { ...emptyProvider, activePrincipal: 1n, [field]: 1n },
+      provider: providerFixture(1n, leg),
     });
     expect(main).toContain("Supply restarts vesting of uncollected Yield.");
   });
@@ -168,9 +170,10 @@ describe("action previews", () => {
           tickSeq: 0n,
           user: base.account,
           assetAmount: 10n ** BigInt(a.decimals),
+          originalAssetAmount: 10n ** BigInt(a.decimals),
           quotePrincipal: 3n * 10n ** BigInt(q.decimals),
           fullTermYieldAsset: 10n ** BigInt(a.decimals),
-          closeFee: 20n,
+          remainingYieldAsset: 0n,
           openedAt: 100n,
           maturity: 604900n,
           status: 1,
@@ -210,15 +213,11 @@ describe("action previews", () => {
           kind: "swap",
           tickId: 1n,
           amount: 1n,
+          minAssetOut: 1n,
           maxQuoteIn: 4n * 10n ** BigInt(q.decimals),
           deadline: 200n,
         },
-        swap: {
-          assetAmount: 1n,
-          quotePrincipal: 3n * 10n ** BigInt(q.decimals),
-          swapFee: 1n,
-          providerSwapProceeds: 2n,
-        },
+        swap: [3n * 10n ** BigInt(q.decimals), 1n],
       },
       a,
       q,
@@ -243,10 +242,15 @@ describe("action previews", () => {
         priceX128: 1n,
         durationDays: 7n,
         availableSupply: 1n,
+        availableX36: 1n * 10n ** 36n,
+        pairId: 1n,
+        direction: 0,
+        priceTick: 0,
+        linkedPrincipalX36: 0n,
+        totalShares: 0n,
         workingSupply: 0n,
-        activeWorking: 0n,
-        activePrincipal: 1n,
-        exitWorking: 0n,
+        regularPrincipalX36: 1n * 10n ** 36n,
+        exitWorkingX36: 0n * 10n ** 36n,
         settleCursor: 0n,
       },
     });

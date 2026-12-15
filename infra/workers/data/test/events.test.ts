@@ -1,3 +1,4 @@
+import { PROTOCOL_DATA_PATH } from "@yld-cx/sdk/endpoints";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -18,6 +19,7 @@ import { indexingNetwork, supportedNetworks } from "../src/networks.ts";
 import { checkpoint, lastBlock, persistChunk } from "../src/sync.ts";
 import worker from "../src/index.ts";
 import {
+  eventKeyPrefix,
   A,
   B,
   TestDatabase,
@@ -37,8 +39,9 @@ test("ABI is authoritative and contains every expected emitted event", () => {
     "Collected",
     "UseOpened",
     "TermRepaid",
-    "TermClosed",
-    "ImmediateSwap",
+    "Closed",
+    "Swapped",
+    "Flash",
     "DomainScaleChanged",
     "DomainGenerationFinalized",
     "ProtocolFeesCollected",
@@ -48,14 +51,16 @@ test("ABI is authoritative and contains every expected emitted event", () => {
 });
 
 test("decode ABI arguments, preserve bigint precision, addresses and blockchain timestamps", () => {
-  const amount = 2n ** 200n;
+  const amount = 2n ** 96n;
   const result = decodeLog(8453, supplied(10, 0, amount), 1792252800n)!;
   assert.equal(result.id, `8453:${hash(500)}:0`);
   assert.equal(result.timestamp, 1792252800);
   assert.deepEqual(JSON.parse(result.meta), {
     tickId: "123",
-    supplier: A,
-    assetAmount: amount.toString(),
+    owner: A,
+    linked: false,
+    assetIn: amount.toString(),
+    ownershipOut: (amount * 10n ** 36n).toString(),
     referrer: B,
     transactionHash: hash(500),
     blockHash: hash(10),
@@ -80,7 +85,7 @@ test("multiple event names, allowlisted JSON properties, timestamp and block ran
     chainId: "8453",
     eventNames: "Supplied,UseOpened",
     tickId: "123",
-    supplier: A,
+    owner: A,
     referrer: B.toUpperCase().replace("0X", "0x"),
     from: "99",
     to: "101",
@@ -135,7 +140,7 @@ test("query validation rejects SQL injection, unknown filters, malformed cursors
     "chainId=8453&sql=SELECT",
     "chainId=8453&eventNames=Supplied%27",
     "chainId=8453&tickId=1%20OR%201=1",
-    "chainId=8453&supplier=bad",
+    "chainId=8453&owner=bad",
     "chainId=8453&limit=101",
     "chainId=8453&limit=0",
     "chainId=8453&cursor=invalid",
@@ -157,17 +162,25 @@ test("each required protocol log resolves the named tickId, regardless of indexe
     "Withdrawn",
     "UseOpened",
     "TermRepaid",
-    "TermClosed",
-    "ImmediateSwap",
+    "Closed",
+    "Swapped",
+    "Collected",
   ]);
-  const value = ({ name, type }: AbiParameter) =>
-    name === "tickId"
-      ? id
-      : type === "address"
-        ? A
-        : ["uint8", "int32"].includes(type)
-          ? 0
-          : 7n;
+  const value = (parameter: AbiParameter): unknown => {
+    const { name, type } = parameter;
+    if (name === "tickId") return id;
+    if (type === "address") return A;
+    if (type === "bool") return false;
+    if (type === "tuple" && "components" in parameter)
+      return Object.fromEntries(
+        parameter.components.map((component) => [
+          component.name,
+          value(component),
+        ]),
+      );
+    if (["uint8", "uint16", "int32"].includes(type)) return 0;
+    return 7n;
+  };
   for (const event of eventAbi.filter(
     ({ name }) => changes.has(name) || name === "Collected",
   )) {
@@ -250,7 +263,8 @@ test("superseded revisions cannot write events or tick rows", async () => {
   );
   assert.equal(db.rows("SELECT meta FROM ticks")[0]!.meta, tick.meta);
   assert.equal(
-    db.rows("SELECT meta FROM state WHERE key='events:8453'")[0]!.meta,
+    db.rows(`SELECT meta FROM state WHERE key='${eventKeyPrefix}8453'`)[0]!
+      .meta,
     next,
   );
 });
@@ -259,8 +273,11 @@ test("HTTP routing handles CORS, invalid inputs, methods and database failures",
   const env = environment();
   const request = (path: string, init?: RequestInit) =>
     new Request(`https://data.test${path}`, init);
+  const eventsPath = `${PROTOCOL_DATA_PATH}/events`;
   let response = await worker.fetch(
-    request("/events?chainId=8453", { headers: { origin: "https://yld.cx" } }),
+    request(`${eventsPath}?chainId=8453`, {
+      headers: { origin: "https://yld.cx" },
+    }),
     env,
   );
   assert.equal(response.status, 200);
@@ -275,18 +292,21 @@ test("HTTP routing handles CORS, invalid inputs, methods and database failures",
   assert.equal(
     (
       await worker.fetch(
-        request("/events", { headers: { origin: "https://evil.test" } }),
+        request(eventsPath, { headers: { origin: "https://evil.test" } }),
         env,
       )
     ).status,
     403,
   );
-  assert.equal((await worker.fetch(request("/events"), env)).status, 400);
+  assert.equal((await worker.fetch(request(eventsPath), env)).status, 400);
   assert.equal(
-    (await worker.fetch(request("/events", { method: "POST" }), env)).status,
+    (await worker.fetch(request(eventsPath, { method: "POST" }), env)).status,
     405,
   );
-  response = await worker.fetch(request("/events", { method: "OPTIONS" }), env);
+  response = await worker.fetch(
+    request(eventsPath, { method: "OPTIONS" }),
+    env,
+  );
   assert.equal(response.status, 204);
   assert.equal(response.headers.get("cache-control"), "no-store");
   assert.equal((await worker.fetch(request("/sql"), env)).status, 404);
@@ -298,7 +318,7 @@ test("HTTP routing handles CORS, invalid inputs, methods and database failures",
       },
     } as unknown as D1Database,
   };
-  response = await worker.fetch(request("/events?chainId=8453"), broken);
+  response = await worker.fetch(request(`${eventsPath}?chainId=8453`), broken);
   assert.equal(response.status, 503);
   assert.ok(!(await response.text()).includes("secret"));
 });
@@ -309,7 +329,9 @@ test("event cache headers apply to successful pages and never to invalid filters
   insertRow(db, row(1));
   insertRow(db, row(2));
   const first = await worker.fetch(
-    new Request("https://md.yld.cx/events?chainId=8453&limit=1"),
+    new Request(
+      `https://md.yld.cx${PROTOCOL_DATA_PATH}/events?chainId=8453&limit=1`,
+    ),
     env,
   );
   assert.equal(first.status, 200);
@@ -318,7 +340,9 @@ test("event cache headers apply to successful pages and never to invalid filters
     "public, max-age=300, s-maxage=300",
   );
   const { nextCursor } = (await first.json()) as { nextCursor: string };
-  const page = new URL("https://md.yld.cx/events?chainId=8453&limit=1");
+  const page = new URL(
+    `https://md.yld.cx${PROTOCOL_DATA_PATH}/events?chainId=8453&limit=1`,
+  );
   page.searchParams.set("cursor", nextCursor);
   const second = await worker.fetch(new Request(page), env);
   assert.equal(second.status, 200);

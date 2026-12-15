@@ -13,7 +13,7 @@
       },
       {
         "internalType": "address",
-        "name": "usd",
+        "name": "usdToken",
         "type": "address"
       },
       {

@@ -29,6 +29,7 @@ import {
   predictAgentWallet,
   safeAgentSigner,
   safeEntryPointDeposit,
+  safeNativeDeposit,
   safeOwnerChange,
   safeOwnerExecution,
   safeUserOperationData,
@@ -43,7 +44,7 @@ import {
   toPackedUserOperation,
 } from "viem/account-abstraction";
 import { readSigner } from "../src/credentials.ts";
-import { getNetwork } from "@yld-cx/sdk/ethereum";
+import { DATA_SUFFIX, getNetwork, swapAssetOut } from "@yld-cx/sdk/ethereum";
 import {
   commandInputs,
   createSkills,
@@ -76,6 +77,7 @@ type Client = Awaited<ReturnType<typeof modernClient | typeof legacyClient>>;
 type Call = { to: Address; value: bigint; data: Hex };
 type Plan = {
   chainId: number;
+  dataSuffix?: Hex;
   account: Address;
   calls: { to: Address; value: string; data: Hex }[];
 };
@@ -244,9 +246,7 @@ test(
         if (
           request.quote.route
             .flat()
-            .some(
-              ({ hooks }) => hooks && hooks.toLowerCase() !== zeroAddress,
-            )
+            .some(({ hooks }) => hooks && hooks.toLowerCase() !== zeroAddress)
         )
           customHookRoutes++;
       }
@@ -255,7 +255,9 @@ test(
     t.mock.method(
       globalThis,
       "fetch",
-      uniswapApiKey ? fetchV4 : mockUniswapOnFork(rpc as PublicClient, upstream),
+      uniswapApiKey
+        ? fetchV4
+        : mockUniswapOnFork(rpc as PublicClient, upstream),
     );
     const mockWorker = createWorker({
       client: () => rpc as PublicClient,
@@ -406,8 +408,24 @@ test(
       JSON.stringify(needGas.structuredContent),
       /Fund the Agent Wallet/,
     );
-    for (const sub of [subs[0], subs[2]])
-      await send(owner, call(sub, "0x", parseEther("0.03")));
+    for (const sub of [subs[0], subs[2]]) {
+      const value = parseEther("0.03");
+      const deposit = safeNativeDeposit(base.id, sub, value);
+      const hash = await wallet.sendTransaction({
+        ...deposit,
+        account: owner,
+        dataSuffix: DATA_SUFFIX[base.id],
+      });
+      assert.equal(
+        (await rpc.waitForTransactionReceipt({ hash })).status,
+        "success",
+      );
+      assert.equal(await rpc.getBalance({ address: sub }), value);
+      assert.equal(
+        (await rpc.getTransaction({ hash })).input,
+        deposit.data + DATA_SUFFIX[base.id]!.slice(2),
+      );
+    }
     await send(
       owner,
       call(
@@ -442,6 +460,13 @@ test(
         input,
       );
       assert.equal(execution.status, expected);
+      const onchain = await testBundler.bundler.getUserOperation({
+        hash: execution.userOperationHash,
+      });
+      const suffix = DATA_SUFFIX[base.id]!.slice(2);
+      assert.ok(onchain.userOperation.callData.endsWith(suffix));
+      assert.equal(onchain.userOperation.callData.split(suffix).length, 2);
+
       const receipt = await tool<{
         status: string;
         events: { eventName: string }[];
@@ -463,8 +488,7 @@ test(
         return fallbackFetch(input, init);
       if (--remainingRequests < 0)
         throw new Error("Too many subrequests by single Worker invocation.");
-      if (request.url === chainEndpoint)
-        return upstream(url, init);
+      if (request.url === chainEndpoint) return upstream(url, init);
       const body = (await request.json()) as {
         id: number;
         method: string;
@@ -519,7 +543,9 @@ test(
       events: { eventName: string }[];
     }>(httpAgent, "status", { userOperationHash: execution.userOperationHash });
     assert.equal(reconciled.status, "confirmed");
-    assert.ok(reconciled.events.some(({ eventName }) => eventName === "Supplied"));
+    assert.ok(
+      reconciled.events.some(({ eventName }) => eventName === "Supplied"),
+    );
     testBundler.resetResponse();
     assert.ok(
       (await rpc.getBalance({ address: subs[0] })) < initialMakerBalance,
@@ -590,7 +616,11 @@ test(
       amount: "0.002",
     };
     type MarketQuote = { slippage: number; minimumOutput: { raw: string } };
-    const defaultQuote = await tool<MarketQuote>(taker.agent, "quote", marketSwap);
+    const defaultQuote = await tool<MarketQuote>(
+      taker.agent,
+      "quote",
+      marketSwap,
+    );
     const customQuote = await tool<MarketQuote>(taker.agent, "quote", {
       ...marketSwap,
       slippage: 0.75,
@@ -598,7 +628,8 @@ test(
     assert.equal(defaultQuote.slippage, 0.5);
     assert.equal(customQuote.slippage, 0.75);
     assert.ok(
-      BigInt(customQuote.minimumOutput.raw) < BigInt(defaultQuote.minimumOutput.raw),
+      BigInt(customQuote.minimumOutput.raw) <
+        BigInt(defaultQuote.minimumOutput.raw),
     );
     await perform(taker.agent, {
       ...marketSwap,
@@ -612,56 +643,58 @@ test(
     );
     assert.ok((await tokenBalance(usdc, subs[2])) > beforeSwap);
 
-    const opportunity = {
-      ...limit,
-      price: "1",
-      amount: "0.05",
-      durationDays: 7,
-    };
-    const cheap = await tool<{ tickId: string }>(
-      maker.agent,
-      "quote",
-      opportunity,
-    );
-    await perform(maker.agent, opportunity);
-    const unprofitable = await taker.agent.callTool({
-      name: "prepare",
-      arguments: {
-        operation: "resolve",
-        tickId: cheap.tickId,
-        minProfitUsd: "100000",
-      },
-    });
-    assert.equal(unprofitable.isError, true);
-    assert.match(
-      JSON.stringify(unprofitable.structuredContent),
-      /unprofitable after gas/,
-    );
-    const beforeResolve = await tokenBalance(usdc, subs[2]);
-    const resolved = await tool<{ status: string; userOperationHash: Hex }>(
-      taker.agent,
-      "execute",
-      {
-        operation: "resolve",
-        tickId: cheap.tickId,
-        minProfitUsd: "0.01",
-      },
-    );
-    assert.equal(resolved.status, "submitted");
-    const resolution = await tool<{
-      status: string;
-      resolverEvents: { eventName: string; args: { to?: Address } }[];
-    }>(taker.agent, "status", {
-      userOperationHash: resolved.userOperationHash,
-    });
-    assert.equal(resolution.status, "confirmed");
-    assert.ok(
-      resolution.resolverEvents.some(
-        ({ eventName, args }) =>
-          eventName === "Resolved" && args.to === subs[2],
-      ),
-    );
-    assert.ok((await tokenBalance(usdc, subs[2])) > beforeResolve);
+    if (resolverDeploymentFor(base.id)) {
+      const opportunity = {
+        ...limit,
+        price: "1",
+        amount: "0.05",
+        durationDays: 7,
+      };
+      const cheap = await tool<{ tickId: string }>(
+        maker.agent,
+        "quote",
+        opportunity,
+      );
+      await perform(maker.agent, opportunity);
+      const unprofitable = await taker.agent.callTool({
+        name: "prepare",
+        arguments: {
+          operation: "resolve",
+          tickId: cheap.tickId,
+          minProfitUsd: "100000",
+        },
+      });
+      assert.equal(unprofitable.isError, true);
+      assert.match(
+        JSON.stringify(unprofitable.structuredContent),
+        /unprofitable after gas/,
+      );
+      const beforeResolve = await tokenBalance(usdc, subs[2]);
+      const resolved = await tool<{ status: string; userOperationHash: Hex }>(
+        taker.agent,
+        "execute",
+        {
+          operation: "resolve",
+          tickId: cheap.tickId,
+          minProfitUsd: "0.01",
+        },
+      );
+      assert.equal(resolved.status, "submitted");
+      const resolution = await tool<{
+        status: string;
+        resolverEvents: { eventName: string; args: { to?: Address } }[];
+      }>(taker.agent, "status", {
+        userOperationHash: resolved.userOperationHash,
+      });
+      assert.equal(resolution.status, "confirmed");
+      assert.ok(
+        resolution.resolverEvents.some(
+          ({ eventName, args }) =>
+            eventName === "Resolved" && args.to === subs[2],
+        ),
+      );
+      assert.ok((await tokenBalance(usdc, subs[2])) > beforeResolve);
+    }
 
     const rent = { operation: "rent", tickId, amount: "0.005" };
     const terms = await tool<{
@@ -695,9 +728,9 @@ test(
     const swap = { operation: "swap", tickId, amount: "0.001" };
     const cost = await tool<{
       requiredInput: { amount: string };
-      swapFeeIncludedInQuote: { amount: string };
+      takerFee: { amount: string };
     }>(taker.agent, "quote", swap);
-    assert.ok(Number(cost.swapFeeIncludedInQuote.amount) > 0);
+    assert.ok(Number(cost.takerFee.amount) > 0);
     const balance = async (client: Client) =>
       tool<{ tokens: { amount: string }[] }>(client, "balances", {
         tokens: [weth, usdc],
@@ -709,12 +742,12 @@ test(
           ...swap,
           maxQuoteIn: cost.requiredInput.amount,
         })
-      ).includes("ImmediateSwap"),
+      ).includes("Swapped"),
     );
     const after = await balance(taker.agent);
     assert.equal(
       parseEther(after.tokens[0].amount) - parseEther(before.tokens[0].amount),
-      parseEther("0.001"),
+      swapAssetOut(parseEther("0.001")),
     );
     assert.equal(
       parseUnits(before.tokens[1].amount, 6) -
@@ -722,11 +755,21 @@ test(
       parseUnits(cost.requiredInput.amount, 6),
     );
 
-    assert.ok((await perform(renter.agent, { ...rentRequest, deadline: await deadline() })).includes("UseOpened"));
+    assert.ok(
+      (
+        await perform(renter.agent, {
+          ...rentRequest,
+          deadline: await deadline(),
+        })
+      ).includes("UseOpened"),
+    );
     const active = await tool<{
       rentals: { positionId: string; maturity: string }[];
     }>(renter.agent, "portfolio");
-    assert.notEqual(active.rentals[0].positionId, renterPositions.rentals[0].positionId);
+    assert.notEqual(
+      active.rentals[0].positionId,
+      renterPositions.rentals[0].positionId,
+    );
     await local.increaseTime({
       seconds:
         Number(active.rentals[0].maturity) -
@@ -751,7 +794,7 @@ test(
     assert.equal(closePreview.status, "simulated");
     assert.ok(
       (await perform(renter.agent, { operation: "settle", tickId })).includes(
-        "TermClosed",
+        "Closed",
       ),
     );
     assert.equal(
@@ -764,7 +807,7 @@ test(
       operation: "withdraw",
       tickId,
       amount: "0.001",
-      minImmediateAssetOut: "0",
+      minAssetOut: "0",
     });
 
     const replacement = await newSigner(fetch);
@@ -852,16 +895,18 @@ test(
 );
 
 for (const [slug, chain, fork, wrapped, stable] of [
+  ["base", base, forkUrl, weth, usdc],
   [
-    "base", base, forkUrl, weth, usdc,
-  ],
-  [
-    "ethereum", mainnet, process.env.YLD_ETHEREUM_FORK_RPC_URL,
+    "ethereum",
+    mainnet,
+    process.env.YLD_ETHEREUM_FORK_RPC_URL,
     "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
     "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
   ],
   [
-    "robinhood", robinhood, process.env.YLD_ROBINHOOD_FORK_RPC_URL,
+    "robinhood",
+    robinhood,
+    process.env.YLD_ROBINHOOD_FORK_RPC_URL,
     "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
     "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
   ],
@@ -1235,10 +1280,14 @@ test(
     const [, , , , account, taker] = await wallet.getAddresses();
     const runCli = promisify(execFile);
     async function cli<T>(...args: string[]): Promise<T> {
-      const { stdout } = await runCli(process.execPath, [process.env.YLD_PACKED_CLI!, ...args], {
-        encoding: "utf8",
-        env: { ...process.env, YLD_RPC_URL: url.toString() },
-      });
+      const { stdout } = await runCli(
+        process.execPath,
+        [process.env.YLD_PACKED_CLI!, ...args],
+        {
+          encoding: "utf8",
+          env: { ...process.env, YLD_RPC_URL: url.toString() },
+        },
+      );
       return JSON.parse(stdout);
     }
     async function send(
@@ -1246,12 +1295,14 @@ test(
       data: Hex,
       value = 0n,
       sender: Address = account,
+      dataSuffix?: Hex,
     ) {
       const hash = await wallet.sendTransaction({
         account: sender,
         to,
         data,
         value,
+        dataSuffix,
       });
       assert.equal(
         (await rpc.waitForTransactionReceipt({ hash })).status,
@@ -1269,7 +1320,13 @@ test(
       assert.equal(prepared.plan.chainId, base.id);
       assert.equal(prepared.plan.account.toLowerCase(), sender.toLowerCase());
       for (const approval of prepared.plan.calls.slice(0, -1))
-        await send(approval.to, approval.data, BigInt(approval.value), sender);
+        await send(
+          approval.to,
+          approval.data,
+          BigInt(approval.value),
+          sender,
+          prepared.plan.dataSuffix,
+        );
       const simulation = await cli<{ status: string; plan: Plan }>(
         "simulate",
         "--account",
@@ -1279,12 +1336,22 @@ test(
       assert.equal(simulation.status, "simulated");
       assert.equal(simulation.plan.calls.length, 1);
       const [{ to, data, value }] = simulation.plan.calls;
-      const hash = await send(to, data, BigInt(value), sender);
-      const receipt = await cli<{ status: string; events: { eventName: string }[] }>(
-        "status",
-        "--hash",
-        hash,
+      assert.equal(simulation.plan.dataSuffix, DATA_SUFFIX[base.id]);
+      const hash = await send(
+        to,
+        data,
+        BigInt(value),
+        sender,
+        simulation.plan.dataSuffix,
       );
+      assert.equal(
+        (await rpc.getTransaction({ hash })).input,
+        data + simulation.plan.dataSuffix!.slice(2),
+      );
+      const receipt = await cli<{
+        status: string;
+        events: { eventName: string }[];
+      }>("status", "--hash", hash);
       assert.equal(receipt.status, "confirmed");
       return receipt.events.map(({ eventName }) => eventName);
     }
@@ -1380,9 +1447,9 @@ test(
     ];
     const swapQuote = await cli<{
       requiredInput: { amount: string };
-      swapFeeIncludedInQuote: { amount: string };
+      takerFee: { amount: string };
     }>("quote", ...swap);
-    assert.ok(Number(swapQuote.swapFeeIncludedInQuote.amount) > 0);
+    assert.ok(Number(swapQuote.takerFee.amount) > 0);
     async function balance() {
       const { tokens } = await cli<{ tokens: { amount: string }[] }>(
         "balances",
@@ -1401,9 +1468,9 @@ test(
           "--max-quote-in",
           swapQuote.requiredInput.amount,
         ])
-      ).includes("ImmediateSwap"),
+      ).includes("Swapped"),
     );
-    assert.equal((await balance()) - before, parseEther("0.001"));
+    assert.equal((await balance()) - before, swapAssetOut(parseEther("0.001")));
 
     const rent = [
       "--operation",
@@ -1466,7 +1533,7 @@ test(
           "--position-id",
           active.positionId,
         ])
-      ).includes("TermClosed"),
+      ).includes("Closed"),
     );
     assert.equal((await rentals()).length, 0);
     assert.ok(
@@ -1478,7 +1545,7 @@ test(
           quote.tickId,
           "--amount",
           "0.001",
-          "--min-immediate-asset-out",
+          "--min-asset-out",
           "0",
         ])
       ).includes("Withdrawn"),

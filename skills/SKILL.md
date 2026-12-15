@@ -1,20 +1,20 @@
 ---
 name: skills
-description: Discover Yield Orders markets, inspect positions, and quote or prepare Limit, Swap, Rent, Uniswap market swaps, and YieldResolver arbitrage.
+description: Discover Yield Orders markets, inspect positions, and quote or prepare Limit, Swap, Rent, Uniswap market swaps, YieldResolver arbitrage, and Multiply.
 compatibility: Network access and an MCP client or Node.js 24 or later. Execution requires an external wallet or an authenticated Agent Wallet.
 metadata:
   package: "@yld-cx/skills"
 ---
 
-# Yield Orders
+# Yield Orders v0.5
 
-[Yield Orders app](https://yld.cx) · [Source code](https://github.com/yld-cx/yield-orders)
+[Yield Orders app](https://yld.cx) · [Source code](https://github.com/yld-cx/yield-orders) · [Deployment config](https://github.com/yld-cx/yield-orders/blob/main/protocol/ethereum/deployments/config.json)
 
 Yield Orders is a permissionless market for fixed-price swaps and fixed-term liquidity rentals. A Tick defines the **Asset** a provider supplies and a taker receives, the **Quote** token the taker pays or locks, the price in Quote per Asset, and the rental duration. For the displayed market pair an Ask supplies the market base token and a Bid supplies the market quote token. Inspect the actual Asset and Quote addresses before using either side.
 
 - **Limit (Provide)** deposits Asset at the selected price and term. A taker can swap it for Quote or borrow it in a rental. Yield depends on utilization, vesting and settlement. The marginal term rate describes the current pool and does not predict provider returns.
-- **Swap** pays Quote immediately for an exact amount of Asset. The protocol fee is deducted from Quote proceeds, so the quoted total already includes it.
-- **Rent** receives Asset and locks Quote principal. The opening fixes the full-term rental yield in Asset. To recover Quote, the owner must repay the Asset principal and accrued Asset yield **before** maturity. If the rental expires, the renter keeps the Asset already received and forfeits the locked Quote. Providers receive the Quote net of the frozen close fee.
+- **Swap** pays Quote immediately and receives Asset net of the 0.1% taker fee. The quoted input and output reflect the fee and rounding.
+- **Rent** receives Asset and locks Quote principal. The opening fixes the full-term rental yield in Asset. To recover Quote, the owner must repay the Asset principal and accrued Asset yield **before** maturity. If the rental expires, the renter keeps the Asset already received and forfeits the locked Quote. Core applies the conversion fee for each provider allocation at settlement.
 
 ## Integrations
 
@@ -40,7 +40,7 @@ npx @yld-cx/skills portfolio --chain base --account "$ACCOUNT"
 npx @yld-cx/skills quote --chain base --operation rent --tick-id "$TICK_ID" --amount 0.001
 ```
 
-The book scans an explicit price grid and term. Inspect `window.complete`, bids, asks and each level's available quantity. A successful empty window means no discovered ticks in that window. Defaults are 100 ticks per step and seven days. The example uses an illustrative base tick. Omit it to use a live reference when available. Change `--base-tick`, `--radius` or `--duration-days` to explore more levels. Canonical ticks use ascending token-address order. Direction 1 uses the negative of the canonical tick. Pass negative values with `=`, as in `--base-tick=-196000`. A returned `referencePrice` is `quoteToken` per `baseToken` in ascending address order. Pass it through `--reference-price` or use the returned `--base-tick` in either token order. A new Limit quote takes `--token-a`, `--token-b`, `--asset`, `--price`, `--duration-days` and `--amount` in place of `--tick-id`. The price is in Quote per deposited Asset.
+The book reads occupied levels from the deployed Lens and its liquidity bitmap. Each Pair is defined by sorted tokens, the fixed 100-tick spacing and the term. Within a Pair, a Tick is defined by direction and price tick. Inspect `window.complete`, bids, asks and each level's available quantity. A successful empty window means no discovered ticks in that window. Defaults are 100 ticks per step and seven days. The example uses an illustrative base tick. Omit it to use a live reference when available. Change `--base-tick`, `--radius` or `--duration-days` to explore more levels. Canonical ticks use ascending token-address order. Direction 1 uses the negative of the canonical tick. Pass negative values with `=`, as in `--base-tick=-196000`. A returned `referencePrice` is `quoteToken` per `baseToken` in ascending address order. Pass it through `--reference-price` or use the returned `--base-tick` in either token order. A new Limit quote takes `--token-a`, `--token-b`, `--asset`, `--price`, `--duration-days` and `--amount` in place of `--tick-id`. The price is in Quote per deposited Asset.
 
 Use Swap and Rent quotes to evaluate the same liquidity with different outcomes. Choose explicit caps after reviewing a quote. For Repay, quote by `--position-id` and leave headroom for the increase in accrued yield until inclusion. The latest chain timestamp determines availability. Quotes can change with settlement or competing transactions.
 
@@ -56,7 +56,7 @@ npx @yld-cx/skills ticks --chain-ids 8453 --group-by market --limit 8 --page 0
 
 ## Prepare, simulate and submit
 
-Use `--operation provide|rent|swap|market_swap|resolve|repay|withdraw|collect|close|settle` with `prepare` and `simulate`.
+Use `--operation provide|grid|rent|swap|market_swap|resolve|repay|withdraw|collect|close|settle` with `prepare` and `simulate`.
 
 ```sh
 npx @yld-cx/skills prepare --chain base --account "$ACCOUNT" \
@@ -68,18 +68,28 @@ npx @yld-cx/skills status --chain base --hash "$TRANSACTION_HASH"
 
 If the RPC supports batch simulation, `--atomic` simulates the approvals and protocol call together. Without it, simulation requires existing onchain approvals. Set `YLD_RPC_URL` to prefer a compatible read-only RPC. Remote endpoints fall back to the selected chain's viem default on provider failures, and loopback endpoints stay pinned to the local fork. A simulation is a snapshot. The wallet pays gas even on a revert.
 
-Review the plan's chain, sender, destinations, input, limits and deadline. Authorize and send it using your wallet. Wallets with native atomic batching can execute all listed calls in order as one batch. A sequential wallet can confirm approvals in order, then refresh and simulate before sending the final protocol call. The final call includes any required protocol initialization atomically. Confirmed approvals may survive rejection or failure of a later transaction. Never split the final multicall. Use `status` to check the receipt. If a wallet has uncertain submission status, check its hash and nonce before trying again.
+Review the plan's chain, sender, destinations, input, limits and deadline. Authorize and send it using your wallet. When the unsigned plan includes `dataSuffix`, set it on the Viem client before signing or pass it as the ERC-5792 batch capability. Wallets with native atomic batching can execute all listed calls in order as one batch. A sequential wallet can confirm approvals in order, then refresh and simulate before sending the final protocol call. The final call includes any required protocol initialization atomically. Confirmed approvals may survive rejection or failure of a later transaction. Never split the final multicall. Use `status` to check the receipt. If a wallet has uncertain submission status, check its hash and nonce before trying again.
 
 ## Manage positions
 
 Use `portfolio` to identify Tick IDs, rental IDs, available and working Asset, claimable proceeds, maturity and repayment requirements. Preserve `blockNumber` while paging if you need one snapshot.
 
-- Repay takes `--position-id` and `--max-yield-asset`. To renew a rental, repay before maturity and confirm the receipt. Then quote and open a new Rent at an available Tick with fresh terms and a new deadline.
-- Withdraw takes `--tick-id`, `--amount` and `--min-immediate-asset-out`. Available Asset can return immediately. Working principal can enter the Exit pool and resolve as rentals settle.
-- Collect takes `--tick-id` and pays claimable Asset and Quote. Supply and Collect reset the provider vesting timestamp.
+- Repay takes `--position-id` and `--max-yield-asset`. Pass `--amount` to repay part of the remaining Asset and unlock a proportional share of Quote. Omit it to repay in full. To renew a rental, repay before maturity and confirm the receipt. Then quote and open a new Rent at an available Tick with fresh terms and a new deadline.
+- Withdraw takes `--tick-id`, `--amount` and optional `--min-asset-out` and `--min-quote-out`. For Linked liquidity use `--linked` with `--shares` in raw share units. Available principal can return immediately. Working principal enters Exit and resolves as rentals settle.
+- Collect takes `--tick-id` and pays claimable Asset and Quote. Pass `--linked` for a Linked position. Supply and Collect reset the provider vesting timestamp.
 - Close takes `--position-id` and is permissionless at or after maturity. Settle takes `--tick-id` and processes the next expired rental at that Tick in settlement order.
 
 Use the transaction receipt and a refreshed portfolio to verify the result.
+
+## Linked liquidity, Grid, Flash and Multiply
+
+Regular liquidity supplies a directional Tick. Add `--linked` to Provide to supply shares in both directions. The paired price tick is `100 − priceTick` in the opposite direction. Linked positions reinvest net conversion proceeds into the opposite leg. The portfolio shows shares, both legs and position groups by Pair.
+
+Use `prepare --operation grid` with one Pair, an Asset and matching repeated `--prices` and `--amounts` options. All levels must use the same rental duration and liquidity mode. Grid initialization and deposits execute in one Core multicall. Use `simulate --operation grid` to check the wallet batch.
+
+Use `flash --token "$TOKEN" --amount 1 --callback "$BORROWER" --data "$CALLBACK_DATA"` to construct and simulate a call from a deployed borrower implementing `onYieldOrdersFlash`. The borrower calls Core and Core pulls principal plus the returned fee from it during the same transaction. The tool returns the call for composition inside the borrower.
+
+Use `multiply --token "$TOKEN" --account "$OWNER"` to read a Position Account. Use `--action open --side pump --amount 10 --multiplier 2` to simulate an opening, or `--action close` to simulate settlement. Amount is additional capital in the market's USD token. Submit the returned atomic batch from the Position Account owner to authorize its Safe transaction. Opening and closing use the deployed Multiply contract, canonical Safe code and Morpho funding.
 
 ## Market swaps and arbitrage
 

@@ -1,20 +1,21 @@
 {
-  "version": "0.4",
+  "version": "0.5",
   "unit": "raw token units; X36 values are decimal integer strings",
   "principalPrecision": "1000000000000000000000000000000000000",
   "withdrawal": {
     "providerBeforeX36": "4500000000000000000000000000000000000",
-    "withdrawRaw": "4",
+    "withdrawPrincipalX36": "4000000000000000000000000000000000000",
     "remainingProviderX36": "500000000000000000000000000000000000",
-    "remainingActiveRaw": "2",
-    "owedActiveYieldRaw": "1000000000000000001",
+    "owedActiveYieldX36": "1000000000000000001142857142857142857142857142857142857",
+    "priorVestedCreditX36": "900000000000000000000000000000000000",
     "elapsedSeconds": "7200",
     "durationSeconds": "86400",
-    "yieldForWithdrawRaw": "888888888888888889",
-    "yieldOutRaw": "74074074074074074",
-    "unvestedYieldRaw": "814814814814814815",
-    "yieldSumIncrement": "0",
-    "assetFeeRaw": "814814814814814815"
+    "attributableYieldX36": "888888888888888889904761904761904761904761904761904761",
+    "vestedYieldX36": "74074074074074074158730158730158730158730158730158730",
+    "remainingActiveYieldX36": "111111111111111111238095238095238095238095238095238096",
+    "remainingVestedCreditX36": "58730158730158730158730158730158730",
+    "yieldOutRaw": "74074074074074075",
+    "forfeitedYieldX36": "814814814814814815746031746031746031746031746031746031"
   },
   "directions": [
     {
@@ -24,7 +25,9 @@
       "priceTick": 1000,
       "assetRaw": "1000000",
       "quotePrincipalRaw": "1105166",
-      "swapFeeRaw": "11051"
+      "regularMakerFeeRaw": "1105",
+      "takerFeeRaw": "1000",
+      "netAssetOutRaw": "999000"
     },
     {
       "direction": 1,
@@ -33,17 +36,33 @@
       "priceTick": 1000,
       "assetRaw": "1000000",
       "quotePrincipalRaw": "1105166",
-      "swapFeeRaw": "11051"
+      "regularMakerFeeRaw": "1105",
+      "takerFeeRaw": "1000",
+      "netAssetOutRaw": "999000"
     }
   ],
   "exitFirstRepay": {
     "returnedAssetRaw": "12",
-    "exitWorkingRaw": "7",
-    "exitFillRaw": "7",
-    "activeReturnRaw": "5",
+    "exitWorkingX36": "7000000000000000000000000000000000000",
+    "exitFillX36": "7000000000000000000000000000000000000",
+    "activeReturnX36": "5000000000000000000000000000000000000",
+    "activePrincipalX36": "13500000000000000000000000000000000000",
+    "linkedPrincipalX36": "6250000000000000000000000000000000000",
     "netYieldRaw": "101",
-    "exitYieldRaw": "58",
-    "activeYieldRaw": "43"
+    "exitYieldX36": "58916666666666666666666666666666666666",
+    "activeYieldX36": "42083333333333333333333333333333333334",
+    "linkedYieldX36": "19483024691358024691358024691358024691",
+    "regularYieldX36": "22600308641975308641975308641975308643"
+  },
+  "partialRepay": {
+    "originalAssetRaw": "13",
+    "originalQuoteRaw": "5",
+    "originalFullTermYieldRaw": "4",
+    "actions": [
+      { "requestedAssetRaw": "1", "quoteUnlockedRaw": "0", "remainingAssetRaw": "12" },
+      { "requestedAssetRaw": "4", "quoteUnlockedRaw": "1", "remainingAssetRaw": "8" },
+      { "requestedAssetRaw": "9", "quoteUnlockedRaw": "4", "remainingAssetRaw": "0" }
+    ]
   },
   "terminalRepay": {
     "positionId": "3",

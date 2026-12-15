@@ -1,4 +1,3 @@
-import { morphoDeployments } from "./multiply.generated.ts";
 import {
   decodeFunctionResult,
   encodeFunctionData,
@@ -40,7 +39,7 @@ import {
 import { verifyPositionSafeDeployment } from "../safe/multiply.ts";
 import { protocolAbi } from "./abi.ts";
 import { actionData, type EthereumClient } from "./client.ts";
-import { candidateLevels, pairIdFor } from "./math.ts";
+import { accruedRepayYield, candidateLevels, pairIdFor } from "./math.ts";
 import {
   authorizeMultiply,
   authorizePositionSafe,
@@ -72,7 +71,7 @@ import {
   type MultiplySide,
   type MultiplyState,
 } from "./multiply-account.ts";
-import type { Tick } from "../types/index.ts";
+import type { Tick, UsePosition } from "../types/index.ts";
 
 export * from "./multiply-account.ts";
 
@@ -161,13 +160,17 @@ function missingSwapRoute(error: unknown) {
 }
 
 export function accruedMultiplyYield(
-  rental: { openedAt: bigint; maturity: bigint; fullTermYieldAsset: bigint },
+  rental: Pick<
+    UsePosition,
+    | "assetAmount"
+    | "originalAssetAmount"
+    | "openedAt"
+    | "maturity"
+    | "fullTermYieldAsset"
+  >,
   timestamp: bigint,
 ) {
-  return ceil(
-    rental.fullTermYieldAsset * max(1n, timestamp - rental.openedAt),
-    rental.maturity - rental.openedAt,
-  );
+  return accruedRepayYield(rental, rental.assetAmount, timestamp);
 }
 
 function rentalTokens(market: MultiplyMarket, side: MultiplySide) {
@@ -789,11 +792,15 @@ export class MultiplyClient {
         assertMultiplyDeadline(deadline);
         await revalidate();
       },
-      calls: async (wallet: WalletClient) => {
+      calls: async (wallet: WalletClient | undefined, atomic = false) => {
         assertMultiplyDeadline(deadline);
+        if (!contractOwner && !atomic && !wallet)
+          throw new Error("Position Account owner wallet required");
         return [
           ...preparation,
-          ...(contractOwner ? approvedCalls : [await plan.sign(wallet)]),
+          ...(contractOwner || atomic
+            ? approvedCalls
+            : [await plan.sign(wallet!)]),
         ];
       },
     };
@@ -953,6 +960,13 @@ export class MultiplyClient {
     return result;
   }
 
+  /** Build a wallet batch using the caller's onchain Safe hash approval. */
+  async prepareAtomicSubmission(plan: MultiplyPlan) {
+    const submission = await this.prepareSubmission(plan);
+    await submission.revalidate();
+    return submission.calls(undefined, true);
+  }
+
   /** Simulate the prepared batch again at the latest block before submission. */
   async simulate(plan: MultiplyPlan) {
     assertMultiplyDeadline(
@@ -998,7 +1012,7 @@ export class MultiplyClient {
     return {
       requiresBatch: preparation.length > 0 || contractOwner,
       revalidate: () => this.simulate(plan).then(() => undefined),
-      calls: async (wallet: WalletClient, atomic: boolean) => {
+      calls: async (wallet: WalletClient | undefined, atomic: boolean) => {
         assertMultiplyDeadline(plan.order.deadline);
         if (atomic || contractOwner) {
           const approved =
@@ -1015,6 +1029,7 @@ export class MultiplyClient {
             authorization.approvedExecution,
           ];
         }
+        if (!wallet) throw new Error("Position Account owner wallet required");
         return [
           ...preparation,
           authorization.execute(await authorization.sign(wallet)),
@@ -1052,7 +1067,7 @@ export class MultiplyClient {
       address: this.market.quoteToken,
       abi: erc20Abi,
       functionName: "balanceOf",
-      args: [morphoDeployments[this.market.chainId]],
+      args: [multiplyNetwork(this.market.chainId).morpho],
       blockNumber,
     });
   }
@@ -1167,13 +1182,19 @@ export class MultiplyClient {
     const block = await sdk.publicClient.getBlock();
     signal?.throwIfAborted();
     const [result, flash] = await Promise.all([
-      sdk.discover(pairIdFor(market.token, market.quoteToken), {
-        ...window,
-        stepTicks: discovery.stepTicks,
-        duration: MULTIPLY_DAYS,
-        blockNumber: block.number,
-        signal,
-      }),
+      sdk.discover(
+        pairIdFor(
+          market.token,
+          market.quoteToken,
+          discovery.stepTicks,
+          MULTIPLY_DAYS,
+        ),
+        {
+          ...window,
+          blockNumber: block.number,
+          signal,
+        },
+      ),
       this.flashCapacity(block.number),
     ]);
     if (!result.complete)
@@ -1911,6 +1932,7 @@ export class MultiplyClient {
       actionData({
         kind: "repay",
         positionId: rental.id,
+        amount: rental.assetAmount,
         maxYieldAsset: accruedMultiplyYield(rental, deadline),
       }),
     );

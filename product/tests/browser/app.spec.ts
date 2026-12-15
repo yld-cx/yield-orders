@@ -1,3 +1,4 @@
+import { providerFixture, emptyLeg } from "../fixtures/protocol";
 import { PERMIT2, permit2Abi, swapNetwork } from "@yld-cx/sdk/uniswap";
 import { agentWalletLimit, predictAgentWallet } from "@yld-cx/sdk/safe";
 import { masterCopyCall, safeRpc, testMain } from "../fixtures/safe-rpc";
@@ -5,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { test, expect, type Page, type Route } from "@playwright/test";
 import yieldList from "../../public/yieldlist.json" with { type: "json" };
 import { tokenFixture, tokenPng } from "./token-fixtures";
+import { MARKET_PAGE_SIZE } from "../../lib/market-list";
 import {
   decodePlayStrategy,
   PLAY_STRATEGIES,
@@ -22,27 +24,33 @@ import {
   type Hex,
 } from "viem";
 import {
+  DATA_SUFFIX,
+  lensAbi,
   protocolAbi,
+  swapAssetOut,
   pairIdFor,
   tickIdFor,
   priceAtTick,
   deploymentFor,
 } from "@yld-cx/sdk/ethereum";
-import { Registry, pairKey } from "@yld-cx/sdk/registry";
+import { Registry, displayTokens, pairKey } from "@yld-cx/sdk/registry";
 import { DISCOVERY_DEFAULTS, QUERY_TIMING } from "@yld-cx/sdk";
 import type { ProviderPosition, UsePosition, TickState } from "@yld-cx/sdk";
+const unit = 10n ** 36n;
+const max = (1n << 256n) - 1n;
+const zeroAllocation = { regular: 0n, linked: 0n, exit: 0n };
 type TickOverrides = Map<bigint, Partial<TickState> | null>;
 const metadataRoute = /(?:https:\/\/md\.yld\.cx|\/api\/md)\/tokens\?/;
 const a = "0x4200000000000000000000000000000000000006",
   b = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
   key = `${a}:${b}`;
-const configuredMarkets = new Registry(yieldList).getMarkets("eip155:8453");
-const configuredPairs = configuredMarkets.map((market) => market.key);
-const configuredAddresses = [
-  ...new Set(configuredPairs.flatMap((pair) => pair.split(":"))),
-];
+const registry = new Registry(yieldList);
+const baseNetwork = "eip155:8453";
+const configuredAddresses = registry
+  .getTokens(baseNetwork)
+  .map(({ address }) => address);
+const baseMarkets = registry.getMarkets(baseNetwork);
 function trendingFixtures(addresses: readonly string[]) {
-  const registry = new Registry(yieldList);
   const seen = new Set([b]);
   return addresses.flatMap((value) => {
     const address = value.toLowerCase();
@@ -77,10 +85,10 @@ async function fulfillTrending(
     },
   });
 }
-const directId = tickIdFor(pairIdFor(a, b), 0, -196123, 7);
+const directId = tickIdFor(pairIdFor(a, b), 0, -196100);
 const pairId = pairIdFor(a, b),
-  id7 = tickIdFor(pairId, 0, -196000, 7),
-  bid7 = tickIdFor(pairId, 1, 196000, 7);
+  id7 = tickIdFor(pairId, 0, -196000),
+  bid7 = tickIdFor(pairId, 1, 196000);
 function tokenContractCall(
   data: Hex,
   address = a,
@@ -108,12 +116,99 @@ function tokenContractCall(
       };
   } catch {}
 }
+function lensCall(
+  data: Hex,
+  pairExists: boolean,
+  earn: {
+    provider: { tickId: bigint; linked: boolean };
+    position: ProviderPosition;
+  }[] = [],
+  terms: { positionId: bigint; position: UsePosition }[] = [],
+  collect: readonly [bigint, bigint, boolean] = [0n, 0n, false],
+): Hex | undefined {
+  try {
+    const { functionName, args } = decodeFunctionData({ abi: lensAbi, data });
+    if (functionName === "getTicks")
+      return encodeFunctionResult({
+        abi: lensAbi,
+        functionName,
+        result: [[], 0, false],
+      });
+    if (functionName === "getPortfolio")
+      return encodeFunctionResult({
+        abi: lensAbi,
+        functionName,
+        result: { earn, terms, hasMore: false },
+      });
+    if (functionName === "previewCollect")
+      return encodeFunctionResult({
+        abi: lensAbi,
+        functionName,
+        result: collect,
+      });
+    if (functionName === "getMarket")
+      return encodeFunctionResult({
+        abi: lensAbi,
+        functionName,
+        result: {
+          pairId,
+          pair: {
+            token0: a,
+            token1: b,
+            stepTicks: 100,
+            durationDays: 7n,
+            exists: pairExists,
+            bitmap: 0n,
+          },
+          bestBidTick: 0,
+          bestAskTick: 0,
+          hasBid: false,
+          hasAsk: false,
+          bestBidAvailable: 0n,
+          bestAskAvailable: 0n,
+          referenceTickX2: 0,
+          hasReference: false,
+          crossed: false,
+          asks: { ticks: [], nextTick: 0, hasMore: false },
+          bids: { ticks: [], nextTick: 0, hasMore: false },
+        },
+      });
+    if (functionName === "previewSwap") {
+      const [id, gross] = args;
+      const assetOut = swapAssetOut(gross);
+      const quoteIn =
+        id === bid7
+          ? (gross * 10n ** 12n) / 3000n
+          : (gross * 3000n) / 10n ** 12n;
+      return encodeFunctionResult({
+        abi: lensAbi,
+        functionName,
+        result: [
+          {
+            quoteIn,
+            assetOut,
+            takerFee: gross - assetOut,
+            conversion: {
+              fillX36: zeroAllocation,
+              proceedsX36: zeroAllocation,
+              fees: zeroAllocation,
+            },
+          },
+          false,
+        ],
+      });
+    }
+  } catch {}
+}
+
 function contractCall(
   data: Hex,
   pairExists = true,
   tickOverrides?: TickOverrides,
   address = a,
 ): { success: boolean; returnData: Hex } {
+  const lens = lensCall(data, pairExists);
+  if (lens) return { success: true, returnData: lens };
   const token = tokenContractCall(data, address);
   if (token) return token;
   try {
@@ -128,6 +223,15 @@ function contractCall(
             decoded.args[0].toLowerCase() === a ? 12450000000000000000n : 0n,
         }),
       };
+    if (decoded.functionName === "pairs")
+      return {
+        success: true,
+        returnData: encodeFunctionResult({
+          abi: protocolAbi,
+          functionName: "pairs",
+          result: [a, b, 100, 7n, pairExists, 0n],
+        }),
+      };
     if (decoded.functionName === "getPair") {
       const aa = decoded.args[0].toLowerCase() as typeof a,
         bb = decoded.args[1].toLowerCase() as typeof b;
@@ -138,7 +242,7 @@ function contractCall(
           abi: protocolAbi,
           functionName: "getPair",
           result: [
-            pairIdFor(aa, bb),
+            pairIdFor(aa, bb, decoded.args[2], decoded.args[3]),
             ordered[0] as typeof a,
             ordered[1] as typeof b,
             pairExists,
@@ -165,13 +269,18 @@ function contractCall(
             quote: bid ? a : b,
             durationDays: 7n,
             priceX128: priceAtTick(
-              bid ? 196000 : id === directId ? -196123 : -196000,
+              bid ? 196000 : id === directId ? -196100 : -196000,
             ),
             availableSupply: 1000n * 10n ** (bid ? 6n : 18n),
+            availableX36: 1000n * 10n ** (bid ? 6n : 18n) * 10n ** 36n,
+            pairId: 1n,
+            direction: 0,
+            priceTick: 0,
+            linkedPrincipalX36: 0n,
+            totalShares: 0n,
             workingSupply: 0n,
-            exitWorking: 0n,
-            activeWorking: 0n,
-            activePrincipal: 1000n * 10n ** 18n,
+            exitWorkingX36: 0n * 10n ** 36n,
+            regularPrincipalX36: 1000n * 10n ** 18n * 10n ** 36n,
             settleCursor: 0n,
             ...tickOverrides?.get(id),
           },
@@ -481,10 +590,8 @@ test.beforeEach(async ({ page }) => {
     const params = new URL(route.request().url()).searchParams;
     if (params.get("tag") === "trending")
       return fulfillTrending(route, configuredAddresses);
-    const markets = new Registry(yieldList).getMarkets(
-      `eip155:${Number(params.get("chainId"))}`,
-    );
-    await route.fulfill({ json: { markets } });
+    const network = `eip155:${Number(params.get("chainId"))}` as const;
+    await route.fulfill({ json: { markets: registry.getMarkets(network) } });
   });
   await page.addInitScript(() => {
     const events: string[] = [];
@@ -1491,7 +1598,7 @@ async function transactionRpc(
     fail?: boolean;
     openPreview?: boolean;
     positions?: {
-      provider?: Partial<ProviderPosition>;
+      provider?: Partial<ProviderPosition["legs"][number]>;
       use?: Partial<UsePosition>;
       tickIds?: bigint[];
     };
@@ -1517,8 +1624,16 @@ async function transactionRpc(
     reject: !!options.reject,
     fail: !!options.fail,
     writes: [] as string[][],
-    withdrawals: [] as (readonly bigint[])[],
-    swaps: [] as (readonly [bigint, bigint, bigint])[],
+    sentData: [] as Hex[],
+    withdrawals: [] as (readonly [
+      bigint,
+      bigint,
+      boolean,
+      bigint,
+      bigint,
+      bigint,
+    ])[],
+    swaps: [] as (readonly [bigint, bigint, bigint, bigint])[],
     simulations: [] as string[],
     timestamp: 0x68e00000n,
     settlement: false,
@@ -1528,6 +1643,7 @@ async function transactionRpc(
     pendingAllowance: undefined as bigint | undefined,
     batches: [] as {
       atomicRequired?: boolean;
+      capabilities?: { dataSuffix?: { value: Hex; optional?: boolean } };
       calls: { to: string; data: Hex }[];
     }[],
   };
@@ -1537,56 +1653,52 @@ async function transactionRpc(
       selectedId,
       options.tick
         ? options.positions
-          ? { workingSupply: 60n * 10n ** 18n, activeWorking: 60n * 10n ** 18n }
+          ? { workingSupply: 60n * 10n ** 18n }
           : {}
         : null,
     ],
   ]);
   const txHash = `0x${"12".repeat(32)}`;
-  const providerAbi = protocolAbi.find(
-    (entry) => entry.type === "function" && entry.name === "getEarnPosition",
-  )!;
-  const provider = Object.assign(
-    Object.fromEntries(
-      providerAbi.outputs[0].components.map((c) => [c.name, 0n]),
-    ) as ProviderPosition,
-    {
-      activePrincipal: 100n * 10n ** 18n,
-      activeAvailable: 40n * 10n ** 18n,
-      activeWorking: 60n * 10n ** 18n,
-    },
-    options.positions?.provider,
-  );
-  provider.activePrincipalX36 =
-    options.positions?.provider?.activePrincipalX36 ??
-    provider.activePrincipal * 10n ** 36n;
+  const providerLeg = {
+    ...emptyLeg,
+    tickId: selectedId,
+    principalX36: 100n * 10n ** 18n * unit,
+    ...options.positions?.provider,
+  };
+  const provider: ProviderPosition = {
+    timestamp: 0n,
+    shares: 0n,
+    legs: [providerLeg],
+  };
+  const collectible = () =>
+    [
+      providerLeg.exitClaimsX36.asset.lo / unit,
+      providerLeg.activeQuoteX36.lo / unit,
+      state.settlement || providerLeg.exitPrincipalX36 > 0n,
+    ] as const;
   const use: UsePosition = {
     tickId: selectedId,
     tickSeq: 0n,
     user: "0x0000000000000000000000000000000000000001",
     assetAmount: 100n * 10n ** 18n,
+    originalAssetAmount: 100n * 10n ** 18n,
     quotePrincipal: 200n * 10n ** 6n,
     fullTermYieldAsset: 10n * 10n ** 18n,
-    closeFee: 2n * 10n ** 6n,
+    remainingYieldAsset: 5n * 10n ** 18n,
     openedAt: state.timestamp - 50n,
     maturity: state.timestamp + 50n,
     status: 1,
     ...options.positions?.use,
   };
   function tupleResult(
-    name: "withdraw" | "collect" | "repay" | "close" | "swap",
-    values: Record<string, bigint>,
+    name: "withdraw" | "collect" | "repay" | "swap",
+    first: bigint,
+    second: bigint,
   ) {
-    const abi = protocolAbi.find(
-      (f): f is Extract<(typeof protocolAbi)[number], { name: typeof name }> =>
-        f.type === "function" && f.name === name,
-    )!;
     return encodeFunctionResult({
       abi: protocolAbi,
       functionName: name,
-      result: Object.fromEntries(
-        abi.outputs[0].components.map((c) => [c.name, values[c.name] ?? 0n]),
-      ) as never,
+      result: [first, second],
     });
   }
   function call(
@@ -1594,6 +1706,30 @@ async function transactionRpc(
     pair = state.pair,
     ticks = overrides,
   ): { success: boolean; returnData: Hex } {
+    const lens = lensCall(
+      data,
+      pair,
+      options.positions
+        ? (options.positions.tickIds ?? [selectedId]).map((id) => ({
+            provider: { tickId: id, linked: false },
+            position: provider,
+          }))
+        : [],
+      options.positions?.use
+        ? [
+            {
+              positionId: 1n,
+              position: {
+                ...use,
+                remainingYieldAsset:
+                  state.timestamp < use.maturity ? use.remainingYieldAsset : 0n,
+              },
+            },
+          ]
+        : [],
+      collectible(),
+    );
+    if (lens) return { success: true, returnData: lens };
     if (data.startsWith("0x927da105"))
       return {
         success: true,
@@ -1719,12 +1855,12 @@ async function transactionRpc(
               }),
             );
           } else if (action.functionName === "createTick") {
-            const [pid, direction, priceTick, days] = action.args;
-            const id = tickIdFor(pid, direction as 0 | 1, priceTick, days);
+            const [pid, direction, priceTick] = action.args;
+            const id = tickIdFor(pid, direction as 0 | 1, priceTick);
             virtualTicks.set(id, {
               asset: direction === 0 ? a : b,
               quote: direction === 0 ? b : a,
-              durationDays: days,
+              durationDays: 7n,
               priceX128: priceAtTick(priceTick),
               availableSupply: 10n ** 18n,
             });
@@ -1737,18 +1873,11 @@ async function transactionRpc(
             );
           } else if (options.positions && action.functionName === "withdraw") {
             state.simulations.push("withdraw");
-            const amount = action.args[1],
-              available = (amount * 4n) / 10n;
-            results.push(
-              tupleResult("withdraw", {
-                providerPrincipal: provider.activePrincipal,
-                principalAmount: amount,
-                availableAssetOut: available,
-                workingToExit: amount - available,
-                remainingActivePrincipal: provider.activePrincipal - amount,
-                resolvingPrincipal: amount - available,
-              }),
-            );
+            const amount =
+              action.args[1] === max
+                ? providerLeg.principalX36 / unit
+                : action.args[1];
+            results.push(tupleResult("withdraw", (amount * 4n) / 10n, 0n));
           } else if (options.positions && action.functionName === "collect") {
             state.simulations.push("collect");
             if (state.settlement)
@@ -1756,17 +1885,8 @@ async function transactionRpc(
                 ...virtualTicks.get(selectedId),
                 settleCursor: 1n,
               });
-            results.push(
-              tupleResult("collect", {
-                totalAssetOut:
-                  provider.claimableExitAsset +
-                  provider.claimableActiveYieldAsset +
-                  provider.claimableExitYieldAsset,
-                totalQuoteOut:
-                  provider.claimableActiveQuote + provider.claimableExitQuote,
-                resolvingPrincipal: provider.resolvingPrincipal,
-              }),
-            );
+            const [assetOut, quoteOut] = collectible();
+            results.push(tupleResult("collect", assetOut, quoteOut));
           } else if (options.positions && action.functionName === "repay") {
             state.simulations.push("repay");
             const term = use.maturity - use.openedAt,
@@ -1777,41 +1897,32 @@ async function transactionRpc(
             const accrued =
               (use.fullTermYieldAsset * elapsed + term - 1n) / term;
             results.push(
-              tupleResult("repay", {
-                positionId: 1n,
-                tickId: selectedId,
-                assetPrincipal: use.assetAmount,
-                grossYieldAsset: accrued,
-                totalAssetIn: use.assetAmount + accrued,
-                quotePrincipalUnlocked: use.quotePrincipal,
-              }),
+              tupleResult(
+                "repay",
+                use.assetAmount + accrued,
+                use.quotePrincipal,
+              ),
             );
           } else if (options.positions && action.functionName === "close") {
             state.simulations.push("close");
-            results.push(
-              tupleResult("close", {
-                positionId: 1n,
-                tickId: selectedId,
-                closeFee: use.closeFee,
-                providerSwapProceeds: use.quotePrincipal - use.closeFee,
-              }),
-            );
+            results.push("0x");
           } else if (action.functionName === "swap") {
             const [tickId, assetAmount] = action.args;
             const quotePrincipal =
               tickId === bid7
                 ? (assetAmount * 10n ** 12n) / 3000n
                 : (assetAmount * 3000n) / 10n ** 12n;
-            const swapFee = quotePrincipal / 100n;
             results.push(
-              tupleResult("swap", {
-                assetAmount,
-                quotePrincipal,
-                swapFee,
-                providerSwapProceeds: quotePrincipal - swapFee,
+              tupleResult("swap", quotePrincipal, swapAssetOut(assetAmount)),
+            );
+          } else if (action.functionName === "supply")
+            results.push(
+              encodeFunctionResult({
+                abi: protocolAbi,
+                functionName: "supply",
+                result: action.args[1] * unit,
               }),
             );
-          } else if (action.functionName === "supply") results.push("0x");
           else if (action.functionName === "use")
             results.push(
               encodeFunctionResult({
@@ -1827,12 +1938,7 @@ async function transactionRpc(
                 functionName: "getEarnPosition",
                 result: options.positions
                   ? provider
-                  : (Object.fromEntries(
-                      providerAbi.outputs[0].components.map((c) => [
-                        c.name,
-                        c.name === "activePrincipal" ? 10n ** 18n : 0n,
-                      ]),
-                    ) as never),
+                  : providerFixture(10n ** 18n),
               }),
             );
           else {
@@ -1897,7 +2003,13 @@ async function transactionRpc(
         const batch = item.params[0] as {
           atomicRequired?: boolean;
           calls: { to: string; data: Hex }[];
+          capabilities?: { dataSuffix?: { value: Hex; optional?: boolean } };
         };
+        if (
+          batch.capabilities?.dataSuffix &&
+          !batch.capabilities.dataSuffix.optional
+        )
+          return error("Unsupported non-optional capability", 5700);
         state.batches.push(batch);
         state.writes.push(
           batch.calls.flatMap((c) => {
@@ -2045,6 +2157,7 @@ async function transactionRpc(
           state.pendingAllowance = approval.args[1];
           state.writes.push(["approve"]);
         } else {
+          state.sentData.push(data);
           const decoded = decodeFunctionData({ abi: protocolAbi, data });
           if (decoded.functionName !== "multicall")
             throw new Error("Expected atomic batch");
@@ -2057,6 +2170,7 @@ async function transactionRpc(
                 action.args[0],
                 action.args[1],
                 action.args[2],
+                action.args[3],
               ]);
           }
           state.writes.push(
@@ -2124,7 +2238,7 @@ async function transactionRpc(
   });
   if (!options.positions && options.openPreview !== false)
     await openProvidePreview(page, selectedId);
-  return Object.assign(state, { ticks: overrides, provider, use });
+  return Object.assign(state, { ticks: overrides, provider: providerLeg, use });
 }
 for (const direction of [0, 1] as const) {
   for (const [pair, tick] of [
@@ -2586,7 +2700,7 @@ test("all withdrawal percentages use fresh principal and submit zero minimum imm
   const card = page.locator('[data-slot="position-card"]').first();
   await expect(card).toBeVisible();
   // Change the onchain value after the portfolio snapshot has rendered.
-  state.provider.activePrincipal = 101n;
+  state.provider.principalX36 = 101n * unit;
   for (const percentage of [25, 50, 75, 100]) {
     await card
       .getByRole("button", {
@@ -2607,10 +2721,10 @@ test("all withdrawal percentages use fresh principal and submit zero minimum imm
       dialog.getByRole("button", { name: "Confirm Withdraw", exact: true }),
     ).toBeVisible();
     for (const label of [
-      "Withdraw Asset",
       "Receive Asset now",
-      "Move to Resolving",
-      "Unvested Yield",
+      "Receive Quote now",
+      "Minimum Asset now",
+      "In-use liquidity moves to Resolving.",
     ])
       await expect(dialog.getByText(label, { exact: true })).toBeVisible();
     expect(state.simulations.length - simulations).toBe(1);
@@ -2620,9 +2734,10 @@ test("all withdrawal percentages use fresh principal and submit zero minimum imm
     await expect(
       dialog.getByRole("button", { name: "Done", exact: true }),
     ).toBeVisible();
-    expect(state.withdrawals.at(-1)?.slice(0, 3)).toEqual([
+    expect(state.withdrawals.at(-1)?.slice(0, 4)).toEqual([
       id7,
-      (101n * BigInt(percentage)) / 100n,
+      percentage === 100 ? max : (101n * BigInt(percentage)) / 100n,
+      false,
       0n,
     ]);
     await dialog.getByRole("button", { name: "Close", exact: true }).click();
@@ -2636,7 +2751,7 @@ test("rounding disables zero withdrawals but leaves a one-unit Max accessible", 
     pair: true,
     tick: true,
     positions: {
-      provider: { activePrincipal: 1n, activeAvailable: 1n, activeWorking: 0n },
+      provider: { principalX36: unit },
     },
   });
   await page.goto("/orders");
@@ -2653,7 +2768,7 @@ test("rounding disables zero withdrawals but leaves a one-unit Max accessible", 
   await expect(
     card.getByRole("button", { name: "Preview Withdraw" }),
   ).toBeEnabled();
-  state.provider.activePrincipal = 0n;
+  state.provider.principalX36 = 0n;
   await card.getByRole("button", { name: "Preview Withdraw" }).click();
   await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
     "No transferable principal",
@@ -2670,10 +2785,7 @@ test("claim-only and Resolving positions remain accessible and empty Collect is 
     tick: true,
     positions: {
       provider: {
-        activePrincipal: 0n,
-        activeAvailable: 0n,
-        activeWorking: 0n,
-        resolvingPrincipal: 10n,
+        principalX36: 0n,
         exitPrincipalX36: 10n ** 37n,
       },
     },
@@ -2702,9 +2814,11 @@ test("claim-only and Resolving positions remain accessible and empty Collect is 
   expect(state.writes).toEqual([["collect"]]);
   state.settlement = false;
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
-  state.provider.resolvingPrincipal = 0n;
   state.provider.exitPrincipalX36 = 0n;
-  state.provider.claimableExitAsset = 1n;
+  state.provider.exitClaimsX36 = {
+    ...emptyLeg.exitClaimsX36,
+    asset: { hi: 0n, lo: unit },
+  };
   await page.reload();
   await card.getByRole("button", { name: "Preview Collect" }).click();
   await dialog.getByRole("button", { name: "Confirm Collect" }).click();
@@ -2800,19 +2914,19 @@ test("reopening Withdraw prepares fresh principal and simulates again before con
   await expect(
     dialog
       .locator("dl")
-      .filter({ has: page.getByText("Withdraw Asset", { exact: true }) })
+      .filter({ has: page.getByText("Receive Asset now", { exact: true }) })
       .locator("dd"),
-  ).toHaveText("100 WETH");
+  ).toHaveText("40 WETH");
   const simulations = state.simulations.length;
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
-  state.provider.activePrincipal = 50n * 10n ** 18n;
+  state.provider.principalX36 = 50n * 10n ** 18n * unit;
   await withdraw.click();
   await expect(
     dialog
       .locator("dl")
-      .filter({ has: page.getByText("Withdraw Asset", { exact: true }) })
+      .filter({ has: page.getByText("Receive Asset now", { exact: true }) })
       .locator("dd"),
-  ).toHaveText("50 WETH");
+  ).toHaveText("20 WETH");
   await expect(
     dialog.getByRole("button", { name: "Confirm Withdraw", exact: true }),
   ).toBeVisible();
@@ -3188,6 +3302,7 @@ for (const direction of [0, 1] as const) {
         direction === 0 ? id7 : bid7,
         direction === 0 ? 10n ** 18n : 10n ** 6n,
         direction === 0 ? 3000n * 10n ** 6n : 333333333333333n,
+        swapAssetOut(direction === 0 ? 10n ** 18n : 10n ** 6n),
       ]);
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
       await page.getByRole("tab", { name: "Rent", exact: true }).click();
@@ -3335,6 +3450,9 @@ test("Rent advances to Confirm Rent after two approval confirmations", async ({
     dialog.getByRole("button", { name: "Done", exact: true }),
   ).toBeVisible();
   expect(state.writes).toEqual([["approve"], ["use"]]);
+  const suffix = DATA_SUFFIX[8453]!.slice(2);
+  expect(state.sentData.at(-1)?.endsWith(suffix)).toBe(true);
+  expect(state.sentData.at(-1)?.split(suffix)).toHaveLength(2);
 });
 test("pending atomic batch waits for wallet execution", async ({ page }) => {
   const state = await transactionRpc(page, {
@@ -3398,6 +3516,10 @@ test("pending atomic batch waits for wallet execution", async ({ page }) => {
   expect(linkBounds!.y).toBe(detailsBounds!.y);
   expect(await done.boundingBox()).toEqual(waitingBounds);
   expect(state.batches).toHaveLength(1);
+  expect(state.batches.at(-1)?.capabilities?.dataSuffix).toEqual({
+    value: DATA_SUFFIX[8453],
+    optional: true,
+  });
 });
 test("batch rejection permits a deliberate retry and reverted batch requires a new preview", async ({
   page,
@@ -3539,20 +3661,32 @@ test("fresh review resets atomic fallback and attempts batching again", async ({
 test("token discovery prioritizes configured identities without reading decimals for the full list", async ({
   page,
 }) => {
-  const discovered = Array.from({ length: 99 }, (_, i) => ({
-    address: `0x${(i + 1).toString(16).padStart(40, "0")}`,
-    symbol: `DISC${i}`,
-    name: `Discovered ${i}`,
-  }));
+  const [firstConfiguredAddress] = configuredAddresses;
+  const discovered = Array.from(
+    { length: 99 + configuredAddresses.length },
+    (_, i) => ({
+      address: `0x${(i + 1).toString(16).padStart(40, "0")}`,
+      symbol: `DISC${i}`,
+      name: `Discovered ${i}`,
+    }),
+  )
+    .filter((token) => !configuredAddresses.includes(token.address))
+    .slice(0, 99);
   await page.route("**/api/tokens?**", (route) =>
     route.fulfill({
       json: {
         tokens: [
-          {
-            address: a.toUpperCase().replace("0X", "0x"),
-            symbol: "CACHEDWETH",
-            name: "Cached Ether",
-          },
+          ...(firstConfiguredAddress
+            ? [
+                {
+                  address: firstConfiguredAddress
+                    .toUpperCase()
+                    .replace("0X", "0x"),
+                  symbol: "CACHED",
+                  name: "Cached token",
+                },
+              ]
+            : []),
           ...discovered,
         ],
       },
@@ -3601,13 +3735,12 @@ test("token discovery prioritizes configured identities without reading decimals
     );
   }
   await expect(
-    page.getByRole("option", { name: "WETH", exact: true }),
-  ).toHaveCount(1);
-  await expect(
-    page.getByRole("option", { name: "CACHEDWETH", exact: true }),
+    page.getByRole("option", { name: "CACHED", exact: true }),
   ).toHaveCount(0);
   await expect.poll(() => [...decimals]).toEqual([b]);
-  await page.getByRole("option", { name: "DISC0", exact: true }).click();
+  await page
+    .getByRole("option", { name: discovered[0].symbol, exact: true })
+    .click();
   await expect.poll(() => decimals.has(discovered[0].address)).toBe(true);
   expect(decimals.size).toBe(2);
   await page.getByRole("combobox", { name: "Token A selection" }).click();
@@ -4134,6 +4267,18 @@ test("Market Swap quotes the payment token automatically and ignores superseded 
 test("simplified home explores markets without pair, tick or AMM requests", async ({
   page,
 }) => {
+  test.skip(!baseMarkets.length, "Requires a configured Base market");
+  const cases = baseMarkets.slice(0, MARKET_PAGE_SIZE).map((market) => {
+    const [asset] = displayTokens({
+      token0: { ...market.token0, ...tokenFixture(market.token0.address) },
+      token1: { ...market.token1, ...tokenFixture(market.token1.address) },
+    });
+    return {
+      marketKey: market.key,
+      tvl: `${asset.address === a ? "12.45" : "0"} ${asset.symbol}`,
+    };
+  });
+  const selected = cases.find(({ marketKey }) => marketKey === key) ?? cases[0];
   const rpcRequests: string[] = [];
   const protocolReads: string[] = [];
   function trackRead(data: Hex) {
@@ -4161,49 +4306,50 @@ test("simplified home explores markets without pair, tick or AMM requests", asyn
   });
   await page.goto("/");
   const table = page.getByRole("table");
-  await expect(
-    table.getByRole("link", { name: "Open WETH / USDC", exact: true }),
-  ).toBeVisible();
   await expect(table.getByRole("columnheader")).toHaveCount(3);
   await expect(
     table.getByRole("columnheader", { name: "Asset TVL", exact: true }),
   ).toBeVisible();
-  const row = table.getByRole("row").filter({
-    has: page.getByRole("link", { name: "Open WETH / USDC", exact: true }),
-  });
-  await expect(
-    row.getByRole("cell", { name: "12.45 WETH", exact: true }),
-  ).toBeVisible();
-  await expect(
-    table.getByRole("cell", { name: "0 cbBTC", exact: true }),
-  ).toBeVisible();
+  for (const { marketKey, tvl } of cases) {
+    const row = table.locator(
+      `tr[data-market-key="${baseNetwork}/${marketKey}"]`,
+    );
+    await expect(row.getByRole("link")).toBeVisible();
+    await expect(
+      row.getByRole("cell", { name: tvl, exact: true }),
+    ).toBeVisible();
+  }
   await expect(
     page.getByRole("combobox", { name: "Market duration" }),
   ).toHaveCount(0);
   await expect(
     page.getByRole("switch", { name: "Markets yield display" }),
   ).toHaveCount(0);
-  await page.getByLabel("Search markets").fill("WETH");
+  await page.getByLabel("Search markets").fill(selected.marketKey);
   await expect(table.getByRole("link")).toHaveCount(1);
   expect(rpcRequests).toEqual([]);
   expect(protocolReads.length).toBeGreaterThan(0);
   expect(new Set(protocolReads)).toEqual(new Set(["tokenLiability"]));
-  await row.getByRole("link").click();
+  await table.getByRole("link").click();
   const banner = page.getByRole("region", { name: "Market overview" });
   await expect(
     banner.getByText("Asset TVL", { exact: true }).locator(".."),
-  ).toHaveText("Asset TVL12.45 WETH");
+  ).toHaveText(`Asset TVL${selected.tvl}`);
 });
 
 test("simplified Trending recovers from an empty discovery response", async ({
   page,
 }) => {
+  test.skip(!baseMarkets.length, "Requires a configured Base market");
+  const listedMarket = page.locator(
+    `a[href="/market/base/${baseMarkets[0].key}"]`,
+  );
   let requests = 0;
   await page.route("**/api/markets?**", async (route) => {
     if (new URL(route.request().url()).searchParams.get("tag") !== "trending")
       return route.fallback();
     await route.fulfill({
-      json: { markets: ++requests === 1 ? [] : configuredMarkets },
+      json: { markets: ++requests === 1 ? [] : baseMarkets },
     });
   });
   await page.goto("/?tag=trending&network=base");
@@ -4211,14 +4357,10 @@ test("simplified Trending recovers from an empty discovery response", async ({
     page.getByText("No matching markets", { exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "YieldList", exact: true }).click();
-  await expect(
-    page.getByRole("link", { name: "Open WETH / USDC", exact: true }),
-  ).toBeVisible();
+  await expect(listedMarket).toBeVisible();
   await page.getByRole("button", { name: "Trending", exact: true }).click();
   await expect.poll(() => requests).toBe(2);
-  await expect(
-    page.getByRole("link", { name: "Open WETH / USDC", exact: true }),
-  ).toBeVisible();
+  await expect(listedMarket).toBeVisible();
 });
 
 test("market Explorer opens strategies with the market asset selected", async ({
@@ -4695,12 +4837,17 @@ test("unlisted tokens allow AMM swaps and use the AMM reference in both display 
 });
 
 test("market startup RPC requests stay batched", async ({ page }, testInfo) => {
+  const tickIds = [id7, bid7];
   await transactionRpc(page, {
     pair: true,
     tick: true,
-    positions: { tickIds: [id7, bid7], use: {} },
+    positions: { tickIds, use: {} },
   });
   await expect(page.locator('[data-slot="position-card"]')).toHaveCount(3);
+  const marketUrl = page.url();
+  // End the setup page before counting RPCs. The wallet session stays in this tab.
+  await page.goto("/robots.txt");
+
   const requests: { methods: string[]; contracts: string[][] }[] = [];
   function functions(data: Hex): string[] {
     try {
@@ -4708,7 +4855,7 @@ test("market startup RPC requests stay batched", async ({ page }, testInfo) => {
       if (aggregate.functionName === "aggregate3")
         return aggregate.args[0].flatMap((call) => functions(call.callData));
     } catch {}
-    for (const abi of [protocolAbi, erc20Abi]) {
+    for (const abi of [protocolAbi, lensAbi, erc20Abi]) {
       try {
         return [decodeFunctionData({ abi, data }).functionName];
       } catch {}
@@ -4734,7 +4881,7 @@ test("market startup RPC requests stay batched", async ({ page }, testInfo) => {
       ),
     });
   });
-  await page.reload();
+  await page.goto(marketUrl);
   await expect(page.locator('[data-slot="position-card"]')).toHaveCount(3);
   await expect(
     page
@@ -4746,6 +4893,14 @@ test("market startup RPC requests stay batched", async ({ page }, testInfo) => {
       .getByLabel("Limit order", { exact: true })
       .getByRole("button", { name: "Max", exact: true }),
   ).toBeEnabled();
+  await expect
+    .poll(
+      () =>
+        requests
+          .flatMap(({ contracts }) => contracts.flat())
+          .filter((name) => name === "previewCollect").length,
+    )
+    .toBe(tickIds.length);
   const summary = {
     httpRequests: requests.length,
     rpcMethods: requests.reduce(
@@ -4809,6 +4964,7 @@ for (const fails of [false, true]) {
   test(`home keeps complete row skeletons until metadata and ${fails ? "failed CDN" : "CDN"} images are ready`, async ({
     page,
   }) => {
+    test.skip(!baseMarkets.length, "Requires a configured Base market");
     let releaseMetadata!: () => void;
     let releaseImage!: () => void;
     let notifyImageRequested!: () => void;
@@ -4821,7 +4977,10 @@ for (const fails of [false, true]) {
     const imageRequested = new Promise<void>((resolve) => {
       notifyImageRequested = resolve;
     });
-    const [imageAddress] = configuredPairs[0].split(":");
+    const {
+      key: marketKey,
+      token0: { address: imageAddress },
+    } = baseMarkets[0];
     const imageUrl = `https://md.yld.cx/image/8453:${imageAddress}`;
     const cdnUrl = `https://cdn.yld.cx/8453:${imageAddress}.png`;
     await page.route(metadataRoute, async (route) => {
@@ -4868,9 +5027,9 @@ for (const fails of [false, true]) {
     try {
       await page.goto("/");
       const row = page.locator(
-        `tr[data-market-key="eip155:8453/${configuredPairs[0]}"]`,
+        `tr[data-market-key="eip155:8453/${marketKey}"]`,
       );
-      const link = page.locator(`a[href="/market/base/${configuredPairs[0]}"]`);
+      const link = page.locator(`a[href="/market/base/${marketKey}"]`);
       await expect(row).toBeAttached();
       await expect(link).toHaveCount(0);
       await expect(row.locator("img")).toHaveCount(0);

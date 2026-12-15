@@ -86,7 +86,7 @@ export function MarketPositions({ market }: { market: Market }) {
           <div className="mt-2 grid grid-cols-1 gap-4">
             {providers.map((position) => (
               <ProviderCard
-                key={position.tickId.toString()}
+                key={`${position.tickId}/${position.linked}`}
                 network={network}
                 {...position}
               />

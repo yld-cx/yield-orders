@@ -1,3 +1,4 @@
+import { DATA_SUFFIX } from "@yld-cx/sdk/ethereum";
 import { SAFE_INFO_TIMEOUT_MS } from "@yld-cx/sdk";
 import { createRpcHttpTransport } from "@yld-cx/sdk/ethereum/rpc";
 import { createConfig, createStorage, cookieStorage, http } from "wagmi";
@@ -54,6 +55,7 @@ function browserConnectors(spy?: Address) {
 function createWagmiConfig(spy?: Address) {
   return createConfig({
     chains: [base, mainnet, robinhood],
+    dataSuffix: DATA_SUFFIX,
     ssr: true,
     multiInjectedProviderDiscovery: true,
     storage: createStorage({ storage: cookieStorage }),

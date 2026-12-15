@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.38;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
 /// @dev The unchecked block is required for its intentional 256-bit modular fixed-point products.
 library TickMath {
     error InvalidTick();
@@ -46,5 +48,56 @@ library TickMath {
 
             sqrtPriceX96 = uint160((ratio >> 32) + (ratio & ((1 << 32) - 1) == 0 ? 0 : 1));
         }
+    }
+
+    uint16 internal constant SPACING = 100;
+    int16 internal constant MIN_WORD = -35;
+    uint256 internal constant WORDS_PER_DIRECTION = 70;
+    uint256 internal constant DIRECTION_MASK = (1 << WORDS_PER_DIRECTION) - 1;
+
+    function position(int32 compressed) internal pure returns (int16 word, uint8 bit) {
+        word = int16(compressed >> 8);
+        bit = uint8(uint32(compressed - int32(word) * 256));
+    }
+
+    function summaryOffset(uint8 direction) internal pure returns (uint256) {
+        return uint256(direction) * WORDS_PER_DIRECTION;
+    }
+
+    function summaryMask(uint8 direction, int16 word) internal pure returns (uint256) {
+        return 1 << (summaryOffset(direction) + uint16(word - MIN_WORD));
+    }
+
+    function directionWords(uint256 bitmap, uint8 direction) internal pure returns (uint256) {
+        return (bitmap >> summaryOffset(direction)) & DIRECTION_MASK;
+    }
+
+    function lowestBit(uint256 bits) internal pure returns (uint8) {
+        unchecked {
+            return uint8(Math.log2(bits & (0 - bits)));
+        }
+    }
+
+    function reconstruct(int16 word, uint8 bit, int32 spacing) internal pure returns (int32) {
+        return (int32(word) * 256 + int32(uint32(bit))) * spacing;
+    }
+
+    function tickId(uint256 pairId, uint8 direction, int32 priceTick) internal pure returns (uint256) {
+        return uint256(keccak256(abi.encode(pairId, direction, priceTick)));
+    }
+
+    function counterpart(
+        uint256 pairId,
+        uint8 direction,
+        int32 priceTick,
+        uint16 step
+    ) internal pure returns (uint256 id, bool valid) {
+        int32 price = int32(uint32(step)) - priceTick;
+        valid = price >= MIN_TICK && price <= MAX_TICK;
+        if (valid) id = tickId(pairId, 1 - direction, price);
+    }
+
+    function validGridPrice(int32 price, uint16 step) internal pure returns (bool) {
+        return price >= MIN_TICK && price <= MAX_TICK && price % int32(uint32(step)) == 0;
     }
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Category, PRODUCT_MARKET } from "@yld-cx/sdk";
+import { Category, PRODUCT_MARKET, type NetworkId } from "@yld-cx/sdk";
 import {
   Registry,
   canonicalPair,
@@ -17,9 +17,11 @@ const network = "eip155:8453",
 describe("YieldList", () => {
   it("validates registry entries and defaults", () => {
     const registry = new Registry(list);
-    expect(registry.getMarkets(network)).toHaveLength(
-      Object.keys(list.markets[network]).length,
-    );
+    for (const [id, markets] of Object.entries(list.markets)) {
+      expect(
+        registry.getMarkets(id as NetworkId).map(({ key }) => key),
+      ).toEqual(Object.keys(markets));
+    }
     expect(marketMetadataSchema.parse({})).toEqual({
       tags: [],
     });
@@ -61,29 +63,51 @@ describe("YieldList", () => {
     expect(normalizeAddress(n, second.toLowerCase())).not.toBe(second);
   });
   it("indexes token identity, reverse market lookup, tags, pair and address searches", () => {
-    const fixture = {
-      version: 1,
-      markets: {
-        [network]: { [`${a}:${b}`]: list.markets[network][`${a}:${b}`] },
-      },
-    };
-    const r = new Registry(fixture);
-    expect(r.getToken(network, a)).toEqual({ network, address: a });
-    expect(r.getTokens(network)).toHaveLength(2);
+    const r = new Registry(list);
+    const entries: [string, { tags?: string[] }][] = Object.entries(
+      list.markets[network] ?? {},
+    );
+    const keys = entries.map(([key]) => key);
+    const addresses = [...new Set(keys.flatMap((key) => key.split(":")))];
+    expect(r.getTokens(network)).toEqual(
+      addresses.map((address) => ({ network, address })),
+    );
     expect(r.data).not.toHaveProperty("tokens");
-    expect(r.getMarket(network, b, a)?.key).toBe(`${a}:${b}`);
-    expect(r.getMarketsByToken(network, b)).toHaveLength(1);
-    expect(r.getMarketsByTag(network, Category.BlueChip)).toHaveLength(1);
-    expect(r.getMarketsByTag(network, Category.Stable)).toHaveLength(1);
-    expect(r.getMarketsByTag("eip155:1", Category.Stable)).toHaveLength(0);
-    const metadata = [
-      { address: a, symbol: "WETH", name: "Wrapped Ether" },
-      { address: b, symbol: "USDC", name: "USD Coin" },
-    ];
-    expect(r.searchMarkets(network, "wrapped ether", metadata)).toHaveLength(1);
-    expect(r.searchMarkets(network, "USDC / WETH", metadata)).toHaveLength(1);
-    expect(r.searchMarkets(network, "0x4200")).toHaveLength(1);
-    expect(r.getMarkets("eip155:4663")).toHaveLength(0);
+    for (const address of addresses) {
+      const expected = keys.filter((key) => key.split(":").includes(address));
+      expect(r.getToken(network, address)).toEqual({ network, address });
+      expect(
+        r.getMarketsByToken(network, address).map(({ key }) => key),
+      ).toEqual(expected);
+      expect(r.searchMarkets(network, address).map(({ key }) => key)).toEqual(
+        expected,
+      );
+    }
+    for (const key of keys) {
+      const [token0, token1] = key.split(":");
+      expect(r.getMarket(network, token1, token0)?.key).toBe(key);
+      const metadata = [
+        { address: token0, symbol: "FIRST", name: "First Test Token" },
+        { address: token1, symbol: "SECOND", name: "Second Test Token" },
+      ];
+      expect(
+        r
+          .searchMarkets(network, "first test token", metadata)
+          .map(({ key }) => key),
+      ).toEqual(keys.filter((pair) => pair.split(":").includes(token0)));
+      expect(
+        r
+          .searchMarkets(network, "SECOND / FIRST", metadata)
+          .map(({ key }) => key),
+      ).toEqual([key]);
+    }
+    expect(
+      r.getMarketsByTag(network, Category.BlueChip).map(({ key }) => key),
+    ).toEqual(
+      entries
+        .filter(([, entry]) => entry.tags?.includes(Category.BlueChip))
+        .map(([key]) => key),
+    );
   });
   it.each([
     { stepTicks: 0 },
@@ -108,9 +132,10 @@ describe("YieldList", () => {
       baseTick: -196001,
       telegramPost: "https://t.me/yld_cx/123",
     });
-    const market = new Registry(list).getMarket(network, a, b)!;
-    expect(market.stepTicks).toBe(PRODUCT_MARKET.stepTicks);
-    expect(market.defaultDuration).toBe(PRODUCT_MARKET.duration);
+    for (const market of new Registry(list).getMarkets(network)) {
+      expect(market.stepTicks).toBe(PRODUCT_MARKET.stepTicks);
+      expect(market.defaultDuration).toBe(PRODUCT_MARKET.duration);
+    }
     expect(marketMetadataSchema.safeParse({ stepTicks: 1000 }).success).toBe(
       false,
     );
@@ -119,11 +144,11 @@ describe("YieldList", () => {
     ).toBe(false);
   });
   it("validates pairs independently and rejects static token metadata", () => {
-    const clone = () => structuredClone(list);
     const reversed = {
-      ...clone(),
+      ...list,
       markets: {
-        [network]: { [`${b}:${a}`]: { baseTick: 0, stepTicks: 1000 } },
+        ...list.markets,
+        [network]: { ...list.markets[network], [`${b}:${a}`]: {} },
       },
     };
     expect(yieldListSchema.safeParse(reversed).success).toBe(false);
@@ -134,7 +159,7 @@ describe("YieldList", () => {
         markets: { [network]: { [`${arbitrary}:${b}`]: {} } },
       }).success,
     ).toBe(true);
-    expect(yieldListSchema.safeParse({ ...clone(), tokens: {} }).success).toBe(
+    expect(yieldListSchema.safeParse({ ...list, tokens: {} }).success).toBe(
       false,
     );
     expect(

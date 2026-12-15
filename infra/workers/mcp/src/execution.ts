@@ -4,14 +4,14 @@ import {
   yieldOrdersAbi,
   MAX_AGENT_DEADLINE_SECONDS,
   Operation,
-  resolverDeploymentFor,
   resolverNetProfit,
   type CommandInput,
   type PreparedTransaction,
 } from "@yld-cx/skills";
-import { MAX_AMOUNT } from "@yld-cx/sdk";
+import { MAX_AMOUNT, TICK_SPACING } from "@yld-cx/sdk";
 import {
   createSafeUserOperation,
+  prepareSafeUserOperationData,
   isDeterministicAgentWallet,
   readSafeAgentSigner,
   safeDeployment,
@@ -30,6 +30,7 @@ import {
   isAddressEqual,
   getAddress,
   keccak256,
+  maxUint256,
   zeroAddress,
   type Address,
   type Hex,
@@ -45,7 +46,12 @@ import {
   validateAgentSwap,
 } from "@yld-cx/sdk/uniswap";
 import {
+  actionData,
+  linkedCounterpart,
+  pairIdFor,
+  tickIdFor,
   resolverAbi,
+  resolverDeploymentFor,
   RESOLVER_BATCH_SIZE,
   RESOLVER_CALLDATA_LIMIT,
   expectedBitmap,
@@ -70,6 +76,7 @@ export interface ConnectedWallet {
 
 const protocolFunctions = {
   [Operation.Provide]: "supply",
+  [Operation.Grid]: "supply",
   [Operation.Rent]: "use",
   [Operation.Swap]: "swap",
   [Operation.Repay]: "repay",
@@ -78,12 +85,6 @@ const protocolFunctions = {
   [Operation.Close]: "close",
   [Operation.Settle]: "settle",
 } as const;
-const deadlineOperations: ReadonlySet<Operation> = new Set([
-  Operation.Rent,
-  Operation.Swap,
-  Operation.Withdraw,
-]);
-
 function rejectPlan(): never {
   throw new ExecutionError(
     "The prepared plan failed protocol execution validation",
@@ -290,96 +291,167 @@ export function validatePlan(
     decoded.functionName !== "multicall" ||
     !Array.isArray(nested) ||
     nested.length < 1 ||
-    nested.length > 3
-  )
-    rejectPlan();
-  const calls = nested.map((data) =>
-    decodeFunctionData({ abi: yieldOrdersAbi, data }),
-  );
-  const primary = calls.at(-1);
-  const expected = protocolFunctions[operation];
-  if (!primary || !expected || primary.functionName !== expected) rejectPlan();
-  if (
-    calls.length > 1 &&
-    (operation !== Operation.Provide ||
-      calls.at(-2)?.functionName !== "createTick" ||
-      (calls.length === 3 && calls[0].functionName !== "createPair"))
+    nested.length > 49
   )
     rejectPlan();
 
   const detail = prepared.details;
   if (!detail || typeof detail !== "object" || Array.isArray(detail))
     rejectPlan();
-  const args = primary.args ?? [];
-  const argEquals = (index: number, key: string) =>
-    typeof args[index] === "bigint" && String(args[index]) === detail[key];
+  const grid = operation === Operation.Grid;
+  const levels = grid ? detail.levels : [detail];
   if (
-    !argEquals(
-      0,
-      operation === Operation.Repay || operation === Operation.Close
-        ? "positionId"
-        : "tickId",
-    )
+    !Array.isArray(levels) ||
+    (grid && (levels.length < 2 || levels.length > 16)) ||
+    nested.length < levels.length
   )
     rejectPlan();
-  if (
-    operation === Operation.Provide ||
-    operation === Operation.Swap ||
-    operation === Operation.Rent ||
-    operation === Operation.Withdraw
-  ) {
-    if (
-      !argEquals(1, "amount") ||
-      (args[1] as bigint) <= 0n ||
-      (args[1] as bigint) > MAX_AMOUNT
-    )
-      rejectPlan();
-  }
-  if (operation === Operation.Provide && args[2] !== zeroAddress) rejectPlan();
-  if (
-    (operation === Operation.Swap && !argEquals(2, "maxQuoteIn")) ||
-    (operation === Operation.Rent && !argEquals(2, "maxFullTermYieldAsset")) ||
-    (operation === Operation.Withdraw && !argEquals(2, "minImmediateAssetOut")) ||
-    (operation === Operation.Repay && !argEquals(1, "maxYieldAsset"))
-  )
-    rejectPlan();
+
+  const expected = protocolFunctions[operation];
+  const setup = nested.slice(0, -levels.length);
+  const primary = nested.slice(-levels.length);
+  const allowedSetup = new Set<Hex>();
+  const supplyTicks = new Set<bigint>();
+  let totalSupply = 0n;
   let deadline: number | undefined;
-  if (deadlineOperations.has(operation)) {
-    const callDeadline = args[3];
+  for (const [index, level] of levels.entries()) {
+    if (!level || typeof level !== "object" || Array.isArray(level))
+      rejectPlan();
+    const call = decodeFunctionData({
+      abi: yieldOrdersAbi,
+      data: primary[index],
+    });
+    if (call.functionName !== expected) rejectPlan();
+    const args = call.args ?? [];
+    const argEquals = (arg: number, field: string) =>
+      typeof args[arg] === "bigint" && String(args[arg]) === level[field];
+    const byPosition =
+      operation === Operation.Close || operation === Operation.Repay;
+    if (!argEquals(0, byPosition ? "positionId" : "tickId")) rejectPlan();
+
+    const provider =
+      expected === "supply" ||
+      expected === "withdraw" ||
+      expected === "collect";
     if (
-      typeof callDeadline !== "bigint" ||
-      String(callDeadline) !== detail.deadline ||
-      callDeadline <= BigInt(prepared.timestamp)
+      provider &&
+      args[expected === "collect" ? 1 : 2] !== (level.linked ?? false)
     )
       rejectPlan();
-    if (operation !== Operation.Withdraw && args[4] !== zeroAddress) rejectPlan();
-    deadline = Number(callDeadline);
-    if (!Number.isSafeInteger(deadline)) rejectPlan();
-  }
-  if (calls.length > 1) {
-    const initialize = detail.initialize;
-    const tick = calls.at(-2)?.args;
-    if (
-      !initialize ||
-      typeof initialize !== "object" ||
-      Array.isArray(initialize) ||
-      !tick ||
-      tick[1] !== initialize.direction ||
-      tick[2] !== initialize.priceTick ||
-      String(tick[3]) !== String(initialize.durationDays)
-    )
-      rejectPlan();
-    if (calls.length === 3) {
-      const pair = calls[0].args;
+
+    if (["supply", "swap", "use", "withdraw", "repay"].includes(expected)) {
+      if (!argEquals(1, "amount")) rejectPlan();
+      const amount = args[1] as bigint;
       if (
-        String(pair?.[0]).toLowerCase() !==
-          String(initialize.tokenA).toLowerCase() ||
-        String(pair?.[1]).toLowerCase() !==
-          String(initialize.tokenB).toLowerCase()
+        amount <= 0n ||
+        (amount > MAX_AMOUNT &&
+          !(
+            expected === "withdraw" &&
+            (level.linked === true || amount === maxUint256)
+          ) &&
+          !(expected === "repay" && amount === maxUint256))
       )
         rejectPlan();
     }
+
+    let deadlineIndex: number | undefined;
+    switch (expected) {
+      case "supply": {
+        if (!argEquals(3, "minOwnershipOut") || args[5] !== zeroAddress)
+          rejectPlan();
+        deadlineIndex = 4;
+        const id = args[0] as bigint;
+        if (supplyTicks.has(id)) rejectPlan();
+        supplyTicks.add(id);
+        totalSupply += args[1] as bigint;
+        const initialize = level.initialize;
+        if (initialize) {
+          if (
+            typeof initialize !== "object" ||
+            Array.isArray(initialize) ||
+            typeof initialize.tokenA !== "string" ||
+            typeof initialize.tokenB !== "string" ||
+            typeof initialize.durationDays !== "number" ||
+            typeof initialize.priceTick !== "number" ||
+            (initialize.direction !== 0 && initialize.direction !== 1)
+          )
+            rejectPlan();
+          const tokenA = getAddress(initialize.tokenA.toLowerCase());
+          const tokenB = getAddress(initialize.tokenB.toLowerCase());
+          const direction = initialize.direction;
+          const priceTick = initialize.priceTick;
+          const durationDays = initialize.durationDays;
+          const tokens = [tokenA, tokenB].sort((a, b) =>
+            a.toLowerCase().localeCompare(b.toLowerCase()),
+          );
+          if (
+            !isAddressEqual(tokens[direction], market.asset.address) ||
+            !isAddressEqual(tokens[1 - direction], market.quote.address)
+          )
+            rejectPlan();
+          const pairId = pairIdFor(tokenA, tokenB, TICK_SPACING, durationDays);
+          if (tickIdFor(pairId, direction, priceTick) !== id) rejectPlan();
+          allowedSetup.add(
+            actionData({
+              kind: "createPair",
+              tokenA,
+              tokenB,
+              stepTicks: TICK_SPACING,
+              durationDays,
+            }),
+          );
+          allowedSetup.add(
+            actionData({ kind: "createTick", pairId, direction, priceTick }),
+          );
+          if (level.linked) {
+            const opposite = linkedCounterpart(pairId, direction, priceTick);
+            allowedSetup.add(
+              actionData({ kind: "createTick", pairId, ...opposite }),
+            );
+          }
+        } else if (grid) rejectPlan();
+        break;
+      }
+      case "swap":
+        if (
+          !argEquals(2, "maxQuoteIn") ||
+          !argEquals(3, "minAssetOut") ||
+          args[5] !== zeroAddress
+        )
+          rejectPlan();
+        deadlineIndex = 4;
+        break;
+      case "use":
+        if (!argEquals(2, "maxFullTermYieldAsset") || args[4] !== zeroAddress)
+          rejectPlan();
+        deadlineIndex = 3;
+        break;
+      case "withdraw":
+        if (!argEquals(3, "minAssetOut") || !argEquals(4, "minQuoteOut"))
+          rejectPlan();
+        deadlineIndex = 5;
+        break;
+      case "repay":
+        if (!argEquals(2, "maxYieldAsset")) rejectPlan();
+        break;
+    }
+    if (deadlineIndex !== undefined) {
+      const current = Number(args[deadlineIndex]);
+      if (
+        !argEquals(deadlineIndex, "deadline") ||
+        !Number.isSafeInteger(current) ||
+        current <= Number(prepared.timestamp)
+      )
+        rejectPlan();
+      deadline = Math.min(deadline ?? current, current);
+    }
   }
+  if (setup.some((data) => !allowedSetup.delete(data))) rejectPlan();
+  if (
+    expected === "supply" &&
+    totalSupply !== BigInt(inputs?.approvalCap.raw ?? "0")
+  )
+    rejectPlan();
   return {
     data: safeUserOperationData(
       plan.calls.map(({ to, data }) => ({ to, data, value: 0n })),
@@ -457,11 +529,10 @@ export async function simulateExecution(
 ) {
   const { account, network } = wallet;
   const chainId = network.chain.id;
-  if (
-    input.chain !== undefined &&
-    getNetwork(input.chain).id !== network.id
-  )
-    throw new ExecutionError(`This Agent Wallet is connected to ${network.name}`);
+  if (input.chain !== undefined && getNetwork(input.chain).id !== network.id)
+    throw new ExecutionError(
+      `This Agent Wallet is connected to ${network.name}`,
+    );
   if (
     input.account &&
     !isAddressEqual(getAddress(input.account), wallet.account)
@@ -504,7 +575,11 @@ export async function simulateExecution(
     throw new ExecutionError(
       "The expected EntryPoint nonce changed. Check the preceding UserOperation status.",
     );
-  const prepared = await api.prepare({ ...input, chain: network.slug, account });
+  const prepared = await api.prepare({
+    ...input,
+    chain: network.slug,
+    account,
+  });
   if (
     prepared.operation !== input.operation ||
     (prepared.expiresAt !== undefined && prepared.expiresAt <= Date.now())
@@ -516,12 +591,25 @@ export async function simulateExecution(
   const { address: deployment } = deploymentFor(network.id);
   let validated: ReturnType<typeof validatePlan>;
   try {
-    validated = validatePlan(prepared, account, deployment, chainId, input.slippage);
+    validated = validatePlan(
+      prepared,
+      account,
+      deployment,
+      chainId,
+      input.slippage,
+    );
   } catch (error) {
     if (error instanceof ExecutionError) throw error;
     rejectPlan();
   }
-  const { data, deadline } = validated;
+  const { deadline } = validated;
+  const data = await prepareSafeUserOperationData(
+    client,
+    bundler,
+    chainId,
+    account,
+    validated.data,
+  );
   const executionDeadline = deadline ?? input.deadline;
   if (
     executionDeadline !== undefined &&
@@ -543,10 +631,7 @@ export async function simulateExecution(
     if (decoded.functionName !== "execute") rejectPlan();
     const [orders, recipient] = decoded.args;
     const resolverCode = await client.getCode({ address: final.to });
-    if (
-      !resolverCode ||
-      keccak256(resolverCode) !== resolver.resolverCodeHash
-    )
+    if (!resolverCode || keccak256(resolverCode) !== resolver.resolverCodeHash)
       throw new ExecutionError("Unverified YieldResolver deployment");
     const [simulation] = await Promise.all([
       client.simulateContract({
@@ -557,11 +642,7 @@ export async function simulateExecution(
         args: [orders, recipient],
         gas: simulationGas,
       }),
-      verifyResolverLiquidity(
-        client,
-        resolver.morpho,
-        orders,
-      ),
+      verifyResolverLiquidity(client, resolver.morpho, orders),
     ]);
     if (simulation.result !== expectedBitmap(orders.length))
       throw new ExecutionError(
@@ -615,10 +696,9 @@ export async function simulateExecution(
           `Fund the Agent Wallet with more ${network.chain.nativeCurrency.symbol} on ${network.name} or increase its EntryPoint deposit`,
           { cause: error },
         );
-      throw new ExecutionError(
-        "Agent Wallet UserOperation simulation failed",
-        { cause: error },
-      );
+      throw new ExecutionError("Agent Wallet UserOperation simulation failed", {
+        cause: error,
+      });
     }
   })();
   const gas = {
@@ -638,8 +718,7 @@ export async function simulateExecution(
       `The Agent Wallet needs approximately ${formatEther(cost)} ${network.chain.nativeCurrency.symbol} on ${network.name} for this operation`,
     );
 
-  if (prepared.resolverProfit)
-    resolverNetProfit(prepared.resolverProfit, cost);
+  if (prepared.resolverProfit) resolverNetProfit(prepared.resolverProfit, cost);
   return {
     nonce,
     prepared,
@@ -674,7 +753,9 @@ export async function broadcastExecution(
   };
 
   try {
-    const existing = await bundler.getUserOperation({ hash: userOperationHash });
+    const existing = await bundler.getUserOperation({
+      hash: userOperationHash,
+    });
     if (existing) return submitted;
   } catch (error) {
     if (
@@ -716,9 +797,7 @@ export async function broadcastExecution(
     validUntil,
   );
   if (current.expiresAt <= Date.now())
-    throw new ExecutionError(
-      "The execution plan expired before submission",
-    );
+    throw new ExecutionError("The execution plan expired before submission");
   if (signal?.aborted) return { status: "cancelled" };
   try {
     const hash = await bundler.sendUserOperation({

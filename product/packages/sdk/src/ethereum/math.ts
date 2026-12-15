@@ -3,6 +3,8 @@ import { canonicalPair } from "../registry/addresses.ts";
 import type { Direction, TickIdentity, TickState } from "../types/index.ts";
 import {
   DEFAULT_DURATION,
+  TICK_SPACING,
+  UNIT,
   DISCOVERY_DEFAULTS,
   MAX_DISCOVERY_RADIUS,
   MIN_TICK,
@@ -74,13 +76,16 @@ export function formatRatio(
 }
 /** Unrounded full-term yield as a fractional return (not a percentage). */
 export function marginalTermYieldRatio(
-  tick: Pick<TickState, "availableSupply" | "activeWorking" | "durationDays">,
+  tick: Pick<
+    TickState,
+    "availableX36" | "workingSupply" | "exitWorkingX36" | "durationDays"
+  >,
 ): readonly [bigint, bigint] | undefined {
-  const { availableSupply, activeWorking, durationDays } = tick;
-  if (availableSupply <= 0n || activeWorking < 0n || durationDays <= 0n)
+  const { availableX36, durationDays } = tick;
+  const activeWorking = tick.workingSupply * UNIT - tick.exitWorkingX36;
+  if (availableX36 < UNIT || activeWorking < 0n || durationDays <= 0n)
     return undefined;
-  const principalCubed =
-    (availableSupply + activeWorking) ** YIELD_CURVE.exponent;
+  const principalCubed = (availableX36 + activeWorking) ** YIELD_CURVE.exponent;
   return [
     durationDays *
       (principalCubed +
@@ -89,7 +94,10 @@ export function marginalTermYieldRatio(
   ];
 }
 export function marginalYieldPercent(
-  tick: Pick<TickState, "availableSupply" | "activeWorking" | "durationDays">,
+  tick: Pick<
+    TickState,
+    "availableX36" | "workingSupply" | "exitWorkingX36" | "durationDays"
+  >,
 ): string | undefined {
   const ratio = marginalTermYieldRatio(tick);
   return ratio
@@ -170,7 +178,15 @@ export function snappedPrice(
     price: humanPrice(priceX128, assetDecimals, quoteDecimals),
   };
 }
-export function pairIdFor(a: Address, b: Address): bigint {
+export function pairIdFor(
+  a: Address,
+  b: Address,
+  stepTicks: number = TICK_SPACING,
+  durationDays: number | bigint = DEFAULT_DURATION,
+): bigint {
+  const days = BigInt(durationDays);
+  if (stepTicks !== TICK_SPACING || days < 1n || days > MAX_DURATION_DAYS)
+    throw new Error("Invalid pair grid or duration");
   const [token0, token1] = canonicalPair("eip155:1", a, b) as readonly [
     Address,
     Address,
@@ -178,8 +194,13 @@ export function pairIdFor(a: Address, b: Address): bigint {
   return BigInt(
     keccak256(
       encodeAbiParameters(
-        [{ type: "address" }, { type: "address" }],
-        [token0, token1],
+        [
+          { type: "address" },
+          { type: "address" },
+          { type: "uint16" },
+          { type: "uint64" },
+        ],
+        [token0, token1, stepTicks, days],
       ),
     ),
   );
@@ -188,32 +209,60 @@ export function tickIdFor(
   pairId: bigint,
   direction: Direction,
   priceTick: number,
-  durationDays: number | bigint,
 ): bigint {
   if (direction !== 0 && direction !== 1) throw new Error("Invalid direction");
   if (
     !Number.isInteger(priceTick) ||
+    priceTick % TICK_SPACING !== 0 ||
     priceTick < MIN_TICK ||
     priceTick > MAX_TICK
   )
     throw new Error("Invalid price tick");
-  const days = BigInt(durationDays);
-  if (days <= 0n || days > MAX_DURATION_DAYS)
-    throw new Error("Invalid duration");
   return BigInt(
     keccak256(
       encodeAbiParameters(
-        [
-          { type: "uint256" },
-          { type: "uint8" },
-          { type: "int32" },
-          { type: "uint64" },
-        ],
-        [pairId, direction, priceTick, days],
+        [{ type: "uint256" }, { type: "uint8" }, { type: "int32" }],
+        [pairId, direction, priceTick],
       ),
     ),
   );
 }
+export function linkedCounterpart(
+  pairId: bigint,
+  direction: Direction,
+  priceTick: number,
+) {
+  const opposite: Direction = direction === 0 ? 1 : 0;
+  const price = TICK_SPACING - priceTick;
+  return {
+    id: tickIdFor(pairId, opposite, price),
+    direction: opposite,
+    priceTick: price,
+  };
+}
+
+export function wideValue(value: { hi: bigint; lo: bigint }) {
+  return (value.hi << 256n) + value.lo;
+}
+
+export function accruedRepayYield(
+  position: Pick<
+    import("../types/index.ts").UsePosition,
+    "originalAssetAmount" | "fullTermYieldAsset" | "openedAt" | "maturity"
+  >,
+  amount: bigint,
+  timestamp: bigint,
+) {
+  const elapsed =
+    timestamp > position.openedAt ? timestamp - position.openedAt : 1n;
+  const denominator =
+    position.originalAssetAmount * (position.maturity - position.openedAt);
+  return (
+    (position.fullTermYieldAsset * amount * elapsed + denominator - 1n) /
+    denominator
+  );
+}
+
 export function candidateLevels(
   baseTick: number = DISCOVERY_DEFAULTS.baseTick,
   stepTicks: number = DISCOVERY_DEFAULTS.stepTicks,
@@ -255,7 +304,7 @@ export function tickCandidates(
     for (const direction of directions) {
       const priceTick = direction === 0 ? canonicalTick : -canonicalTick;
       out.push({
-        id: tickIdFor(pairId, direction, priceTick, durationDays),
+        id: tickIdFor(pairId, direction, priceTick),
         pairId,
         direction,
         priceTick,

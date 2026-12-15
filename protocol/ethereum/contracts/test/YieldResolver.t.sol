@@ -161,11 +161,11 @@ contract YieldResolverTest {
         permit2 = new ResolverPermit2Mock();
         router = new ResolverRouterMock(permit2);
         resolver = new YieldResolver(address(yld), address(morpho), address(router), address(permit2));
-        uint256 pair = yld.createPair(address(a), address(q));
-        tick = yld.createTick(pair, address(a) < address(q) ? 0 : 1, 0, 7);
+        uint256 pair = yld.createPair(address(a), address(q), 100, 7);
+        tick = yld.createTick(pair, address(a) < address(q) ? 0 : 1, 0);
         a.mint(address(this), 10000);
         a.approve(address(yld), 10000);
-        yld.supply(tick, 10000, address(0));
+        yld.supply(tick, 10000, false, 0, type(uint256).max, address(0));
         a.mint(address(morpho), 10000);
         q.mint(address(morpho), 10000);
         f.mint(address(morpho), 10000);
@@ -239,6 +239,21 @@ contract YieldResolverTest {
     function testQuoteFirst() public {
         require(run(order(0)) == 1);
         require(q.balanceOf(TO) == 100 && q.balanceOf(address(morpho)) == 10000);
+        clean();
+    }
+    function testRoutesUseNetAssetAfterSwapFee() public {
+        YieldResolver.Execution memory quoteFirst = order(0);
+        quoteFirst.amount = 1000;
+        quoteFirst.flashAmount = 1000;
+        quoteFirst.postSwapData = route(address(a), address(q), 999, address(resolver));
+        require(run(quoteFirst) == 1 && q.balanceOf(TO) == 998);
+
+        YieldResolver.Execution memory assetFirst = order(1);
+        assetFirst.amount = 1000;
+        assetFirst.flashAmount = 999;
+        assetFirst.preSwapData = route(address(a), address(q), 999, address(resolver));
+        require(run(assetFirst) == 1 && q.balanceOf(TO) == 1996);
+        require(a.balanceOf(address(morpho)) == 10000);
         clean();
     }
     function testAssetFirstSurplusIsQuote() public {
@@ -442,11 +457,11 @@ contract YieldResolverTest {
         clean();
     }
     function testQuoteUsesCeilRounding() public {
-        uint256 pair = yld.createPair(address(a), address(f));
-        uint256 id = yld.createTick(pair, address(a) < address(f) ? 0 : 1, 1, 7);
+        uint256 pair = yld.createPair(address(a), address(f), 100, 7);
+        uint256 id = yld.createTick(pair, address(a) < address(f) ? 0 : 1, 100);
         a.mint(address(this), 100);
         a.approve(address(yld), 100);
-        yld.supply(id, 100, address(0));
+        yld.supply(id, 100, false, 0, type(uint256).max, address(0));
         YieldResolver.Execution memory e = order(0);
         e.tickId = id;
         e.amount = 1;
@@ -459,11 +474,11 @@ contract YieldResolverTest {
 
     function testTokenHookCannotReenterDuringFlashRouteOrPayout() public {
         ResolverHookToken hook = new ResolverHookToken();
-        uint256 pair = yld.createPair(address(hook), address(q));
-        uint256 id = yld.createTick(pair, address(hook) < address(q) ? 0 : 1, 0, 7);
+        uint256 pair = yld.createPair(address(hook), address(q), 100, 7);
+        uint256 id = yld.createTick(pair, address(hook) < address(q) ? 0 : 1, 0);
         hook.mint(address(this), 100);
         hook.approve(address(yld), 100);
-        yld.supply(id, 100, address(0));
+        yld.supply(id, 100, false, 0, type(uint256).max, address(0));
         hook.mint(address(morpho), 100);
         YieldResolver.Execution memory e = order(1);
         e.tickId = id;

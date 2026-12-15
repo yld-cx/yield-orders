@@ -1,5 +1,4 @@
-import manifest from "@yld-cx/ethereum-protocol/deployments/resolver.json" with { type: "json" };
-import { getNetwork } from "@yld-cx/sdk/ethereum";
+import { getNetwork, resolverDeploymentFor } from "@yld-cx/sdk/ethereum";
 import type { NetworkName } from "../../rpc.ts";
 import { LIMITS } from "./config.ts";
 import { Subrequests } from "./subrequests.ts";
@@ -31,10 +30,7 @@ export async function scheduled(
     subrequests,
     networks
       .map(({ chain }) => chain.id)
-      .filter(
-        (id) =>
-          manifest.chains[id].resolver && manifest.chains[id].resolverCodeHash,
-      ),
+      .filter((id) => resolverDeploymentFor(id) !== undefined),
     slot,
     AbortSignal.timeout(Math.max(1, deadline - Date.now())),
   ).catch((error: unknown) => {

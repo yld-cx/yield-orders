@@ -1,4 +1,4 @@
-import { BASIS_POINTS, PERCENT_SCALE, PRODUCT_MARKET } from "@yld-cx/sdk";
+import { BASIS_POINTS, PERCENT_SCALE, PRODUCT_MARKET, UNIT } from "@yld-cx/sdk";
 import {
   formatRatio,
   marginalTermYieldRatio,
@@ -240,8 +240,9 @@ function isDirectionalRental(strategy: PlayStrategy) {
 
 // The tick's marginal rate is lowest at zero utilization.
 const minimumTermYield = marginalTermYieldRatio({
-  availableSupply: 1n,
-  activeWorking: 0n,
+  availableX36: UNIT,
+  workingSupply: 0n,
+  exitWorkingX36: 0n,
   durationDays: BigInt(PRODUCT_MARKET.duration),
 });
 

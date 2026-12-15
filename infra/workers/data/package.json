@@ -19,7 +19,7 @@
     "migrate:remote": "wrangler d1 migrations apply DB --remote"
   },
   "dependencies": {
-    "@yld-cx/ethereum-protocol": "0.4.1",
+    "@yld-cx/ethereum-protocol": "0.5.1",
     "@yld-cx/sdk": "file:../../../product/packages/sdk",
     "@yld-cx/skills": "file:../../../skills",
     "viem": "2.57.7"

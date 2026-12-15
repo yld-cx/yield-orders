@@ -1,4 +1,4 @@
-import { quotePrincipal } from "@yld-cx/sdk/ethereum";
+import { quotePrincipal, swapAssetOut } from "@yld-cx/sdk/ethereum";
 import {
   address,
   referenceAmount as sizeReference,
@@ -91,7 +91,8 @@ export function estimatedSurplus(
     return 0n;
   const input = BigInt(reference.amountIn);
   if (input <= 0n) return 0n;
-  const proceeds = (amount * BigInt(reference.estimatedAmountOut)) / input;
+  const proceeds =
+    (swapAssetOut(amount) * BigInt(reference.estimatedAmountOut)) / input;
   return proceeds - quotePrincipal(amount, tick.priceX128);
 }
 

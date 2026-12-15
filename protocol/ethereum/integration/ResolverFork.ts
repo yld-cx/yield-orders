@@ -1,3 +1,6 @@
+import { maxUint256 } from "viem";
+import { deployCore } from "../test/helpers/deploy.js";
+import { DATA_SUFFIX, swapAssetOut } from "@yld-cx/sdk/ethereum";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { network } from "hardhat";
@@ -148,17 +151,17 @@ describe("live API calldata on real Morpho/Universal Router forks", async () => 
     it(`runs ${["Quote-first", "Asset-first", "Third-token"][mode]} with a real Morpho flash loan and shared API calldata`, async (t) => {
       const snapshot = await networkHelpers.takeSnapshot();
       t.after(() => snapshot.restore());
-      const yld = await viem.deployContract("YieldOrders", [wallet.account.address]);
+      const yld = await deployCore(viem, wallet.account.address);
       const resolver = await viem.deployContract("YieldResolver", [
         yld.address,
         config.morpho,
         config.router,
         config.permit2,
       ]);
-      await yld.write.createPair([weth, usdc]);
-      const pair = await yld.read.getPair([weth, usdc]);
+      await yld.write.createPair([weth, usdc, 100, 7n]);
+      const pair = await yld.read.getPair([weth, usdc, 100, 7n]);
       const direction = BigInt(weth) < BigInt(usdc) ? 0 : 1;
-      const creation = await yld.simulate.createTick([pair[0], direction, -210000, 7n]);
+      const creation = await yld.simulate.createTick([pair[0], direction, -210000]);
       await wallet.writeContract(creation.request);
       const tickId = creation.result;
       await wrap(amount);
@@ -168,12 +171,13 @@ describe("live API calldata on real Morpho/Universal Router forks", async () => 
         functionName: "approve",
         args: [yld.address, amount],
       });
-      await yld.write.supply([tickId, amount, ZERO]);
+      await yld.write.supply([tickId, amount, false, 0n, maxUint256, ZERO]);
       const tick = await yld.read.getTick([tickId]);
       const cost = (amount * tick.priceX128 + (1n << 128n) - 1n) >> 128n;
       const flashToken = mode === 0 ? usdc : mode === 1 ? weth : BTC[slug];
-      const flashAmount = mode === 0 ? cost : mode === 1 ? amount : 2000n;
-      const swap = await quote(resolver.address, amount, weth, mode === 2 ? flashToken : usdc);
+      const output = swapAssetOut(amount);
+      const flashAmount = mode === 0 ? cost : mode === 1 ? output : 2000n;
+      const swap = await quote(resolver.address, output, weth, mode === 2 ? flashToken : usdc);
       const pre = mode === 2 ? await quote(resolver.address, flashAmount, flashToken, usdc) : undefined;
       const order = {
         tickId,
@@ -208,7 +212,13 @@ describe("live API calldata on real Morpho/Universal Router forks", async () => 
         throw error;
       }
       assert.equal(simulation.result, 1n);
-      const hash = await resolver.write.execute([[order], wallet.account.address], { gas: 4000000n });
+      const hash = await resolver.write.execute([[order], wallet.account.address], {
+        gas: 4000000n,
+        dataSuffix: DATA_SUFFIX[chainId],
+      });
+      const transaction = await client.getTransaction({ hash });
+      const expected = encodeFunctionData({ abi: resolver.abi, functionName: "execute", args: [[order], wallet.account.address] });
+      assert.equal(transaction.input, expected + (DATA_SUFFIX[chainId]?.slice(2) ?? ""));
       assert.equal((await client.waitForTransactionReceipt({ hash })).status, "success");
       for (const token of new Set([weth, usdc, flashToken]))
         assert.equal(

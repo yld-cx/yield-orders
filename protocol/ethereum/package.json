@@ -1,6 +1,6 @@
 {
   "name": "@yld-cx/ethereum-protocol",
-  "version": "0.4.1",
+  "version": "0.5.1",
   "description": "yld.cx — Ethereum / EVM L2s Yield Orders Protocol",
   "keywords": [
     "ethereum",
@@ -27,26 +27,23 @@
     "./vectors/*": "./vectors/*",
     "./contracts/*": "./contracts/*",
     "./deployments/config.json": "./deployments/config.json",
-    "./package.json": "./package.json",
-    "./deployments/resolver.json": "./deployments/resolver.json",
-    "./deployments/multiply.json": "./deployments/multiply.json"
+    "./package.json": "./package.json"
   },
   "files": [
     "README.md",
     "abi/YieldOrders.json",
+    "abi/YieldOrdersLens.json",
+    "contracts/interfaces/IYieldOrdersFlashCallback.sol",
+    "contracts/periphery/YieldOrdersLens.sol",
     "vectors/golden.json",
     "deployments/config.json",
     "contracts/YieldOrders.sol",
-    "contracts/libraries/ProductSumMath.sol",
+    "contracts/libraries/Constants.sol",
     "contracts/libraries/YieldMath.sol",
-    "contracts/libraries/TickMath.sol",
+    "contracts/libraries/ProductSumMath.sol",
     "contracts/libraries/Uint512.sol",
-    "abi/YieldResolver.json",
-    "contracts/periphery/YieldResolver.sol",
-    "deployments/resolver.json",
-    "abi/YieldMultiply.json",
-    "contracts/periphery/YieldMultiply.sol",
-    "deployments/multiply.json"
+    "contracts/libraries/TickMath.sol",
+    "contracts/libraries/YieldOrdersAccounts.sol"
   ],
   "engines": {
     "node": ">=24"
@@ -54,6 +51,7 @@
   "scripts": {
     "build": "hardhat build && npm run abi:export",
     "build:production": "npm audit --audit-level=high && npm run size && npm run abi:export",
+    "prepack": "npm run build:production",
     "size": "hardhat build --build-profile production && node scripts/check-size.mjs",
     "test": "hardhat test",
     "test:solidity": "hardhat test solidity",
@@ -72,22 +70,29 @@
     "verify:ethereum": "YLD_NETWORK=ethereum hardhat --build-profile production --network ethereum run scripts/verify.ts",
     "verify:base": "YLD_NETWORK=base hardhat --build-profile production --network base run scripts/verify.ts",
     "verify:robinhood": "YLD_NETWORK=robinhood hardhat --build-profile production --network robinhood run scripts/verify.ts",
-    "prepack": "npm run build:production",
-    "test:gas": "hardhat --build-profile production test nodejs test/Gas.ts",
+    "test:gas": "hardhat --build-profile production test nodejs test/Gas.ts test/StaleScale.ts",
+    "test:periphery:fork:base": "hardhat --build-profile production --network baseFork test nodejs integration/PeripheryFork.ts",
+    "test:periphery:fork:ethereum": "hardhat --build-profile production --network ethereumFork test nodejs integration/PeripheryFork.ts",
+    "test:periphery:fork:robinhood": "hardhat --build-profile production --network robinhoodFork test nodejs integration/PeripheryFork.ts",
     "test:resolver": "hardhat test solidity contracts/test/YieldResolver.t.sol",
     "test:resolver:fork:base": "hardhat --network baseFork test nodejs integration/ResolverFork.ts",
     "test:resolver:fork:ethereum": "hardhat --network ethereumFork test nodejs integration/ResolverFork.ts",
     "test:resolver:fork:robinhood": "hardhat --network robinhoodFork test nodejs integration/ResolverFork.ts",
-    "deploy:resolver:base": "hardhat --network base run scripts/deploy-resolver.ts",
-    "deploy:multiply:base": "hardhat --build-profile production --network base run scripts/deploy-multiply.ts",
-    "deploy:multiply:ethereum": "hardhat --build-profile production --network ethereum run scripts/deploy-multiply.ts",
-    "deploy:multiply:robinhood": "hardhat --build-profile production --network robinhood run scripts/deploy-multiply.ts",
-    "verify:multiply:base": "hardhat --build-profile production --network base run scripts/verify-multiply.ts",
-    "verify:multiply:ethereum": "hardhat --build-profile production --network ethereum run scripts/verify-multiply.ts",
-    "verify:multiply:robinhood": "hardhat --build-profile production --network robinhood run scripts/verify-multiply.ts",
+    "deploy:resolver:base": "YLD_PERIPHERY=YieldResolver hardhat --build-profile production --network base run scripts/deploy-periphery.ts",
+    "deploy:resolver:ethereum": "YLD_PERIPHERY=YieldResolver hardhat --build-profile production --network ethereum run scripts/deploy-periphery.ts",
+    "deploy:resolver:robinhood": "YLD_PERIPHERY=YieldResolver hardhat --build-profile production --network robinhood run scripts/deploy-periphery.ts",
+    "verify:resolver:base": "YLD_PERIPHERY=YieldResolver hardhat --build-profile production --network base run scripts/verify-periphery.ts",
+    "verify:resolver:ethereum": "YLD_PERIPHERY=YieldResolver hardhat --build-profile production --network ethereum run scripts/verify-periphery.ts",
+    "verify:resolver:robinhood": "YLD_PERIPHERY=YieldResolver hardhat --build-profile production --network robinhood run scripts/verify-periphery.ts",
     "test:multiply": "hardhat test solidity contracts/test/YieldMultiply.t.sol",
     "test:multiply:fork:base": "hardhat --network baseFork test nodejs integration/MultiplyFork.ts",
-    "test:multiply:integration": "hardhat test nodejs integration/MultiplyFork.ts"
+    "test:multiply:integration": "hardhat test nodejs integration/MultiplyFork.ts",
+    "deploy:multiply:base": "YLD_PERIPHERY=YieldMultiply hardhat --build-profile production --network base run scripts/deploy-periphery.ts",
+    "deploy:multiply:ethereum": "YLD_PERIPHERY=YieldMultiply hardhat --build-profile production --network ethereum run scripts/deploy-periphery.ts",
+    "deploy:multiply:robinhood": "YLD_PERIPHERY=YieldMultiply hardhat --build-profile production --network robinhood run scripts/deploy-periphery.ts",
+    "verify:multiply:base": "YLD_PERIPHERY=YieldMultiply hardhat --build-profile production --network base run scripts/verify-periphery.ts",
+    "verify:multiply:ethereum": "YLD_PERIPHERY=YieldMultiply hardhat --build-profile production --network ethereum run scripts/verify-periphery.ts",
+    "verify:multiply:robinhood": "YLD_PERIPHERY=YieldMultiply hardhat --build-profile production --network robinhood run scripts/verify-periphery.ts"
   },
   "dependencies": {
     "@openzeppelin/contracts": "5.7.0"

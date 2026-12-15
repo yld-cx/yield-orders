@@ -10,5 +10,11 @@
     "strict": true,
     "types": ["node"]
   },
-  "include": ["hardhat.config.ts", "scripts/**/*.ts", "test/**/*.ts", "integration/**/*.ts"]
+  "include": [
+    "hardhat.config.ts",
+    "scripts/**/*.ts",
+    "test/**/*.ts",
+    "integration/CreateXFork.ts",
+    "integration/PeripheryFork.ts"
+  ]
 }

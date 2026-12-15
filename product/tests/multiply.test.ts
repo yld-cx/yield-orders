@@ -71,10 +71,7 @@ import { registry } from "@/lib/registry";
 import { timestampText } from "@/lib/utils";
 
 import { protocolAbi } from "../packages/sdk/src/ethereum/abi.ts";
-import {
-  morphoDeployments,
-  multiplyDeployments,
-} from "../packages/sdk/src/ethereum/multiply.generated.ts";
+import { multiplyDeployments } from "../packages/sdk/src/ethereum/multiply.generated.ts";
 import safeRuntime from "./fixtures/safe-runtime.json";
 
 const owner = "0x00000000000000000000000000000000000000a1" as const;
@@ -217,19 +214,25 @@ function rental(id: bigint, side: "pump" | "dump", user = account) {
     tickId: 1n,
     tickSeq: 0n,
     assetAmount: 100n,
+    originalAssetAmount: 100n,
     quotePrincipal: 120n,
     fullTermYieldAsset: 20n,
-    closeFee: 1n,
+    remainingYieldAsset: 0n,
     tick: {
       asset: side === "pump" ? market.quoteToken : market.token,
       quote: side === "pump" ? market.token : market.quoteToken,
       durationDays: 7n,
       priceX128: 1n << 128n,
       availableSupply: 100n,
+      availableX36: 100n * 10n ** 36n,
+      pairId: 1n,
+      direction: 0,
+      priceTick: 0,
+      linkedPrincipalX36: 0n,
+      totalShares: 0n,
       workingSupply: 0n,
-      exitWorking: 0n,
-      activeWorking: 0n,
-      activePrincipal: 100n,
+      exitWorkingX36: 0n * 10n ** 36n,
+      regularPrincipalX36: 100n * 10n ** 36n,
       settleCursor: 0n,
     },
   };
@@ -422,8 +425,8 @@ describe("Multiply rental routing", () => {
   it.each([
     [wethMarket, "pump", 1, 100, 1_000],
     [wethMarket, "dump", 0, 100, -1_100],
-    [market, "pump", 0, 250, -1_000],
-    [market, "dump", 1, 250, 1_000],
+    [market, "pump", 0, 100, -1_000],
+    [market, "dump", 1, 100, 1_100],
   ] as const)(
     "discovers the selected %j %s direction within one asymmetric window",
     async (selectedMarket, side, direction, stepTicks, firstTick) => {
@@ -436,8 +439,6 @@ describe("Multiply rental routing", () => {
       const config = discover.mock.calls[0][1]!;
       expect(config).toMatchObject({
         direction,
-        stepTicks,
-        duration: 7,
         blockNumber: 10n,
       });
       const ticks = config.canonicalTicks!;
@@ -809,6 +810,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     openedAt: block.timestamp,
     maturity: block.timestamp + 604_800n,
     assetAmount: 2_800_000n,
+    originalAssetAmount: 2_800_000n,
     quotePrincipal: 2_800_000n,
     fullTermYieldAsset: 200n,
   };
@@ -826,7 +828,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
   const flash = 10_000_000n;
   const flashBalance = vi.fn(() => flash);
   const remaining = 20_000n;
-  const holder = morphoDeployments[8453];
+  const holder = multiplyDeployments.chains[8453].morpho;
   const balanceSlot = keccak256(
     encodeAbiParameters(parseAbiParameters("address,uint256"), [holder, 0n]),
   );
@@ -872,6 +874,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
             ? {
                 ...rent,
                 assetAmount: order.flashAmount,
+                originalAssetAmount: order.flashAmount,
                 quotePrincipal: order.flashAmount,
               }
             : rent,
@@ -979,7 +982,12 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
   const client = new MultiplyClient(sdk, market, quoteSwap);
   const deployment = multiplyDeployments.chains[8453];
   const original = { ...deployment };
-  Object.assign(deployment, { multiply: executor, codeHash: keccak256(code) });
+  const manifest = { ...multiplyDeployments };
+  Object.assign(multiplyDeployments, { address: executor });
+  Object.assign(deployment, {
+    deploymentBlock: 1,
+    runtimeCodeHash: keccak256(code),
+  });
   try {
     const opening = await client.quoteOpeningRoute(
       { owner, market, amount: funding, multiplier: 2, side: "dump" },
@@ -1034,14 +1042,13 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
           }),
           data: encodeAbiParameters(
             parseAbiParameters(
-              "uint64,uint256,uint256,uint256,uint256,uint256,uint256,address",
+              "uint64,uint256,uint256,uint256,uint256,uint256,address",
             ),
             [
               0n,
               rent.assetAmount,
               rent.quotePrincipal,
               rent.fullTermYieldAsset,
-              rent.closeFee,
               rent.openedAt,
               rent.maturity,
               zeroAddress,
@@ -1330,6 +1337,7 @@ it("simulates the same funded strategy for a connected or virtual owner and repl
     expect(fundedReopen.preparation).toEqual([]);
   } finally {
     Object.assign(deployment, original);
+    Object.assign(multiplyDeployments, manifest);
   }
 });
 
@@ -1424,11 +1432,13 @@ describe("Multiply direct recovery", () => {
       const latest = vi.spyOn(client, "readMultiply").mockResolvedValue(state);
       const deployment = multiplyDeployments.chains[8453];
       const original = { ...deployment };
+      const manifest = { ...multiplyDeployments };
+      Object.assign(multiplyDeployments, { address: executor });
       Object.assign(
         deployment,
         metadata || directToken
-          ? { multiply: executor, codeHash: keccak256(code) }
-          : { multiply: null, codeHash: null },
+          ? { deploymentBlock: 1, runtimeCodeHash: keccak256(code) }
+          : { deploymentBlock: null },
       );
       try {
         const plan = await client.prepareClose(
@@ -1483,6 +1493,7 @@ describe("Multiply direct recovery", () => {
         );
       } finally {
         Object.assign(deployment, original);
+        Object.assign(multiplyDeployments, manifest);
       }
     },
   );

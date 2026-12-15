@@ -6,13 +6,17 @@ import {
   CREATE_X_ADDRESS,
   creationCode,
   guardSalt,
+  deploymentPin,
+  predictLibraries,
   NETWORKS,
+  MANIFEST_URL,
+  predictLens,
   predict,
   readArtifact,
   readManifest,
 } from "./deployment.js";
 
-const artifact = await readArtifact();
+const [artifact, lensArtifact] = await Promise.all([readArtifact(), readArtifact("YieldOrdersLens")]);
 const currentManifest = await readManifest();
 if (currentManifest.saltNamespace !== SALT_NAMESPACE) throw new Error("Wrong salt namespace");
 if (
@@ -20,16 +24,21 @@ if (
   currentManifest.guardedSalt ||
   currentManifest.address ||
   currentManifest.creationCodeHash ||
-  currentManifest.runtimeCodeHash
+  currentManifest.runtimeCodeHash ||
+  currentManifest.lens ||
+  currentManifest.libraries
 )
   throw new Error("Clear the previous deployment result before mining a new salt");
-if (!YLD_FEE_TO) throw new Error(`Set final production YLD_FEE_TO before mining a v${PROTOCOL_VERSION} salt`);
-const feeTo = getAddress(YLD_FEE_TO);
+if (!YLD_FEE_TO && !currentManifest.feeTo)
+  throw new Error(`Set final production YLD_FEE_TO before mining a v${PROTOCOL_VERSION} salt`);
+const feeTo = getAddress(YLD_FEE_TO ?? currentManifest.feeTo!);
 if (currentManifest.feeTo && currentManifest.feeTo.toLowerCase() !== feeTo.toLowerCase())
   throw new Error("YLD_FEE_TO differs from the manifest fee receiver");
 if (feeTo === zeroAddress || feeTo.toLowerCase() === TEST_FEE_TO.toLowerCase())
   throw new Error("YLD_FEE_TO must be a nonzero frozen production receiver");
-const creationCodeHash = keccak256(creationCode(artifact, feeTo));
+const { links, contracts } = await predictLibraries();
+const libraries = Object.fromEntries(contracts.map(({ name, links: _, ...result }) => [name, deploymentPin(result)]));
+const creationCodeHash = keccak256(creationCode(artifact, feeTo, links));
 let found = false;
 for (let nonce = 0n; nonce < 2_000_000n; ++nonce) {
   const rawSalt = candidateSalt(nonce);
@@ -39,8 +48,11 @@ for (let nonce = 0n; nonce < 2_000_000n; ++nonce) {
     bytecodeHash: creationCodeHash,
   });
   if (!address.toLowerCase().startsWith("0x0000")) continue;
-  const result = predict(artifact, feeTo, rawSalt);
+  const result = predict(artifact, feeTo, rawSalt, links);
+  const lens = deploymentPin(predictLens(lensArtifact, result.address));
   const manifest = {
+    lens,
+    libraries,
     version: PROTOCOL_VERSION,
     feeTo,
     saltNamespace: SALT_NAMESPACE,
@@ -50,9 +62,9 @@ for (let nonce = 0n; nonce < 2_000_000n; ++nonce) {
     creationCodeHash: result.creationCodeHash,
     runtimeCodeHash: result.runtimeCodeHash,
     compiler: COMPILER_DESCRIPTION,
-    networks: Object.fromEntries(Object.entries(NETWORKS).map(([name, config]) => [name, config.chainId])),
+    chains: Object.fromEntries(Object.values(NETWORKS).map(({ chainId }) => [chainId, { deploymentBlock: null }])),
   };
-  await writeFile(new URL("../deployments/config.json", import.meta.url), `${JSON.stringify(manifest, null, 2)}\n`);
+  await writeFile(MANIFEST_URL, `${JSON.stringify(manifest, null, 2)}\n`);
   console.log(`Mined salt at nonce ${nonce}: ${result.address}`);
   found = true;
   break;

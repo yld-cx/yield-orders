@@ -1,11 +1,18 @@
+import { linkedCounterpart } from "@yld-cx/sdk/ethereum";
+import { encodeAbiParameters } from "viem";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import manifest from "@yld-cx/ethereum-protocol/deployments/config.json" with { type: "json" };
+import manifest from "../../../../protocol/ethereum/deployments/config.json" with { type: "json" };
 import { encodeEventTopics, type Hex } from "viem";
-import { indexingNetwork, supportedNetworks } from "../src/networks.ts";
+import {
+  indexingNetwork,
+  supportedNetworks,
+  type SupportedNetwork,
+} from "../src/networks.ts";
 import { scheduledNetwork, synchronize } from "../src/sync.ts";
 import { abi, type RpcLog } from "../src/events.ts";
 import {
+  eventKeyPrefix,
   A,
   B,
   TestDatabase,
@@ -25,10 +32,16 @@ function progress(db: TestDatabase) {
   );
 }
 
+function deployedAt(n: SupportedNetwork): bigint {
+  const block = manifest.chains[n.chainId].deploymentBlock;
+  assert.ok(block != null);
+  return BigInt(block);
+}
+
 test("every manifest network is configured, uses manifest address and permits an optional start block", () => {
   assert.deepEqual(
-    supportedNetworks.map((n) => n.chainId),
-    Object.values(manifest.networks),
+    new Set(supportedNetworks.map((n) => n.chainId)),
+    new Set(Object.keys(manifest.chains).map(Number)),
   );
   const env = environment();
   for (const n of supportedNetworks) {
@@ -39,7 +52,7 @@ test("every manifest network is configured, uses manifest address and permits an
     assert.ok(configured.rpcUrls.every((url) => url.startsWith("https://")));
     assert.equal(
       indexingNetwork({ ...env, NETWORK_CONFIG: "{}" }, n).startBlock,
-      undefined,
+      deployedAt(n),
     );
     assert.deepEqual(
       indexingNetwork(
@@ -56,7 +69,7 @@ test("every manifest network is configured, uses manifest address and permits an
   }
 });
 
-test("one invocation selects one chain and round-robin order follows the manifest", async () => {
+test("one invocation selects one chain in SDK network order", async () => {
   const db = new TestDatabase();
   const env = environment(db);
   const visited: number[] = [];
@@ -70,7 +83,7 @@ test("one invocation selects one chain and round-robin order follows the manifes
     assert.equal(visited.length, index + 1);
     assert.equal(visited[index], network.chainId);
     assert.equal(Object.keys(progress(db)).length, index + 1);
-    assert.equal(progress(db)[`events:${network.chainId}`], 29);
+    assert.equal(progress(db)[`${eventKeyPrefix}${network.chainId}`], 29);
   }
   assert.equal(
     scheduledNetwork(supportedNetworks.length * 60_000),
@@ -83,7 +96,7 @@ test("one invocation selects one chain and round-robin order follows the manifes
 });
 
 test("round-robin cadence follows the length of an expanded manifest", () => {
-  const added = { ...supportedNetworks[0]!, chainId: 42_000 };
+  const added = { ...supportedNetworks[0]!, chainId: 4663 as const };
   const networks = [...supportedNetworks, added];
   for (let minute = 0; minute < 2 * networks.length; minute++) {
     assert.equal(
@@ -110,9 +123,9 @@ test("one network RPC failure does not block later cron slots or advance its che
     });
   }
   assert.deepEqual(progress(db), {
-    "events:1": 29,
-    "events:8453": 9,
-    "events:4663": 29,
+    [`${eventKeyPrefix}1`]: 29,
+    [`${eventKeyPrefix}8453`]: 9,
+    [`${eventKeyPrefix}4663`]: 29,
   });
 });
 
@@ -124,7 +137,10 @@ test("invalid configuration on one chain does not disable configured chains", as
   env.NETWORK_CONFIG = JSON.stringify(config);
   for (const minute of [0, 1, 2])
     await synchronize(env, minute * 60_000, { rpc: () => fakeRpc() });
-  assert.deepEqual(progress(db), { "events:1": 29, "events:4663": 29 });
+  assert.deepEqual(progress(db), {
+    [`${eventKeyPrefix}1`]: 29,
+    [`${eventKeyPrefix}4663`]: 29,
+  });
 });
 
 test(
@@ -140,7 +156,7 @@ test(
       }),
     };
     db.sqlite
-      .prepare("INSERT INTO state VALUES ('events:8453', ?, 0)")
+      .prepare(`INSERT INTO state VALUES ('${eventKeyPrefix}8453', ?, 0)`)
       .run(JSON.stringify({ startBlock: 10, lastBlock: 19, chunkSize: 1 }));
     const ranges: [bigint, bigint][] = [];
     let headReads = 0;
@@ -153,7 +169,10 @@ test(
         },
         logs: async (from, to) => {
           ranges.push([from, to]);
-          assert.equal(progress(db)["events:8453"], Number(from - 1n));
+          assert.equal(
+            progress(db)[`${eventKeyPrefix}8453`],
+            Number(from - 1n),
+          );
           return [];
         },
         block: async () => assert.fail("Empty ranges have no timestamp reads"),
@@ -176,7 +195,7 @@ test(
       [5_020n, 10_019n],
       [10_020n, 10_052n],
     ]);
-    assert.equal(progress(db)["events:8453"], 10_052);
+    assert.equal(progress(db)[`${eventKeyPrefix}8453`], 10_052);
     const saved = JSON.parse(
       String(db.rows("SELECT meta FROM state")[0]!.meta),
     );
@@ -211,14 +230,14 @@ test(
         }),
       });
     await run(0);
-    assert.deepEqual(progress(db), { "events:1": 1_009 });
+    assert.deepEqual(progress(db), { [`${eventKeyPrefix}1`]: 1_009 });
     assert.deepEqual(ranges, [
       [10n, 1_009n],
       [1_010n, 2_009n],
     ]);
 
     await run(clock);
-    assert.equal(progress(db)["events:1"], 2_048);
+    assert.equal(progress(db)[`${eventKeyPrefix}1`], 2_048);
     assert.deepEqual(ranges.slice(2), [
       [1_010n, 2_009n],
       [2_010n, 2_048n],
@@ -251,13 +270,13 @@ test(
 
     await run(0);
     assert.deepEqual(ranges, [[10n, 19n]]);
-    assert.deepEqual(progress(db), { "events:1": 19 });
+    assert.deepEqual(progress(db), { [`${eventKeyPrefix}1`]: 19 });
     await run(supportedNetworks.length * 60_000);
     assert.deepEqual(ranges, [
       [10n, 19n],
       [20n, 29n],
     ]);
-    assert.deepEqual(progress(db), { "events:1": 29 });
+    assert.deepEqual(progress(db), { [`${eventKeyPrefix}1`]: 29 });
   },
 );
 
@@ -304,7 +323,10 @@ test("other chains finish during a stalled Base lease, while another Base run yi
   await run(180_000);
   await run(240_000);
   assert.deepEqual(visited, ["base", "robinhood", "ethereum"]);
-  assert.deepEqual(progress(db), { "events:1": 29, "events:4663": 29 });
+  assert.deepEqual(progress(db), {
+    [`${eventKeyPrefix}1`]: 29,
+    [`${eventKeyPrefix}4663`]: 29,
+  });
   assert.equal(
     db.rows("SELECT key FROM state WHERE key LIKE 'sync:lease:%'")[0]?.key,
     "sync:lease:8453",
@@ -330,7 +352,7 @@ test("overlapping runs for the same chain preserve checkpoints and unique events
     });
   await Promise.all([run(), run()]);
   assert.deepEqual(heads, [1]);
-  assert.deepEqual(progress(db), { "events:1": 29 });
+  assert.deepEqual(progress(db), { [`${eventKeyPrefix}1`]: 29 });
   assert.equal(db.rows("SELECT * FROM events").length, 1);
 });
 
@@ -350,10 +372,10 @@ test("an abandoned lease expires by the next turn for its chain", async () => {
   assert.deepEqual(progress(db), {});
   clock = supportedNetworks.length * 60_000;
   await synchronize(env, clock, { now: () => clock, rpc: () => fakeRpc() });
-  assert.deepEqual(progress(db), { "events:1": 29 });
+  assert.deepEqual(progress(db), { [`${eventKeyPrefix}1`]: 29 });
   finishHead(200n);
   await stalled;
-  assert.deepEqual(progress(db), { "events:1": 29 });
+  assert.deepEqual(progress(db), { [`${eventKeyPrefix}1`]: 29 });
   assert.equal(
     db.rows("SELECT key FROM state WHERE key LIKE 'sync:lease:%'").length,
     0,
@@ -370,7 +392,7 @@ test("inconsistent block hashes and malformed event data never advance checkpoin
     await synchronize(env, 0, {
       rpc: (n) => fakeRpc(31n, [{ ...invalid, address: n.address }]),
     });
-    assert.deepEqual(progress(db), { "events:1": 9 });
+    assert.deepEqual(progress(db), { [`${eventKeyPrefix}1`]: 9 });
     assert.equal(db.rows("SELECT * FROM events").length, 0);
   }
 });
@@ -406,9 +428,39 @@ test("a dense 1,000-block range indexes all events and reuses the end block for 
     Array.from({ length: 1_000 }, (_, i) => BigInt(10 + i)),
   );
   assert.deepEqual(tickReads, [[[123n], 1_009n]]);
-  assert.deepEqual(progress(db), { "events:8453": 1_009 });
+  assert.deepEqual(progress(db), { [`${eventKeyPrefix}8453`]: 1_009 });
   assert.equal(db.rows("SELECT count(*) AS n FROM events")[0]!.n, 4_000);
   assert.equal(db.requests, 5); // Lease acquisition, checkpoint read and initialization, chunk batch, lease release.
+});
+
+test("Linked events refresh both directional ticks at the checkpoint block", async () => {
+  const db = new TestDatabase();
+  const linked = supplied(10, 0, 1n, 8453, 123n, true);
+  const primary = tickState(30n);
+  const opposite = linkedCounterpart(primary.pairId, 0, primary.priceTick);
+  const requested: { ids: bigint[]; block: bigint }[] = [];
+  await synchronize(environment(db), 60_000, {
+    rpc: () => ({
+      ...fakeRpc(31n, [linked]),
+      ticks: async (ids, block) => {
+        requested.push({ ids, block });
+        return ids.map((id) =>
+          id === 123n
+            ? primary
+            : {
+                ...tickState(15n),
+                direction: opposite.direction,
+                priceTick: opposite.priceTick,
+              },
+        );
+      },
+    }),
+  });
+  assert.deepEqual(requested, [
+    { ids: [123n], block: 29n },
+    { ids: [opposite.id], block: 29n },
+  ]);
+  assert.equal(db.rows("SELECT id FROM ticks").length, 2);
 });
 
 test("logs without affected ticks keep their timestamps and skip Multicall", async () => {
@@ -416,7 +468,10 @@ test("logs without affected ticks keep their timestamps and skip Multicall", asy
   const reads: bigint[] = [];
   const entry = {
     ...supplied(),
-    data: "0x" as const,
+    data: encodeAbiParameters(
+      [{ type: "uint16" }, { type: "uint64" }],
+      [100, 7n],
+    ),
     topics: encodeEventTopics({
       abi,
       eventName: "PairCreated",
@@ -434,7 +489,7 @@ test("logs without affected ticks keep their timestamps and skip Multicall", asy
     }),
   });
   assert.deepEqual(reads, [10n]);
-  assert.deepEqual(progress(db), { "events:8453": 29 });
+  assert.deepEqual(progress(db), { [`${eventKeyPrefix}8453`]: 29 });
   assert.deepEqual(
     db
       .rows("SELECT event_name, timestamp FROM events")
@@ -446,63 +501,62 @@ test("logs without affected ticks keep their timestamps and skip Multicall", asy
   );
 });
 
-test("first run snapshots each current head once and waits for confirmations", async () => {
-  const db = new TestDatabase(),
-    env = { ...environment(db), NETWORK_CONFIG: "{}" };
-  let logCalls = 0;
+test("first runs pin each deployment block and wait for confirmations", async () => {
+  const db = new TestDatabase();
+  const env = { ...environment(db), NETWORK_CONFIG: "{}" };
+  const expected = Object.fromEntries(
+    supportedNetworks.map((n) => [
+      `${eventKeyPrefix}${n.chainId}`,
+      Number(deployedAt(n) - 1n),
+    ]),
+  );
   for (let index = 0; index < supportedNetworks.length; index++)
     await synchronize(env, index * 60_000, {
-      rpc: () => ({
-        ...fakeRpc(100n),
-        logs: async () => {
-          logCalls++;
-          return [];
-        },
+      rpc: (n) => ({
+        ...fakeRpc(deployedAt(n) + BigInt(n.confirmations) - 1n),
+        logs: async () => assert.fail("Unconfirmed deployment block"),
       }),
     });
-  assert.equal(logCalls, 0);
-  assert.deepEqual(progress(db), {
-    "events:1": 99,
-    "events:8453": 99,
-    "events:4663": 99,
-  });
-  for (const saved of db.rows(
-    "SELECT meta FROM state WHERE key LIKE 'events:%'",
-  )) {
-    assert.equal(JSON.parse(String(saved.meta)).startBlock, 100);
-  }
+  assert.deepEqual(progress(db), expected);
   const ranges: bigint[] = [];
   for (let index = 0; index < supportedNetworks.length; index++)
     await synchronize(env, (supportedNetworks.length + index) * 60_000, {
-      rpc: () => ({
-        ...fakeRpc(200n),
+      rpc: (n) => ({
+        ...fakeRpc(deployedAt(n) + BigInt(n.confirmations) + 10n),
         logs: async (from) => {
           ranges.push(from);
           return [];
         },
       }),
     });
-  assert.deepEqual(ranges, [100n, 100n, 100n]);
-  assert.deepEqual(progress(db), {
-    "events:1": 188,
-    "events:8453": 136,
-    "events:4663": 136,
-  });
+  assert.deepEqual(ranges, supportedNetworks.map(deployedAt));
+  assert.deepEqual(
+    progress(db),
+    Object.fromEntries(
+      supportedNetworks.map((n) => [
+        `${eventKeyPrefix}${n.chainId}`,
+        Number(deployedAt(n) + 10n),
+      ]),
+    ),
+  );
 });
 
-test("concurrent first runs retain the winning start block instead of resetting to a newer head", async () => {
-  const db = new TestDatabase(),
-    env = { ...environment(db), NETWORK_CONFIG: "{}" };
+test("concurrent first runs share the pinned deployment block", async () => {
+  const db = new TestDatabase();
+  const env = { ...environment(db), NETWORK_CONFIG: "{}" };
   await Promise.all(
     [100n, 110n].map((head) =>
       synchronize(env, 0, { rpc: () => fakeRpc(head) }),
     ),
   );
-  for (const saved of db.rows(
-    "SELECT meta FROM state WHERE key LIKE 'events:%'",
-  )) {
-    assert.equal(JSON.parse(String(saved.meta)).startBlock, 100);
-  }
+  const [saved] = db.rows(
+    `SELECT meta FROM state WHERE key LIKE '${eventKeyPrefix}%'`,
+  );
+  assert.ok(saved);
+  assert.equal(
+    JSON.parse(String(saved.meta)).startBlock,
+    Number(deployedAt(supportedNetworks[0]!)),
+  );
 });
 
 test("failed initial head retrieval does not persist a guessed start block", async () => {
@@ -609,14 +663,14 @@ test("failed tick batches and failed D1 commits both preserve all data and retry
     failRead = failure === "read";
     db.failBatchAt = failRead ? undefined : 2;
     await run();
-    assert.equal(progress(db)["events:8453"], 1_009);
+    assert.equal(progress(db)[`${eventKeyPrefix}8453`], 1_009);
     assert.equal(db.rows("SELECT * FROM events").length, 0);
     assert.equal(db.rows("SELECT * FROM ticks").length, 0);
   }
   db.failBatchAt = undefined;
   await run();
   assert.deepEqual(reads, [32, 32, 1, 32, 32, 1, 32, 32, 1]);
-  assert.equal(progress(db)["events:8453"], 1_019);
+  assert.equal(progress(db)[`${eventKeyPrefix}8453`], 1_019);
   assert.equal(db.rows("SELECT * FROM events").length, 65);
   assert.equal(db.rows("SELECT * FROM ticks").length, 65);
 });

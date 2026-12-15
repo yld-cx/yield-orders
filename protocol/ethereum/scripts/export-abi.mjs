@@ -7,6 +7,13 @@ await writeFile(
   new URL("../abi/YieldOrders.json", import.meta.url),
   `${JSON.stringify(protocolArtifact.abi, null, 2)}\n`,
 );
+const lensArtifact = JSON.parse(
+  await readFile(new URL("../artifacts/contracts/periphery/YieldOrdersLens.sol/YieldOrdersLens.json", import.meta.url)),
+);
+await writeFile(
+  new URL("../abi/YieldOrdersLens.json", import.meta.url),
+  `${JSON.stringify(lensArtifact.abi, null, 2)}\n`,
+);
 const resolverArtifact = JSON.parse(
   await readFile(new URL("../artifacts/contracts/periphery/YieldResolver.sol/YieldResolver.json", import.meta.url)),
 );

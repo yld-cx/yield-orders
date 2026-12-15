@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import deployment from "@yld-cx/ethereum-protocol/deployments/config.json" with { type: "json" };
+import { PROTOCOL_VERSION } from "@yld-cx/sdk";
 import { ArrowLink } from "@/components/layout/arrow-link";
 import { AppHeader } from "@/components/layout/app-header";
 import { Badge } from "@/packages/ui/src/components/ui/badge";
@@ -22,7 +22,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 className="text-green-500! cursor-pointer"
                 title="Public Beta"
               >
-                v{deployment.version}
+                v{PROTOCOL_VERSION}
               </Badge>
             </p>
           </div>
