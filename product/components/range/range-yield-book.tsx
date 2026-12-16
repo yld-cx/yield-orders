@@ -5,6 +5,7 @@ type RangeBookRow = {
   key: string;
   price: string;
   direction?: "buy" | "sell";
+  inGrid?: boolean;
   cells: readonly string[];
   select?: () => void;
 };
@@ -113,6 +114,9 @@ export function RangeYieldBook({
                   className={`h-4 w-0.5 shrink-0 rounded-full ${row.direction === "buy" ? "bg-current text-bid" : row.direction === "sell" ? "bg-current text-ask" : "bg-muted-foreground/30"}`}
                 />
                 {row.price}
+                {row.inGrid && !row.direction && !row.select && (
+                  <span className="sr-only">Linked tick</span>
+                )}
               </span>
               {row.cells.map((cell, index) => (
                 <span key={columns[index]} className="break-words">
@@ -121,15 +125,18 @@ export function RangeYieldBook({
               ))}
             </>
           );
-          const classes = `grid ${grid} min-h-9 w-full items-center gap-2 border-b px-3 py-1.5 text-right last:border-b-0`;
+          const background = row.inGrid
+            ? "bg-primary/10 enabled:hover:bg-primary/15"
+            : "enabled:hover:bg-accent";
+          const classes = `grid ${grid} min-h-9 w-full items-center gap-2 border-b px-3 py-1.5 text-right last:border-b-0 ${background}`;
           return row.select ? (
             <button
               type="button"
-              className={`${classes} hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring`}
+              className={`${classes} focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring`}
               key={row.key}
               onClick={row.select}
               aria-pressed={!!row.direction}
-              aria-label={`${row.price}, ${row.direction ?? "unselected"}`}
+              aria-label={`${row.price}, ${row.direction ?? (row.inGrid ? "linked, unselected" : "unselected")}`}
             >
               {content}
             </button>

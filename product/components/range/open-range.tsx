@@ -13,6 +13,7 @@ import {
   allocateRange,
   decimalFraction,
   explainError,
+  linkedCounterpart,
   priceAtTick,
   RANGE_DAYS,
   RANGE_OPEN_LIMIT,
@@ -119,6 +120,20 @@ export function OpenRange({
     priceTick,
     side,
   }));
+  const gridTicks = new Set(selected.keys());
+  for (const pick of picks) {
+    const tick = rangeTick(market, pick);
+    const counterpart = linkedCounterpart(
+      market.pairId,
+      tick.direction,
+      tick.priceTick,
+    );
+    gridTicks.add(
+      pick.side === RangeSide.Buy
+        ? counterpart.priceTick
+        : -counterpart.priceTick,
+    );
+  }
   let amounts: RangeAmounts | undefined;
   let inputError = "";
   const visibleAllocations = new Map<number, string>();
@@ -191,6 +206,7 @@ export function OpenRange({
           return {
             key: String(priceTick),
             direction,
+            inGrid: gridTicks.has(priceTick),
             select,
             price: priceText(
               tickPrice(

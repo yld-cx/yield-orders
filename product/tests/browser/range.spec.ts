@@ -185,16 +185,55 @@ test("selects Buy and Sell ticks independently and keeps the grid when navigatin
     expect(selectorBox.y).toBe(amountBox.y);
   }
   await range.getByRole("textbox", { name: "Provide USDC" }).fill("10");
-  await range
-    .getByRole("button", { name: /unselected$/ })
-    .first()
-    .click();
-  await range.getByRole("tab", { name: "Sell" }).click();
+  const rows = tickPanel.getByRole("button", {
+    name: /, (buy|sell|unselected)$/,
+  });
+  const sellTick = rows.nth(0);
+  const buyTick = rows.nth(1);
+  const buyTab = tickPanel.getByRole("tab", { name: "Buy" });
+  const sellTab = tickPanel.getByRole("tab", { name: "Sell" });
+  const highlighted = tickPanel.locator('button[class~="bg-primary/10"]');
+
+  await buyTick.click();
+  await page.mouse.move(0, 0);
+  const gold = await buyTick.evaluate(
+    (tick) => getComputedStyle(tick).backgroundColor,
+  );
+  expect(gold).not.toBe("rgba(0, 0, 0, 0)");
+  await expect(sellTick).toHaveCSS("background-color", gold);
+  await expect(sellTick).toHaveAccessibleName(/linked, unselected$/);
+  await expect(sellTick).toHaveAttribute("aria-pressed", "false");
+  await expect(sellTick.locator('[aria-hidden="true"]')).toHaveClass(
+    /bg-muted-foreground\/30/,
+  );
+  await expect(buyTick.locator('[aria-hidden="true"]')).toHaveClass(/text-bid/);
+  await expect(highlighted).toHaveCount(2);
+
+  await sellTab.click();
   await assetAmount.fill("0.25");
-  await range
-    .getByRole("button", { name: /unselected$/ })
-    .first()
-    .click();
+  const distantSell = rows.nth(5);
+  await distantSell.click();
+  await expect(highlighted).toHaveCount(4);
+  await expect(rows.nth(3)).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await distantSell.click();
+  await sellTick.click();
+  await expect(sellTick.locator('[aria-hidden="true"]')).toHaveClass(
+    /text-ask/,
+  );
+
+  await buyTab.click();
+  await buyTick.click();
+  await expect(buyTick).toHaveAccessibleName(/linked, unselected$/);
+  await expect(sellTick).toHaveAttribute("aria-pressed", "true");
+  await expect(highlighted).toHaveCount(2);
+
+  await sellTab.click();
+  await sellTick.click();
+  await expect(highlighted).toHaveCount(0);
+
+  await sellTick.click();
+  await buyTab.click();
+  await buyTick.click();
   await expect(range.getByRole("button", { name: /, buy$/i })).toContainText(
     "10 USDC",
   );
