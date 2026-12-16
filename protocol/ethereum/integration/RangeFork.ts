@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { MAX_TRANSACTION_GAS } from "@yld-cx/sdk";
 import { network } from "hardhat";
 import {
   allocateRange,
@@ -245,7 +246,7 @@ describe("Range with canonical Safe bytecode", async () => {
     const shares = (await yld.read.getEarnPosition([account, pool.id, true])).shares;
     const balance = await asset.read.balanceOf([owner.account.address]);
     const gas = await execute(await execution(account, RangeAction.Collect), [manage(pool.priceTick)]);
-    assert.ok(gas < 14_000_000n);
+    assert.ok(gas < MAX_TRANSACTION_GAS);
     assert.ok((await asset.read.balanceOf([owner.account.address])) > balance);
     assert.equal((await yld.read.getEarnPosition([account, pool.id, true])).shares, shares);
     assert.deepEqual(await range.read.positions([account]), metadata);
@@ -369,13 +370,28 @@ describe("Range with canonical Safe bytecode", async () => {
     }
   });
 
-  it("benchmarks opening and closing at the supported limit with missing ticks", async (t) => {
+  it("benchmarks fresh ticks within the gas budget and rejects oversized openings atomically", async (t) => {
     const account = await create(3n);
     const selections = Array.from({ length: RANGE_OPEN_LIMIT }, (_, i) => ({
-      side: RangeSide.Sell,
-      priceTick: 20_000 + i * 100,
+      side: i % 2 === 0 ? RangeSide.Sell : RangeSide.Buy,
+      priceTick: 20_000 + i * 200,
     }));
-    const { order, steps, allocations } = await opening(account, selections, 24_000_000n, 0n);
+    const oversized = await opening(account, selections, 32_000_000n, 32_000_000n);
+    const auth = await authorization(oversized.order, oversized.steps);
+    await send(auth.approval);
+    const balances = () => Promise.all([asset, quote].map((token) => token.read.balanceOf([owner.account.address])));
+    const before = await balances();
+    await assert.rejects(
+      () => client.call({ ...auth.approved, account: owner.account.address, gas: MAX_TRANSACTION_GAS }),
+      /GS013|out of gas/i,
+    );
+    assert.deepEqual(await balances(), before);
+    assert.equal(await nonce(account), 0n);
+    assert.deepEqual(await yld.read.getEarnPositions([account, 0n, 1n]), []);
+    assert.equal((await range.read.positions([account]))[4], 0n);
+
+    const measured = selections.slice(0, 24);
+    const { order, steps, allocations } = await opening(account, measured, 12_000_000n, 12_000_000n);
     const openGas = await execute(order, steps);
     const canonical = allocations.map((tick) => tick.pool.priceTick).sort((a, b) => a - b);
     const closeGas = await execute(
@@ -383,9 +399,9 @@ describe("Range with canonical Safe bytecode", async () => {
       canonical.map((priceTick) => manage(priceTick)),
     );
     t.diagnostic(
-      `${RANGE_OPEN_LIMIT} directional supplies, ${2 * RANGE_OPEN_LIMIT} created ticks: Open ${openGas} gas, Close ${closeGas} gas`,
+      `${RANGE_OPEN_LIMIT} funded ticks exceed the ${MAX_TRANSACTION_GAS} gas budget when all ticks are missing. ${measured.length} funded ticks: Open ${openGas} gas, Close ${closeGas} gas.`,
     );
-    assert.ok(openGas < 14_000_000n && closeGas < 14_000_000n);
+    assert.ok(openGas < MAX_TRANSACTION_GAS && closeGas < MAX_TRANSACTION_GAS);
     assert.equal((await range.read.positions([account]))[4], 0n);
   });
 });

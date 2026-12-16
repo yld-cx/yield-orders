@@ -73,6 +73,7 @@ export const SAFE_INFO_TIMEOUT_MS = 10000;
 export const NETWORK_COOKIE_MAX_AGE_SECONDS = 31536000;
 export const RECEIPT_TIMEOUT_MS = 0;
 export const TRANSACTION_CONFIRMATIONS = 2;
+export const MAX_TRANSACTION_GAS = 16_000_000n;
 
 export const BASIS_POINTS = 10000n;
 export const PERCENT_SCALE = 100;

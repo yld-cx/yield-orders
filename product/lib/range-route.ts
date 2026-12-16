@@ -1,12 +1,10 @@
 import {
   DEFAULT_NETWORK,
   getNetwork,
-  rangeMarket,
+  rangeMarketForPair,
   resolverChainConfig,
   type NetworkSlug,
 } from "@yld-cx/sdk/ethereum";
-import { canonicalPair } from "@yld-cx/sdk/registry";
-import type { Address } from "viem";
 import { isNetworkSlug } from "@/lib/registry";
 import { USD_ADDRESSES } from "@/lib/trending-markets";
 
@@ -26,14 +24,7 @@ export function parseRangeMarket(
   if (tokens?.length !== 2) return;
   const { id } = getNetwork(network);
   try {
-    const [first, second] = canonicalPair(
-      id,
-      tokens[0],
-      tokens[1],
-    ) as readonly [Address, Address];
-    return first === USD_ADDRESSES[id]?.toLowerCase()
-      ? rangeMarket(network, second, first)
-      : rangeMarket(network, first, second);
+    return rangeMarketForPair(network, tokens[0], tokens[1], USD_ADDRESSES[id]);
   } catch {
     return undefined;
   }
@@ -41,10 +32,12 @@ export function parseRangeMarket(
 
 export function defaultRangeMarket(network: NetworkSlug) {
   const { chain, id } = getNetwork(network);
-  return rangeMarket(
+  const usd = USD_ADDRESSES[id]!;
+  return rangeMarketForPair(
     network,
     resolverChainConfig[chain.id].wrappedNative,
-    USD_ADDRESSES[id] as Address,
+    usd,
+    usd,
   );
 }
 

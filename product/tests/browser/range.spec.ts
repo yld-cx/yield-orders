@@ -3,6 +3,7 @@ import {
   lensAbi,
   pairIdFor,
   protocolAbi,
+  RANGE_OPEN_LIMIT,
   rangeNetwork,
 } from "@yld-cx/sdk/ethereum";
 import {
@@ -24,6 +25,7 @@ const newToken = "0x2222222222222222222222222222222222222222";
 
 test("selects Buy and Sell ticks independently and keeps the grid when navigating prices", async ({
   page,
+  isMobile,
 }) => {
   function read(to: Address, data: Hex): Hex {
     if (data.startsWith("0x82ad56cb")) {
@@ -89,7 +91,12 @@ test("selects Buy and Sell ticks independently and keeps the grid when navigatin
     });
   }
 
+  let releaseMarketRequest!: () => void;
+  const marketRequest = new Promise<void>((resolve) => {
+    releaseMarketRequest = resolve;
+  });
   await page.route(/https:\/\/mainnet\.base\.org\/?$/, async (route) => {
+    await marketRequest;
     const payload = route.request().postDataJSON();
     const respond = ({
       id,
@@ -127,19 +134,63 @@ test("selects Buy and Sell ticks independently and keeps the grid when navigatin
       },
     });
   });
-  await page.goto("/range?network=base");
-  await expect(page).toHaveURL(rangePath("base", `${weth}:${usdc}`));
   const range = page.getByRole("region", { name: "Range" });
+  let loadingWidth: number | undefined;
+  try {
+    await page.goto("/range?network=base");
+    await expect(page).toHaveURL(rangePath("base", `${weth}:${usdc}`));
+    await expect(
+      range.getByRole("status").filter({ hasText: "Loading Yield Market…" }),
+    ).toHaveCount(1);
+    await expect(range.locator('[data-slot="skeleton"]').first()).toBeVisible();
+    loadingWidth = (await range.boundingBox())?.width;
+  } finally {
+    releaseMarketRequest();
+  }
+  const tickPanel = range.getByRole("region", { name: "Tick selection" });
+  const fundingPanel = range.getByRole("region", { name: "Funding" });
+  const marketSelector = tickPanel.getByRole("button", {
+    name: "Select Yield Market",
+  });
+  const assetAmount = fundingPanel.getByRole("textbox", {
+    name: "Provide WETH",
+  });
+  await expect(marketSelector).toHaveText("WETH / USDC");
   await expect(
-    range.getByRole("button", { name: "Select Yield Market" }),
-  ).toHaveText("WETH / USDC");
+    fundingPanel.getByText(`0 / ${RANGE_OPEN_LIMIT}`, { exact: true }),
+  ).toBeVisible();
+  const fields = fundingPanel.locator('[data-slot="field"]');
+  const [ticks, funding, assetField, quoteField, loadedRange] =
+    await Promise.all([
+      tickPanel.boundingBox(),
+      fundingPanel.boundingBox(),
+      fields.first().boundingBox(),
+      fields.nth(1).boundingBox(),
+      range.boundingBox(),
+    ]);
+  if (!ticks || !funding || !assetField || !quoteField || !loadedRange)
+    throw new Error("Range panels or funding fields are missing");
+  expect(loadedRange.width).toBe(loadingWidth);
+  expect(assetField.y + assetField.height).toBeLessThan(quoteField.y);
+  if (isMobile) {
+    expect(ticks.y + ticks.height).toBeLessThan(funding.y);
+  } else {
+    expect(ticks.x + ticks.width).toBeLessThan(funding.x);
+    expect(ticks.y).toBe(funding.y);
+    const [selectorBox, amountBox] = await Promise.all([
+      marketSelector.boundingBox(),
+      assetAmount.boundingBox(),
+    ]);
+    if (!selectorBox || !amountBox) throw new Error("Top inputs are missing");
+    expect(selectorBox.y).toBe(amountBox.y);
+  }
   await range.getByRole("textbox", { name: "Provide USDC" }).fill("10");
   await range
     .getByRole("button", { name: /unselected$/ })
     .first()
     .click();
   await range.getByRole("tab", { name: "Sell" }).click();
-  await range.getByRole("textbox", { name: "Provide WETH" }).fill("0.25");
+  await assetAmount.fill("0.25");
   await range
     .getByRole("button", { name: /unselected$/ })
     .first()
@@ -162,9 +213,15 @@ test("selects Buy and Sell ticks independently and keeps the grid when navigatin
   await expect(
     range.getByRole("button", { name: "Open Range" }),
   ).toBeDisabled();
+  await expect(
+    range.getByText("Sign in to transact.", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    range.getByRole("button", { name: "Sign in", exact: true }),
+  ).toHaveCount(0);
   if (!rangeNetwork(8453).address) {
     await expect(
-      range.getByText("Range is awaiting deployment on Base."),
+      range.getByText("Range is unavailable on Base."),
     ).toBeVisible();
   }
 

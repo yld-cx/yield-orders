@@ -19,11 +19,17 @@ import {
 import {
   BASIS_POINTS,
   MAX_PORTFOLIO_PAGE_SIZE,
+  MAX_TRANSACTION_GAS,
   MAX_UINT256,
   TRANSACTION_DEFAULTS,
   UNIT,
 } from "../constants.ts";
-import { safeAbi, safeDeployment, type SafeCall } from "../safe/core.ts";
+import {
+  multicall,
+  safeAbi,
+  safeDeployment,
+  type SafeCall,
+} from "../safe/core.ts";
 import {
   inspectPositionSafe,
   safeTxTypes,
@@ -31,7 +37,7 @@ import {
 } from "../safe/position.ts";
 import { lensAbi, protocolAbi } from "./abi.ts";
 import type { EthereumClient } from "./client.ts";
-import { tickIdFor, wideValue } from "./math.ts";
+import { linkedCounterpart, tickIdFor, wideValue } from "./math.ts";
 import { deploymentFor, getNetwork, type NetworkChainId } from "./networks.ts";
 import { rangeAbi, rangeDeployments } from "./range.generated.ts";
 import {
@@ -56,7 +62,7 @@ export const RangeAction = {
   Recover: 3,
 } as const;
 export type RangeAction = (typeof RangeAction)[keyof typeof RangeAction];
-export const RANGE_OPEN_LIMIT = 24;
+export const RANGE_OPEN_LIMIT = MAX_RANGE_TICKS / 4;
 const managementBatch = 16;
 const clearancePage = 32;
 const zeroAmounts = { asset: 0n, quote: 0n };
@@ -246,26 +252,31 @@ export async function readRangeState(
   const balances = { asset, quote };
   const inverse = market.sellDirection === 1;
   const lens = { address: sdk.lens, abi: lensAbi, ...at } as const;
-  const readPool = async ({ tickId, linked }: (typeof page)[number]) => {
-    if (!linked) return null;
-    const canonical = await sdk.getTick(tickId, block.number);
-    if (canonical.pairId !== market.pairId || canonical.direction !== 0)
-      return null;
-    const [position, preview] = await Promise.all([
-      sdk.getEarnPosition(account, tickId, true, block.number),
-      publicClient.readContract({
-        ...lens,
-        functionName: "previewCollect",
-        args: [account, tickId, true],
-      }),
-    ]);
+  const batchOptions = {
+    ...at,
+    multicallAddress: multicall,
+    allowFailure: false,
+  } as const;
+  const tickCall = (id: bigint) =>
+    ({
+      ...core,
+      functionName: "getTick",
+      args: [id],
+    }) as const;
+  const readPool = (
+    { id, tick, opposite }: { id: bigint; tick: TickRead; opposite: bigint },
+    position: EarnPosition,
+    preview: readonly [bigint, bigint, boolean],
+    oppositeTick: TickRead,
+  ) => {
     const [first, second] = position.legs;
-    if (position.legs.length !== 2 || first.tickId !== tickId)
+    if (
+      position.legs.length !== 2 ||
+      first.tickId !== id ||
+      second.tickId !== opposite
+    )
       throw new Error("Unexpected linked provider reference");
-    const ticks = [
-      canonical,
-      await sdk.getTick(second.tickId, block.number),
-    ] as const;
+    const ticks = [tick, oppositeTick] as const;
     const principalX36 = denominations(
       first.principalX36,
       second.principalX36,
@@ -298,8 +309,8 @@ export async function readRangeState(
       };
     });
     return {
-      id: tickId,
-      priceTick: canonical.priceTick,
+      id,
+      priceTick: tick.priceTick,
       position,
       principalX36,
       pendingX36,
@@ -315,19 +326,72 @@ export async function readRangeState(
       functionName: "getEarnPositions",
       args: [account, offset, BigInt(MAX_PORTFOLIO_PAGE_SIZE)],
     });
-  let page = await readPage(0n);
-  const pools = new Map<
-    bigint,
-    NonNullable<Awaited<ReturnType<typeof readPool>>>
-  >();
-  while (page.length !== 0) {
-    for (const pool of await Promise.all(page.map(readPool))) {
-      if (pool) pools.set(pool.id, pool);
-      else foreign = true;
+  const pools = new Map<bigint, ReturnType<typeof readPool>>();
+  for (;;) {
+    const page = await readPage(BigInt(referenceCount));
+    const linked = [
+      ...new Set(page.filter((ref) => ref.linked).map((ref) => ref.tickId)),
+    ];
+    if (page.some((ref) => !ref.linked)) foreign = true;
+    const unread = linked.filter((id) => !pools.has(id));
+    if (unread.length) {
+      const ticks = await publicClient.multicall({
+        ...batchOptions,
+        contracts: unread.map(tickCall),
+      });
+      const supported = unread.flatMap((id, index) => {
+        const tick = ticks[index];
+        if (tick.pairId !== market.pairId || tick.direction !== 0) {
+          foreign = true;
+          return [];
+        }
+        const opposite = linkedCounterpart(market.pairId, 0, tick.priceTick);
+        return [{ id, tick, opposite: opposite.id }];
+      });
+      if (supported.length) {
+        const [positions, previews, oppositeTicks] = await Promise.all([
+          publicClient.multicall({
+            ...batchOptions,
+            contracts: supported.map(
+              ({ id }) =>
+                ({
+                  ...core,
+                  functionName: "getEarnPosition",
+                  args: [account, id, true],
+                }) as const,
+            ),
+          }),
+          publicClient.multicall({
+            ...batchOptions,
+            contracts: supported.map(
+              ({ id }) =>
+                ({
+                  ...lens,
+                  functionName: "previewCollect",
+                  args: [account, id, true],
+                }) as const,
+            ),
+          }),
+          publicClient.multicall({
+            ...batchOptions,
+            contracts: supported.map(({ opposite }) => tickCall(opposite)),
+          }),
+        ]);
+        for (const [index, entry] of supported.entries()) {
+          pools.set(
+            entry.id,
+            readPool(
+              entry,
+              positions[index],
+              previews[index],
+              oppositeTicks[index],
+            ),
+          );
+        }
+      }
     }
     referenceCount += page.length;
     if (page.length < MAX_PORTFOLIO_PAGE_SIZE) break;
-    page = await readPage(BigInt(referenceCount));
   }
 
   const ordered = [...pools.values()].sort((a, b) => a.priceTick - b.priceTick);
@@ -576,6 +640,40 @@ function actionsFor(state: RangeState, kind: RangeAction) {
   }));
 }
 
+function isGasLimitError(error: unknown) {
+  for (
+    let cause = error, depth = 0;
+    cause instanceof Error && depth < 12;
+    cause = cause.cause, depth++
+  ) {
+    if (
+      cause.name === "IntrinsicGasTooHighError" ||
+      /out of gas|intrinsic gas too high|gas limit reached|gas required exceeds allowance|exceeds?.*(?:gas limit|gas cap)|(?:gas limit|gas cap|block gas).*exceeded/i.test(
+        cause.message,
+      )
+    )
+      return true;
+  }
+  return false;
+}
+
+async function fitManagementBatch<T>(
+  steps: readonly Step[],
+  simulate: (steps: readonly Step[]) => Promise<T>,
+) {
+  for (
+    let batch = steps;
+    ;
+    batch = batch.slice(0, Math.ceil(batch.length / 2))
+  ) {
+    try {
+      return await simulate(batch);
+    } catch (error) {
+      if (batch.length <= 1 || !isGasLimitError(error)) throw error;
+    }
+  }
+}
+
 export class RangeClient {
   constructor(
     readonly sdk: EthereumClient,
@@ -686,18 +784,47 @@ export class RangeClient {
     );
     const simulate = async (
       before: readonly SafeCall[],
-      blockNumber?: bigint,
+      block: RangeState["block"],
     ) => {
+      const limit =
+        block.gasLimit < MAX_TRANSACTION_GAS
+          ? block.gasLimit
+          : MAX_TRANSACTION_GAS;
       const { results } = await publicClient.simulateCalls({
         account: order.owner,
-        blockNumber,
+        blockNumber: block.number,
         validation: false,
-        calls: [...before, authorization.approval, authorization.approved],
+        calls: [
+          ...before,
+          authorization.approval,
+          { ...authorization.approved, gas: limit },
+        ],
       });
-      for (const result of results) {
-        if (result.status === "failure") throw result.error;
-      }
       const result = results.at(-1);
+      const gas = results.reduce(
+        (total, entry) =>
+          total +
+          ("maxUsedGas" in entry && typeof entry.maxUsedGas === "bigint"
+            ? entry.maxUsedGas
+            : entry.gasUsed),
+        0n,
+      );
+      // The simulated executor includes Safe dispatch; an atomic wallet batch may also include preparation.
+      // Safe wraps failed MultiSend calls in GS013. A gas-starved call can leave
+      // the proxy, singleton, MultiSend and target with their EIP-150 reserves.
+      const exhausted =
+        result?.status === "failure" &&
+        (result.gasUsed >= limit ||
+          (result.gasUsed >= (limit * 63n ** 4n) / 64n ** 4n &&
+            result.error?.message.includes("GS013")));
+      if (gas > limit || exhausted)
+        throw new Error(
+          "Range transaction exceeds the gas limit. Reduce the number of ticks.",
+        );
+      for (const entry of results) {
+        if (entry.status === "failure")
+          throw entry.error ?? new Error("Range simulation failed");
+      }
       if (!result || result.status !== "success")
         throw new Error("Range simulation returned no result");
       const [asset, quote] = decodeFunctionResult({
@@ -705,20 +832,10 @@ export class RangeClient {
         functionName: "execute",
         data: result.data,
       });
-      const gas = results.reduce(
-        (total, entry) =>
-          total + (entry.status === "success" ? entry.gasUsed : 0n),
-        0n,
-      );
-      // Leave headroom for the Safe call and avoid proposing oversized per-transaction batches.
-      if (gas * 5n > state.block.gasLimit * 4n || result.gasUsed > 14_000_000n)
-        throw new Error(
-          "Range transaction exceeds the gas limit. Reduce the number of ticks.",
-        );
       return { gas, payout: { asset, quote }, logs: result.logs ?? [] };
     };
 
-    const simulation = await simulate(preparation, state.block.number);
+    const simulation = await simulate(preparation, state.block);
     const contractOwner = !!code && code !== "0x";
     async function freshPreparation() {
       const latest = await publicClient.getBlock();
@@ -742,7 +859,7 @@ export class RangeClient {
         const latest = await freshPreparation();
         await simulate(
           await this.preparation(latest, order, contract.address),
-          latest.block.number,
+          latest.block,
         );
       },
       calls: async (wallet: WalletClient, atomic: boolean) => {
@@ -787,7 +904,18 @@ export class RangeClient {
       minQuoteOut: 0n,
       settleOnly: false,
     }));
-    const preview = await this.prepareBatch(state, order, steps);
+    const prepare = async (batch: readonly Step[]) => {
+      try {
+        return await this.prepareBatch(state, order, batch);
+      } catch (error) {
+        if (!isGasLimitError(error)) throw error;
+        throw new Error(
+          "Opening this Range exceeds the gas limit. Select fewer ticks.",
+          { cause: error },
+        );
+      }
+    };
+    const preview = await prepare(steps);
     const logs = parseEventLogs({
       abi: protocolAbi,
       eventName: "Supplied",
@@ -813,7 +941,7 @@ export class RangeClient {
       };
     });
     return {
-      ...(await this.prepareBatch(state, order, protectedSteps)),
+      ...(await prepare(protectedSteps)),
       allocations,
       initialValue,
     };
@@ -834,15 +962,18 @@ export class RangeClient {
       );
     const order = this.execution(state, RangeAction.Close);
     const all = actionsFor(state, RangeAction.Close);
-    let steps = all.slice(0, MAX_RANGE_TICKS);
-    let preview;
-    try {
-      preview = await this.prepareBatch(state, order, steps);
-    } catch (error) {
-      if (steps.length <= managementBatch) throw error;
-      steps = steps.slice(0, managementBatch);
-      preview = await this.prepareBatch(state, order, steps);
-    }
+    return fitManagementBatch(all.slice(0, MAX_RANGE_TICKS), async (steps) => ({
+      ...(await this.prepareClosing(state, order, steps)),
+      remainingPools: all.length - steps.length,
+    }));
+  }
+
+  private async prepareClosing(
+    state: RangeState,
+    order: Execution,
+    steps: readonly Step[],
+  ) {
+    const preview = await this.prepareBatch(state, order, steps);
     const logs = parseEventLogs({
       abi: protocolAbi,
       eventName: "Withdrawn",
@@ -898,7 +1029,6 @@ export class RangeClient {
       pendingX36,
       rent,
       forfeitedX36,
-      remainingPools: all.length - steps.length,
     };
   }
 
@@ -914,7 +1044,16 @@ export class RangeClient {
     kind: typeof RangeAction.Collect | typeof RangeAction.Recover,
   ) {
     const order = this.execution(state, kind);
-    const steps = actionsFor(state, kind);
+    return fitManagementBatch(actionsFor(state, kind), (steps) =>
+      this.prepareCollectionBatch(state, order, steps),
+    );
+  }
+
+  private async prepareCollectionBatch(
+    state: RangeState,
+    order: Execution,
+    steps: readonly Step[],
+  ) {
     const plan = await this.prepareBatch(state, order, steps);
     const events = parseEventLogs({
       abi: protocolAbi,
@@ -943,7 +1082,7 @@ export class RangeClient {
       worthwhile.length === steps.length
     )
       return plan;
-    if (kind === RangeAction.Collect && worthwhile.length === 0)
+    if (order.kind === RangeAction.Collect && worthwhile.length === 0)
       throw new Error("No payout or settlement is currently available");
     return this.prepareBatch(state, order, worthwhile);
   }

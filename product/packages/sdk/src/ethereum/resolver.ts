@@ -5,7 +5,12 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
-import { MAX_AMOUNT, Q128, TRADE_FEE_DIVISOR } from "../constants.ts";
+import {
+  MAX_AMOUNT,
+  MAX_TRANSACTION_GAS,
+  Q128,
+  TRADE_FEE_DIVISOR,
+} from "../constants.ts";
 import { type SwapChain, type SwapQuoteResult } from "../uniswap/types.ts";
 
 export const RESOLVER_BATCH_SIZE = 8;
@@ -173,7 +178,9 @@ export async function simulateResolver(
   const args = [candidates.map((c) => c.order), to] as const;
   // Stay below the EVM transaction gas cap; every order still has its own
   // bounded self-call inside the resolver.
-  const ceiling = 16_000_000n;
+  const { gasLimit } = await client.getBlock();
+  const ceiling =
+    gasLimit < MAX_TRANSACTION_GAS ? gasLimit : MAX_TRANSACTION_GAS;
   const result = await client.simulateContract({
     address: resolver,
     abi: resolverAbi,

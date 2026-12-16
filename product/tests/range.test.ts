@@ -8,10 +8,12 @@ import {
   predictRangeAccount,
   rangeGrowth,
   rangeMarket,
+  rangeMarketForPair,
   rangeMidpoint,
   rangeTick,
   RangeSide,
 } from "@yld-cx/sdk/ethereum";
+import { defaultRangeMarket, parseRangeMarket } from "@/lib/range-route";
 
 const owner = "0x00000000000000000000000000000000000000a1";
 const otherOwner = "0x00000000000000000000000000000000000000a2";
@@ -69,6 +71,35 @@ describe("position account derivation", () => {
       predictRangeAccount({ ...key, positionIndex: MAX_UINT256 + 1n }),
     ).toThrow();
   });
+});
+
+it("uses the same Range orientation and Safe with reversed token inputs", () => {
+  expect(
+    rangeMarketForPair(
+      "base",
+      quote,
+      asset.replace(/[a-f]/g, (char) => char.toUpperCase()),
+      quote,
+    ),
+  ).toEqual(market);
+  expect(rangeMarketForPair("base", weth, quote, quote)).toEqual(
+    rangeMarket("base", weth, quote),
+  );
+  expect(rangeMarketForPair("base", asset, weth)).toEqual(
+    rangeMarket("base", weth, asset),
+  );
+  expect(
+    predictRangeAccount({
+      ...key,
+      market: rangeMarketForPair("base", quote, asset, quote),
+    }),
+  ).toBe(predictRangeAccount(key));
+});
+
+it("uses the product USD token for the default and explicit Range markets", () => {
+  expect(defaultRangeMarket("base")).toEqual(rangeMarket("base", weth, quote));
+  expect(parseRangeMarket("base", `${quote}:${asset}`)).toEqual(market);
+  expect(parseRangeMarket("base", `${asset}:${quote}`)).toEqual(market);
 });
 
 describe("Range grids", () => {

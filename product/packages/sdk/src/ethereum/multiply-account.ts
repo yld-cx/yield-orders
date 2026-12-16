@@ -146,7 +146,7 @@ export async function verifyMultiplyDeployment(
     sdk.chainId !== market.chainId ||
     !isAddressEqual(usdToken, market.quoteToken)
   )
-    throw new Error("Real Multiply is unavailable on this network");
+    throw new Error("Multiply is unavailable on this network");
   const [code, deployedUsdToken] = await Promise.all([
     sdk.publicClient.getCode({ address: multiply, blockNumber }),
     sdk.publicClient.readContract({

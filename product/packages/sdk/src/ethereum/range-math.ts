@@ -8,7 +8,7 @@ import {
   TICK_SPACING,
   UNIT,
 } from "../constants.ts";
-import { pairKey } from "../registry/addresses.ts";
+import { canonicalPair, pairKey } from "../registry/addresses.ts";
 import {
   positionSafeAddress,
   positionSafeDeployment,
@@ -38,6 +38,23 @@ export function rangeMarket(network: string, asset: Address, quote: Address) {
     quote,
     sellDirection: (BigInt(asset) < BigInt(quote) ? 0 : 1) as Direction,
   };
+}
+
+/** Orient a pair consistently, preferring the configured quote token when present. */
+export function rangeMarketForPair(
+  network: string,
+  a: string,
+  b: string,
+  preferredQuote?: string,
+) {
+  const { id } = getNetwork(network);
+  const [first, second] = canonicalPair(id, a, b) as readonly [
+    Address,
+    Address,
+  ];
+  return first === preferredQuote?.toLowerCase()
+    ? rangeMarket(network, second, first)
+    : rangeMarket(network, first, second);
 }
 
 export type RangeMarket = ReturnType<typeof rangeMarket>;
