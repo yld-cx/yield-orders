@@ -9,9 +9,12 @@ const periphery = process.argv
 if (
   periphery !== undefined &&
   periphery !== "resolver" &&
-  periphery !== "multiply"
+  periphery !== "multiply" &&
+  periphery !== "range"
 ) {
-  throw new Error("Select --periphery=resolver or --periphery=multiply");
+  throw new Error(
+    "Select --periphery=resolver, --periphery=multiply, or --periphery=range",
+  );
 }
 if (periphery && coreDeploymentOnly)
   throw new Error("Select one deployment to sync");
@@ -53,6 +56,10 @@ for (const [label, sources] of Object.entries({
   resolver: {
     resolverAbi: "../../protocol/ethereum/abi/YieldResolver.json",
     resolverDeployments: "../../protocol/ethereum/deployments/resolver.json",
+  },
+  range: {
+    rangeAbi: "../../protocol/ethereum/abi/YieldRange.json",
+    rangeDeployments: "../../protocol/ethereum/deployments/range.json",
   },
   multiply: {
     multiplyAbi: "../../protocol/ethereum/abi/YieldMultiply.json",

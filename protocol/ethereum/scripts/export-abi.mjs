@@ -28,6 +28,13 @@ await writeFile(
   new URL("../abi/YieldMultiply.json", import.meta.url),
   `${JSON.stringify(multiplyArtifact.abi, null, 2)}\n`,
 );
+const rangeArtifact = JSON.parse(
+  await readFile(new URL("../artifacts/contracts/periphery/YieldRange.sol/YieldRange.json", import.meta.url)),
+);
+await writeFile(
+  new URL("../abi/YieldRange.json", import.meta.url),
+  `${JSON.stringify(rangeArtifact.abi, null, 2)}\n`,
+);
 await mkdir(new URL("../test/abi/", import.meta.url), { recursive: true });
 
 const mockArtifacts = {

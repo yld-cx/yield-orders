@@ -1,0 +1,24 @@
+{
+  "address": "0x1dC82655B500e9E3a5D17eBF353B2A3115dfB9D4",
+  "deployer": "0x0A729596Ed76F99009583000222226E8766bEd42",
+  "rawSalt": "0x0A729596Ed76F99009583000222226E8766bEd4200596c6452616e6765303031",
+  "guardedSalt": "0xaedc265ab49a70a992fe3ec5842a3afaade9a8f80ae57d41e4040244f868ae48",
+  "creationCodeHash": "0x8b1d79a236d413e5eda67b4761d4b8ac52b58b9616323abbbd0afc4cd6ef279b",
+  "chains": {
+    "1": {
+      "initCodeHash": "0x258df3486028fe70f7878432284184f16fd65bb4ba9a4e681d48a73e44e3f2e5",
+      "runtimeCodeHash": "0x62ff256d0f49ff497f55ccbd23ec2875c56378a81f297f3281c9efad952ccbf2",
+      "deploymentBlock": null
+    },
+    "4663": {
+      "initCodeHash": "0x258df3486028fe70f7878432284184f16fd65bb4ba9a4e681d48a73e44e3f2e5",
+      "runtimeCodeHash": "0x62ff256d0f49ff497f55ccbd23ec2875c56378a81f297f3281c9efad952ccbf2",
+      "deploymentBlock": null
+    },
+    "8453": {
+      "initCodeHash": "0x258df3486028fe70f7878432284184f16fd65bb4ba9a4e681d48a73e44e3f2e5",
+      "runtimeCodeHash": "0x62ff256d0f49ff497f55ccbd23ec2875c56378a81f297f3281c9efad952ccbf2",
+      "deploymentBlock": null
+    }
+  }
+}

@@ -7,6 +7,14 @@ export const Duration = {
   Monthly: 30,
 } as const;
 
+export const PositionStrategy = {
+  Multiply: "multiply",
+  Range: "range",
+} as const;
+
+export type PositionStrategy =
+  (typeof PositionStrategy)[keyof typeof PositionStrategy];
+
 export type Duration = (typeof Duration)[keyof typeof Duration];
 export const DURATIONS = [Duration.Weekly] as const;
 export const DEFAULT_DURATION = Duration.Weekly;

@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
 import { notFound, permanentRedirect } from "next/navigation";
+import { PositionStrategy } from "@yld-cx/sdk";
 import { getNetwork } from "@yld-cx/sdk/ethereum";
 import { MultiplyScreen } from "@/components/multiply/multiply-screen";
 import {
   multiplyTokenFallback,
   parseMultiplyRoute,
 } from "@/lib/multiply-route";
-import { ORIGIN } from "@/lib/registry";
-import { socialImageSize, socialMetadataDefaults } from "@/lib/social-preview";
+import { strategyMetadata } from "@/lib/strategy-metadata";
 import { fetchTokenMetadata } from "@/lib/token-metadata";
 
 async function routeFor(
@@ -30,28 +30,13 @@ export async function generateMetadata({
   const symbol =
     metadata?.status === "available"
       ? metadata.symbol
-      : (multiplyTokenFallback(market) ?? metadata?.symbol ?? "Token");
-  const title = `${symbol} · Dump or Pump on ${network.name}`;
-  const description = "Choose an amount and a multiplier. Seven days to play.";
-  const url = `${ORIGIN}${path}`;
-  return {
-    title,
-    description,
-    alternates: { canonical: url },
-    openGraph: {
-      ...socialMetadataDefaults.openGraph,
-      title,
-      description,
-      url,
-      images: [{ url: `${url}/og`, ...socialImageSize, alt: title }],
-    },
-    twitter: {
-      ...socialMetadataDefaults.twitter,
-      title,
-      description,
-      images: [`${url}/og`],
-    },
-  };
+      : multiplyTokenFallback(market);
+  return strategyMetadata(
+    PositionStrategy.Multiply,
+    path,
+    symbol ? { name: symbol, network: network.name } : undefined,
+    `${path}/og`,
+  );
 }
 
 export default async function Page({

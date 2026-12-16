@@ -703,7 +703,11 @@ test("header uses a mobile navigation sheet and keeps full network names", async
   page,
   isMobile,
 }) => {
-  await page.goto("/?network=ethereum");
+  await page.goto(
+    isMobile
+      ? "/?network=ethereum"
+      : "/?network=ethereum&spy=0x0000000000000000000000000000000000000001",
+  );
   const header = page.getByRole("banner");
   const menu = header.getByRole("button", { name: "Open navigation menu" });
   const network = header.getByRole("combobox", {
@@ -720,6 +724,29 @@ test("header uses a mobile navigation sheet and keeps full network names", async
     await expect(
       header.getByRole("link", { name: "Orders", exact: true }),
     ).toBeVisible();
+    await expect(
+      header.getByRole("button", { name: "0x0000…0001" }),
+    ).toBeVisible();
+
+    await page.setViewportSize({ width: 700, height: 900 });
+    await expect(menu).toBeVisible();
+    await expect(
+      header.getByRole("link", { name: "Range", exact: true }),
+    ).toBeHidden();
+    expect((await header.boundingBox())!.height).toBeLessThan(72);
+
+    await menu.click();
+    const sheet = page.getByRole("dialog");
+    await expect(
+      sheet.getByRole("link", { name: "Range", exact: true }),
+    ).toBeVisible();
+    await page.setViewportSize({ width: 768, height: 900 });
+    await expect(menu).toBeHidden();
+    await expect(sheet).toBeHidden();
+    await expect(
+      header.getByRole("link", { name: "Range", exact: true }),
+    ).toBeVisible();
+    expect((await header.boundingBox())!.height).toBeLessThan(72);
     return;
   }
 

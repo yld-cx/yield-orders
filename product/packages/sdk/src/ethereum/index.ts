@@ -7,3 +7,4 @@ export * from "./operations.ts";
 export * from "./rpc.ts";
 export * from "./resolver.ts";
 export * from "./multiply.ts";
+export * from "./range.ts";

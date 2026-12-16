@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { contentSecurityPolicy } from "@/lib/csp";
 import { rpcUrls } from "@/lib/rpc";
+import { RANGE_PATH, resolveRangeMarket } from "@/lib/range-route";
 import { parseMarketRoute } from "@/lib/registry";
 export function proxy(request: NextRequest) {
   const market = request.nextUrl.pathname.match(/^\/market\/([^/]+)\/([^/]+)$/);
@@ -16,6 +17,27 @@ export function proxy(request: NextRequest) {
       }
     } catch {
       /* Invalid inputs are handled by the market page's notFound boundary. */
+    }
+  }
+  if (request.nextUrl.pathname === RANGE_PATH) {
+    const { searchParams } = request.nextUrl;
+    const networks = searchParams.getAll("network");
+    const pairs = searchParams.getAll("market");
+    const range = resolveRangeMarket(
+      networks[0],
+      pairs[0],
+      request.cookies.get("yld.network")?.value,
+    );
+    if (
+      networks.length !== 1 ||
+      networks[0] !== range.network ||
+      pairs.length !== 1 ||
+      pairs[0] !== range.key
+    ) {
+      const target = request.nextUrl.clone();
+      target.searchParams.set("network", range.network);
+      target.searchParams.set("market", range.key);
+      return NextResponse.redirect(target, 307);
     }
   }
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");

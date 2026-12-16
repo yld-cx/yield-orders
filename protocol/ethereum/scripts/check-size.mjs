@@ -5,6 +5,7 @@ const initcodeLimit = 49_152;
 
 for (const [name, path, constructorBytes] of [
   ["YieldOrders", "YieldOrders.sol", 32],
+  ["YieldRange", "periphery/YieldRange.sol", 128],
   ["YieldOrdersLens", "periphery/YieldOrdersLens.sol", 32],
   ["YieldOrdersAccounts", "libraries/YieldOrdersAccounts.sol", 0],
 ]) {

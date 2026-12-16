@@ -35,13 +35,14 @@ import {
   inspectPositionSafe,
   positionSafeAddress,
   positionSafeDeployment,
+  safeTxTypes,
   verifyPositionSafeDeployment,
-} from "../safe/multiply.ts";
+} from "../safe/position.ts";
 import { protocolAbi } from "./abi.ts";
 import type { EthereumClient } from "./client.ts";
 import { getNetwork, type NetworkChainId } from "./networks.ts";
 import { multiplyAbi, multiplyDeployments } from "./multiply.generated.ts";
-import { Duration } from "../constants.ts";
+import { Duration, PositionStrategy } from "../constants.ts";
 
 export { multiplyAbi };
 export const MULTIPLY_DAYS = Duration.Weekly;
@@ -90,7 +91,18 @@ export function multiplyNetwork(chainId: NetworkChainId) {
   };
 }
 
-export function multiplyMarket(network: string, token: Address) {
+export function multiplyMarket(
+  network: string,
+  token: Address,
+  positionIndex?: bigint,
+): {
+  network: ReturnType<typeof getNetwork>["slug"];
+  chainId: NetworkChainId;
+  key: string;
+  token: Address;
+  quoteToken: Address;
+  positionIndex?: bigint;
+} {
   const { id, slug, chain } = getNetwork(network);
   const { usdToken: quoteToken } = multiplyNetwork(chain.id);
   const key = pairKey(id, token.toLowerCase(), quoteToken);
@@ -100,15 +112,26 @@ export function multiplyMarket(network: string, token: Address) {
     key,
     token: getAddress(token.toLowerCase()),
     quoteToken,
+    ...(positionIndex === undefined ? {} : { positionIndex }),
+  };
+}
+
+function multiplyAccountKey(owner: Address, market: MultiplyMarket) {
+  return {
+    owner,
+    chainId: market.chainId,
+    marketKey: market.key,
+    strategy: PositionStrategy.Multiply,
+    positionIndex: market.positionIndex ?? 0n,
   };
 }
 
 export function predictPositionAccount(owner: Address, market: MultiplyMarket) {
-  return positionSafeAddress(owner, market.chainId, market.key);
+  return positionSafeAddress(multiplyAccountKey(owner, market));
 }
 
 export function deployPositionAccount(owner: Address, market: MultiplyMarket) {
-  return positionSafeDeployment(owner, market.chainId, market.key);
+  return positionSafeDeployment(multiplyAccountKey(owner, market));
 }
 
 export async function verifyMultiplyDeployment(
@@ -356,21 +379,6 @@ export function confirmMultiplyBalance(
     }),
   );
 }
-
-const safeTxTypes = {
-  SafeTx: [
-    { name: "to", type: "address" },
-    { name: "value", type: "uint256" },
-    { name: "data", type: "bytes" },
-    { name: "operation", type: "uint8" },
-    { name: "safeTxGas", type: "uint256" },
-    { name: "baseGas", type: "uint256" },
-    { name: "gasPrice", type: "uint256" },
-    { name: "gasToken", type: "address" },
-    { name: "refundReceiver", type: "address" },
-    { name: "nonce", type: "uint256" },
-  ],
-} as const;
 
 export function authorizePositionSafe(
   state: MultiplyState,

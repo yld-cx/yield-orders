@@ -17,6 +17,7 @@ import {
   type MultiplyPlan,
   type MultiplyPlay,
 } from "@yld-cx/sdk/ethereum";
+import { PositionId } from "@/components/positions/position-id";
 import { NetworkGuard } from "@/components/wallet/wallet-connect";
 import { Message } from "@/components/forms/financial-fields";
 import { useMarket } from "@/hooks/use-market";
@@ -55,6 +56,23 @@ import { prepareMultiplyWalletAction } from "./prepare-multiply-wallet-action";
 import { useMultiplyOpening } from "./use-multiply-opening";
 
 export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
+  const [index, setIndex] = useState(market.positionIndex ?? 0n);
+  const positionMarket = useMemo(
+    () => ({ ...market, positionIndex: index }),
+    [market, index],
+  );
+  return (
+    <section
+      className="mx-auto max-w-[470px] pt-8 pb-4 sm:pt-14"
+      aria-label={MULTIPLY_TEXT.title}
+    >
+      <PositionId label="Boosted Trading" index={index} onChange={setIndex} />
+      <MultiplyPositionScreen key={index.toString()} market={positionMarket} />
+    </section>
+  );
+}
+
+function MultiplyPositionScreen({ market }: { market: MultiplyMarket }) {
   const card = useRef<HTMLDivElement>(null);
   const sdk = getSdk(market.network);
   const client = useMemo(
@@ -359,89 +377,84 @@ export function MultiplyScreen({ market }: { market: MultiplyMarket }) {
       };
 
   return (
-    <section
-      className="mx-auto max-w-[470px] pt-8 pb-4 sm:pt-14"
-      aria-label={MULTIPLY_TEXT.title}
+    <div
+      ref={card}
+      className="space-y-7 rounded-3xl border border-white/10 bg-linear-to-b from-emerald-950/25 to-card px-5 py-7 text-center shadow-xl sm:px-8 sm:py-9"
     >
-      <div
-        ref={card}
-        className="space-y-7 rounded-3xl border border-white/10 bg-linear-to-b from-emerald-950/25 to-card px-5 py-7 text-center shadow-xl sm:px-8 sm:py-9"
-      >
-        <MultiplyHeader
-          market={market}
-          tokenSymbol={tokens.token.symbol}
-          quoteSymbol={tokens.quote.symbol}
-          side={side}
-          loadingSymbol={loadingSymbol}
-          shareable={!invalid && (opening || !!result || !!position)}
-          onScreenshot={() => void screenshot()}
-          onFeedback={setFeedback}
+      <MultiplyHeader
+        market={market}
+        tokenSymbol={tokens.token.symbol}
+        quoteSymbol={tokens.quote.symbol}
+        side={side}
+        loadingSymbol={loadingSymbol}
+        shareable={!invalid && (opening || !!result || !!position)}
+        onScreenshot={() => void screenshot()}
+        onFeedback={setFeedback}
+      />
+      {invalid ? (
+        <p className="py-9 text-sm text-muted-foreground">
+          {MULTIPLY_TEXT.position.invalid}
+        </p>
+      ) : result ? (
+        <MultiplyResultView
+          result={result}
+          tokens={tokens}
+          onPlayAgain={playAgain}
         />
-        {invalid ? (
-          <p className="py-9 text-sm text-muted-foreground">
-            {MULTIPLY_TEXT.position.invalid}
-          </p>
-        ) : result ? (
-          <MultiplyResultView
-            result={result}
-            tokens={tokens}
-            onPlayAgain={playAgain}
-          />
-        ) : position ? (
-          <MultiplyPositionView
-            network={market.network}
-            position={position}
-            tokens={tokens}
-            maturity={active?.maturity ?? practice?.maturity}
-            now={now}
-            locked={lock}
-            valuation={valuation}
-            recovery={!!recovery}
-            close={
-              practice
-                ? {
-                    mode: MULTIPLY_MODE.simulation,
-                    disabled: !mark,
-                    close: closeSimulation,
-                  }
-                : {
-                    mode: MULTIPLY_MODE.onchain,
-                    prepare: prepareClose,
-                    returnAmount: recovery
-                      ? undefined
-                      : live?.simulation.returnAmount,
-                  }
-            }
-          />
-        ) : (
-          <MultiplyOpeningForm
-            market={market}
-            quote={tokens.quote}
-            selection={selection}
-            opening={preparedOpening}
-            onchain={!virtual}
-            onchainDeployed={onchainDeployed}
-            locked={lock}
-            now={now}
-            accountError={walletOwner && state.isError ? state.error : null}
-            onSelectionChange={(next) => {
-              setSelection(next);
-              setFeedback("");
-            }}
-            onModeChange={(checked) => {
-              setSimulationOwner(checked ? undefined : realOwner);
-              setFeedback("");
-            }}
-            onOpenSimulation={(prepared) =>
-              setPlay({ ...prepared, startedAt: Date.now() })
-            }
-            prepareOnchain={walletAction}
-            prepareRecovery={recoverable ? () => prepareClose(true) : undefined}
-          />
-        )}
-        {feedback && <Message>{feedback}</Message>}
-        {!invalid && walletOwner && <NetworkGuard chainId={market.chainId} />}
-      </div>
-    </section>
+      ) : position ? (
+        <MultiplyPositionView
+          network={market.network}
+          position={position}
+          tokens={tokens}
+          maturity={active?.maturity ?? practice?.maturity}
+          now={now}
+          locked={lock}
+          valuation={valuation}
+          recovery={!!recovery}
+          close={
+            practice
+              ? {
+                  mode: MULTIPLY_MODE.simulation,
+                  disabled: !mark,
+                  close: closeSimulation,
+                }
+              : {
+                  mode: MULTIPLY_MODE.onchain,
+                  prepare: prepareClose,
+                  returnAmount: recovery
+                    ? undefined
+                    : live?.simulation.returnAmount,
+                }
+          }
+        />
+      ) : (
+        <MultiplyOpeningForm
+          market={market}
+          quote={tokens.quote}
+          selection={selection}
+          opening={preparedOpening}
+          onchain={!virtual}
+          onchainDeployed={onchainDeployed}
+          locked={lock}
+          now={now}
+          accountError={walletOwner && state.isError ? state.error : null}
+          onSelectionChange={(next) => {
+            setSelection(next);
+            setFeedback("");
+          }}
+          onModeChange={(checked) => {
+            setSimulationOwner(checked ? undefined : realOwner);
+            setFeedback("");
+          }}
+          onOpenSimulation={(prepared) =>
+            setPlay({ ...prepared, startedAt: Date.now() })
+          }
+          prepareOnchain={walletAction}
+          prepareRecovery={recoverable ? () => prepareClose(true) : undefined}
+        />
+      )}
+      {feedback && <Message>{feedback}</Message>}
+      {!invalid && walletOwner && <NetworkGuard chainId={market.chainId} />}
+    </div>
   );
 }
