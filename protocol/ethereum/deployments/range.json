@@ -18,7 +18,7 @@
     "8453": {
       "initCodeHash": "0x258df3486028fe70f7878432284184f16fd65bb4ba9a4e681d48a73e44e3f2e5",
       "runtimeCodeHash": "0x62ff256d0f49ff497f55ccbd23ec2875c56378a81f297f3281c9efad952ccbf2",
-      "deploymentBlock": null
+      "deploymentBlock": 71534284
     }
   }
 }
