@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { MAX_TRANSACTION_GAS } from "@yld-cx/sdk";
 import { isAddress, type Address, type PublicClient } from "viem";
 import { getNetwork } from "@yld-cx/sdk/ethereum";
 import { resolverDeployments as manifest } from "@yld-cx/sdk/ethereum";
@@ -214,6 +215,7 @@ test("a pre-leg estimate that clears cost cannot compensate for an insufficient 
 test("actual resolver simulation must accept every expected index before estimating gas", async () => {
   const calls: string[] = [];
   const client = {
+    getBlock: async () => ({ gasLimit: MAX_TRANSACTION_GAS * 2n }),
     simulateContract: async (args: { args: unknown }) => {
       calls.push("simulate");
       assert.deepEqual(args.args, [[c.order], A]);
@@ -245,6 +247,7 @@ test("actual resolver simulation must accept every expected index before estimat
 test("gas estimation cannot silently skip later orders in a successful batch", async () => {
   const limits: bigint[] = [];
   const client = {
+    getBlock: async () => ({ gasLimit: MAX_TRANSACTION_GAS * 2n }),
     simulateContract: async ({ gas }: { gas: bigint }) => {
       limits.push(gas);
       return { result: gas >= 4_000_000n ? 3n : 1n };
@@ -257,7 +260,17 @@ test("gas estimation cannot silently skip later orders in a successful batch", a
   ]);
   assert.equal(result.bitmap, 3n);
   assert.equal(result.gas, 5_280_000n);
-  assert.deepEqual(limits, [16_000_000n, 2_640_000n, 5_280_000n]);
+  assert.deepEqual(limits, [MAX_TRANSACTION_GAS, 2_640_000n, 5_280_000n]);
+  const blockGasLimit = 4_000_000n;
+  const constrained = {
+    ...client,
+    getBlock: async () => ({ gasLimit: blockGasLimit }),
+  } as unknown as PublicClient;
+  assert.equal(
+    (await simulate(constrained, A, F, A, [c, c])).gas,
+    blockGasLimit,
+  );
+  assert.equal(limits.at(-1), 2_640_000n);
   await assert.rejects(
     simulate(
       {

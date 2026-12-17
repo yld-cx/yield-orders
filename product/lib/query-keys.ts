@@ -1,4 +1,4 @@
-import { PRODUCT_MARKET } from "@yld-cx/sdk";
+import { PositionStrategy, PRODUCT_MARKET } from "@yld-cx/sdk";
 import {
   getNetwork,
   type MultiplyMarket,
@@ -28,7 +28,14 @@ export const QUERY_NAMES = {
   multiplyClose: "multiply-close",
 } as const;
 
-type MultiplyMarketKey = Pick<MultiplyMarket, "chainId" | "key">;
+type MultiplyMarketKey = Pick<
+  MultiplyMarket,
+  "chainId" | "key" | "positionIndex"
+>;
+
+function positionSuffix(positionIndex?: bigint) {
+  return positionIndex ? ([positionIndex.toString()] as const) : [];
+}
 
 function canonicalKey(network: string, key: string) {
   if (!key) return key; // Disabled Open Market query while selecting tokens.
@@ -129,8 +136,30 @@ export const queryKeys = {
       tickId?.toString(),
       amount.toString(),
     ] as const,
-  multiplyPosition: ({ chainId, key }: MultiplyMarketKey, owner?: string) =>
-    [QUERY_NAMES.multiplyPosition, chainId, key, owner] as const,
+  rangePosition: (
+    network: string,
+    key: string,
+    owner: string | undefined,
+    index: bigint,
+  ) =>
+    [
+      PositionStrategy.Range,
+      getNetwork(network).id,
+      key,
+      owner?.toLowerCase(),
+      index.toString(),
+    ] as const,
+  multiplyPosition: (
+    { chainId, key, positionIndex }: MultiplyMarketKey,
+    owner?: string,
+  ) =>
+    [
+      QUERY_NAMES.multiplyPosition,
+      chainId,
+      key,
+      owner,
+      ...positionSuffix(positionIndex),
+    ] as const,
   multiplyLiquidity: (
     { chainId, key }: MultiplyMarketKey,
     side: MultiplySide,
@@ -146,7 +175,7 @@ export const queryKeys = {
       stepTicks,
     ] as const,
   multiplyOpening: (
-    { chainId, key }: MultiplyMarketKey,
+    { chainId, key, positionIndex }: MultiplyMarketKey,
     owner: string | undefined,
     side: MultiplySide,
     amount: bigint | undefined,
@@ -164,14 +193,23 @@ export const queryKeys = {
       multiplier,
       block?.toString(),
       accountBlock?.toString(),
+      ...positionSuffix(positionIndex),
     ] as const,
   multiplyPlay: (
-    { chainId, key }: MultiplyMarketKey,
+    { chainId, key, positionIndex }: MultiplyMarketKey,
     owner: string | undefined,
     startedAt?: number,
-  ) => [QUERY_NAMES.multiplyPlay, chainId, key, owner, startedAt] as const,
+  ) =>
+    [
+      QUERY_NAMES.multiplyPlay,
+      chainId,
+      key,
+      owner,
+      startedAt,
+      ...positionSuffix(positionIndex),
+    ] as const,
   multiplyClose: (
-    { chainId, key }: MultiplyMarketKey,
+    { chainId, key, positionIndex }: MultiplyMarketKey,
     owner?: string,
     nonce?: bigint,
     blockNumber?: bigint,
@@ -183,6 +221,7 @@ export const queryKeys = {
       owner,
       nonce?.toString(),
       blockNumber?.toString(),
+      ...positionSuffix(positionIndex),
     ] as const,
   portfolio: (network: string, owner?: string) =>
     [

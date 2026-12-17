@@ -694,6 +694,23 @@ test("defaults a connected wallet to Onchain and supports Simulation", async ({
   await expect(mode).not.toBeChecked();
   await mode.click();
   await expect(mode).toBeChecked();
+
+  await expect(
+    page.getByRole("banner").getByRole("group", { name: "Position ID" }),
+  ).toHaveCount(0);
+  await expect(
+    page
+      .getByRole("region", { name: "Multiply" })
+      .locator(":scope > header")
+      .getByText("Boosted Trading", { exact: true }),
+  ).toBeVisible();
+  const position = page
+    .getByRole("region", { name: "Multiply" })
+    .locator(":scope > header")
+    .getByRole("group", { name: "Position ID" });
+  await position.getByRole("button", { name: "Next Position ID" }).click();
+  await expect(position.locator("output")).toHaveText("2");
+  await expect(mode).toBeChecked();
 });
 
 test("keeps the picker token-only and switches Multiply networks through the header", async ({

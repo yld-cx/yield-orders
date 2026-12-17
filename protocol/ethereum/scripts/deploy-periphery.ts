@@ -7,6 +7,8 @@ import type { PublicClient } from "viem";
 import { CREATE_X_ABI, CREATE_X_ADDRESS } from "./deployment.js";
 import {
   assertPeripherySender,
+  isPeripheryName,
+  peripheryLabel,
   checkPeripheryDependencies,
   ensurePeripheryDeployment,
   peripheryBuild,
@@ -17,7 +19,7 @@ import {
 } from "./periphery-deployment.js";
 
 const name = process.env.YLD_PERIPHERY;
-if (name !== "YieldResolver" && name !== "YieldMultiply") throw new Error("Set YLD_PERIPHERY");
+if (!isPeripheryName(name)) throw new Error("Set YLD_PERIPHERY");
 const checkOnly = process.env.YLD_CHECK_ONLY === "true";
 const generatePins = process.env.YLD_GENERATE_PINS === "true";
 if (generatePins && !checkOnly) throw new Error("Pin generation requires YLD_CHECK_ONLY=true");
@@ -70,7 +72,7 @@ if (generatePins) {
       await writeFile(temporary, `${JSON.stringify(manifest, null, 2)}\n`);
       await rename(temporary, destination);
     }
-    const label = name === "YieldResolver" ? "resolver" : "multiply";
+    const label = peripheryLabel(name);
     const sync = fileURLToPath(new URL("../../../product/scripts/sync-abi.ts", import.meta.url));
     execFileSync(process.execPath, [sync, `--periphery=${label}`], { stdio: "inherit" });
   } finally {

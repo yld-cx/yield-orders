@@ -2,18 +2,11 @@
 
 import { DEFAULT_NETWORK, multiplyNetwork } from "@yld-cx/sdk/ethereum";
 import { displayTokens } from "@yld-cx/sdk/registry";
-import { useParams } from "next/navigation";
 import { useMarkets } from "@/hooks/use-market";
 import { MULTIPLY_PATH, multiplyPath } from "@/lib/multiply-route";
-import { parseMarketRoute } from "@/lib/registry";
+import type { parseMarketRoute } from "@/lib/registry";
 
-export function useMultiplyHref() {
-  const { network, pair } = useParams<{ network?: string; pair?: string }>();
-  let route: ReturnType<typeof parseMarketRoute> | undefined;
-  try {
-    if (network && pair) route = parseMarketRoute(network, pair);
-  } catch {}
-
+export function useMultiplyHref(route?: ReturnType<typeof parseMarketRoute>) {
   const slug = route?.network.slug ?? DEFAULT_NETWORK;
   const [a, b] = route?.key.split(":") ?? [];
   const usd =

@@ -43,6 +43,7 @@ import {
   entryPoint07Address,
   toPackedUserOperation,
 } from "viem/account-abstraction";
+import { MAX_TRANSACTION_GAS } from "@yld-cx/sdk";
 import { readSigner } from "../src/credentials.ts";
 import { DATA_SUFFIX, getNetwork, swapAssetOut } from "@yld-cx/sdk/ethereum";
 import {
@@ -206,7 +207,7 @@ test(
           account: owner,
           to,
           data,
-          gas: 16_000_000n,
+          gas: MAX_TRANSACTION_GAS,
         });
         const receipt = await rpc.waitForTransactionReceipt({ hash });
         assert.equal(receipt.status, "success");

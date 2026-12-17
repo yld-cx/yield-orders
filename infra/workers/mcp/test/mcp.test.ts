@@ -1,3 +1,4 @@
+import { MAX_TRANSACTION_GAS } from "@yld-cx/sdk";
 import { PROTOCOL_DATA_PATH } from "@yld-cx/sdk/endpoints";
 import {
   resolverDeployments,
@@ -235,10 +236,12 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
   let nonce = 0n;
   let funds = 10n ** 18n;
   let simulations = 0;
+  let callGasLimit = 100_000n;
+  let gasLimit = MAX_TRANSACTION_GAS * 2n;
   const submissions = new Set<Hex>();
   const rpc = {
     ...read,
-    getBlock: async () => ({ number: 20_000_000n, timestamp }),
+    getBlock: async () => ({ number: 20_000_000n, timestamp, gasLimit }),
     estimateFeesPerGas: async () => ({
       maxFeePerGas: 2n,
       maxPriorityFeePerGas: 1n,
@@ -282,7 +285,7 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
     getChainId: async () => base.id,
     getSupportedEntryPoints: async () => [entryPoint07Address],
     estimateUserOperationGas: async () => ({
-      callGasLimit: 100_000n,
+      callGasLimit,
       verificationGasLimit: 50_000n,
       preVerificationGas: 21_000n,
     }),
@@ -356,6 +359,29 @@ test("legacy and modern clients execute directly with existing v1 credentials", 
         return response.structuredContent as Record<string, unknown>;
       };
       assert.equal((await tool("wallet")).broadcastingEnabled, true);
+      callGasLimit = MAX_TRANSACTION_GAS - 60_000n;
+      const oversized = await client.callTool({
+        name: "simulate",
+        arguments: operation,
+      });
+      assert.equal(oversized.isError, true);
+      assert.match(
+        JSON.stringify(oversized.structuredContent),
+        /exceeds the transaction gas limit/,
+      );
+      callGasLimit = 100_000n;
+      gasLimit = 160_000n;
+      const constrained = await client.callTool({
+        name: "simulate",
+        arguments: operation,
+      });
+      assert.equal(constrained.isError, true);
+      assert.match(
+        JSON.stringify(constrained.structuredContent),
+        /exceeds the transaction gas limit/,
+      );
+      gasLimit = MAX_TRANSACTION_GAS * 2n;
+
       const previousSimulations = simulations;
       const previousVerifications = verifications;
       const execution = await tool("execute", operation);

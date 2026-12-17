@@ -89,7 +89,7 @@ function PositionCardLayout({
             Unlisted token — verify the address in Details before transacting.
           </p>
         )}
-        <div className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4 [&_dl]:my-0 [&_dl]:block [&_dl]:min-w-0 [&_dd]:mt-1 [&_dd]:max-w-none [&_dd]:text-left [&_dd]:break-all">
+        <div className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4 [&_dl]:my-0 [&_dl]:block [&_dl]:min-w-0 [&_dd]:mt-1 [&_dd]:max-w-none [&_dd]:text-left [&_dd]:wrap-anywhere">
           {metrics}
         </div>
         <div
@@ -103,10 +103,10 @@ function PositionCardLayout({
           <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring">
             Details
           </summary>
-          <div className="mt-3 grid min-w-0 gap-x-6 sm:grid-cols-2 [&_dl]:min-w-0 [&_dd]:break-all">
+          <div className="mt-3 grid min-w-0 gap-x-6 sm:grid-cols-2 [&_dl]:min-w-0 [&_dd]:wrap-anywhere">
             {children}
           </div>
-          <dl className="mt-3 grid min-w-0 gap-x-6 gap-y-2 break-all text-muted-foreground sm:grid-cols-2">
+          <dl className="mt-3 grid min-w-0 gap-x-6 gap-y-2 wrap-anywhere text-muted-foreground sm:grid-cols-2">
             <div className="min-w-0">
               <dt>Asset · {asset.symbol}</dt>
               <dd>

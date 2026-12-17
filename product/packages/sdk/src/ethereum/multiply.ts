@@ -36,7 +36,7 @@ import {
   safeAbi,
   type SafeCall,
 } from "../safe/core.ts";
-import { verifyPositionSafeDeployment } from "../safe/multiply.ts";
+import { verifyPositionSafeDeployment } from "../safe/position.ts";
 import { protocolAbi } from "./abi.ts";
 import { actionData, type EthereumClient } from "./client.ts";
 import { accruedRepayYield, candidateLevels, pairIdFor } from "./math.ts";
@@ -74,6 +74,14 @@ import {
 import type { Tick, UsePosition } from "../types/index.ts";
 
 export * from "./multiply-account.ts";
+
+function sameMultiplyPosition(a: MultiplyMarket, b: MultiplyMarket) {
+  return (
+    a.chainId === b.chainId &&
+    a.key === b.key &&
+    (a.positionIndex ?? 0n) === (b.positionIndex ?? 0n)
+  );
+}
 
 const ceil = (n: bigint, d: bigint) => (n + d - 1n) / d;
 const min = (a: bigint, b: bigint) => (a < b ? a : b);
@@ -136,8 +144,7 @@ export type MultiplyInput = {
 
 function assertOpeningInput(input: MultiplyInput, market: MultiplyMarket) {
   if (
-    input.market.chainId !== market.chainId ||
-    input.market.key !== market.key ||
+    !sameMultiplyPosition(input.market, market) ||
     input.amount < 0n ||
     input.amount > MAX_AMOUNT ||
     !Number.isSafeInteger(input.multiplier) ||
@@ -973,10 +980,7 @@ export class MultiplyClient {
       plan.kind === "recover" ? plan.deadline : plan.order.deadline,
     );
     const { state: snapshot } = plan;
-    if (
-      snapshot.market.key !== this.market.key ||
-      snapshot.market.chainId !== this.market.chainId
-    )
+    if (!sameMultiplyPosition(snapshot.market, this.market))
       throw new Error("Multiply plan belongs to a different market");
     const latest = await this.readMultiply(snapshot.owner);
     assertSamePositionAccount(snapshot, latest);
@@ -993,10 +997,7 @@ export class MultiplyClient {
   /** Prepare wallet calls for the same strategy that was simulated. */
   async prepareSubmission(plan: MultiplyPlan) {
     const { state, preparation } = plan;
-    if (
-      state.market.key !== this.market.key ||
-      state.market.chainId !== this.market.chainId
-    )
+    if (!sameMultiplyPosition(state.market, this.market))
       throw new Error("Multiply plan belongs to a different market");
     if (plan.kind === "recover")
       return this.positionSafeSubmission(plan, () => this.simulate(plan));
@@ -1487,10 +1488,7 @@ export class MultiplyClient {
   /** Value the simulated opening's actual fills using a fresh AMM quote and accrued Yield. */
   async markPlay(play: MultiplyPlay, signal?: AbortSignal) {
     const { market } = this;
-    if (
-      play.market.chainId !== market.chainId ||
-      play.market.key !== market.key
-    )
+    if (!sameMultiplyPosition(play.market, market))
       throw new Error("Play belongs to a different market");
     const now = BigInt(Math.floor(Date.now() / 1000));
     const active = play.rentals.filter((rental) => rental.maturity > now);
@@ -1664,8 +1662,7 @@ export class MultiplyClient {
     if (
       needsMultiplyManagement(state) ||
       deadline <= state.block.timestamp ||
-      state.market.key !== input.market.key ||
-      state.market.chainId !== input.market.chainId ||
+      !sameMultiplyPosition(state.market, input.market) ||
       state.tokenBalance !== opening.tokenBalance ||
       state.usdcBalance !== opening.usdcBalance ||
       funding !== input.amount
@@ -1869,8 +1866,7 @@ export class MultiplyClient {
     if (
       !state.deployed ||
       !isAddressEqual(state.owner, owner) ||
-      state.market.key !== market.key ||
-      state.market.chainId !== market.chainId
+      !sameMultiplyPosition(state.market, market)
     )
       throw new Error("Close unavailable");
     if (!state.valid || state.position.nonce !== state.nonce)

@@ -365,6 +365,7 @@ for (const [name, options] of Object.entries({
       getCode: async () => "0x6000",
       getBalance: async () => 10n ** 18n,
       getBlockNumber: async () => 100n,
+      getBlock: async () => ({ gasLimit: 30_000_000n }),
       estimateFeesPerGas: async () => ({
         maxFeePerGas: 1000000n,
         maxPriorityFeePerGas: 1n,

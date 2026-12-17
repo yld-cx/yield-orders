@@ -1,6 +1,6 @@
 import type { PublicClient } from "viem";
 import { verifyAgentSafeDeployment } from "./agent.ts";
-import { verifyPositionSafeDeployment } from "./multiply.ts";
+import { verifyPositionSafeDeployment } from "./position.ts";
 
 export {
   assertSafeExecution,
@@ -17,7 +17,7 @@ export {
   type SafeCall,
 } from "./core.ts";
 export * from "./agent.ts";
-export * from "./multiply.ts";
+export * from "./position.ts";
 
 export function verifySafeDeployment(
   client: PublicClient,

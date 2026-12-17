@@ -23,9 +23,20 @@ import {
   readManifest,
 } from "./deployment.js";
 
-export type PeripheryName = "YieldResolver" | "YieldMultiply";
+const peripheryLabels = {
+  YieldResolver: "resolver",
+  YieldMultiply: "multiply",
+  YieldRange: "range",
+} as const;
+export type PeripheryName = keyof typeof peripheryLabels;
+export function isPeripheryName(value: string | undefined): value is PeripheryName {
+  return value !== undefined && Object.hasOwn(peripheryLabels, value);
+}
+export function peripheryLabel(name: PeripheryName) {
+  return peripheryLabels[name];
+}
 type ChainDependencies = {
-  morpho: Address;
+  morpho?: Address;
   router?: Address;
   permit2?: Address;
   usdToken?: Address;
@@ -43,7 +54,7 @@ type Manifest = {
 };
 
 export function peripheryManifestUrl(name: PeripheryName) {
-  return new URL(`../deployments/${name === "YieldResolver" ? "resolver" : "multiply"}.json`, import.meta.url);
+  return new URL(`../deployments/${peripheryLabel(name)}.json`, import.meta.url);
 }
 
 function requiredAddress(address: Address | undefined): Address {
@@ -69,10 +80,12 @@ export async function peripheryBuild(name: PeripheryName, chainId: number) {
   const core = await readManifest();
   const yld = requiredAddress(core.address ?? undefined);
   if (!core.runtimeCodeHash) throw new Error("Core deployment pins are unavailable");
-  const morpho = requiredAddress(dependencies.morpho);
-  const constructorArgs = name === "YieldResolver"
-    ? [yld, morpho, requiredAddress(dependencies.router), requiredAddress(dependencies.permit2)] as const
-    : [yld, morpho, requiredAddress(dependencies.usdToken), safeDeployment.multiSend, safeDeployment.singleton, proxyCodeHash] as const;
+  const safe = [safeDeployment.multiSend, safeDeployment.singleton, proxyCodeHash] as const;
+  const constructorArgs = name === "YieldRange"
+    ? [yld, ...safe] as const
+    : name === "YieldResolver"
+      ? [yld, requiredAddress(dependencies.morpho), requiredAddress(dependencies.router), requiredAddress(dependencies.permit2)] as const
+      : [yld, requiredAddress(dependencies.morpho), requiredAddress(dependencies.usdToken), ...safe] as const;
   const artifact = JSON.parse(await readFile(
     new URL(`../artifacts/contracts/periphery/${name}.sol/${name}.json`, import.meta.url), "utf8",
   )) as { abi: Abi; bytecode: Hex };
@@ -114,12 +127,16 @@ export async function checkPeripheryDependencies(client: PublicClient, build: Pe
   });
   if (!isAddressEqual(predicted, build.address)) throw new Error(`${build.name} CREATE3 address differs from its pin`);
 
-  const [, morpho, routerOrUsd, permit2OrMultiSend] = build.constructorArgs;
-  const targets = build.name === "YieldResolver" ? [morpho, routerOrUsd, permit2OrMultiSend] : [morpho, routerOrUsd];
+  const targets = build.name === "YieldRange" ? [] : [
+    requiredAddress(build.dependencies.morpho),
+    ...(build.name === "YieldResolver"
+      ? [requiredAddress(build.dependencies.router), requiredAddress(build.dependencies.permit2)]
+      : [requiredAddress(build.dependencies.usdToken)]),
+  ];
   for (const address of targets) {
     if (!await client.getCode({ address })) throw new Error(`Dependency unavailable at ${address}`);
   }
-  if (build.name === "YieldMultiply")
+  if (build.name !== "YieldResolver")
     await verifySafeDeployment(client as unknown as Parameters<typeof verifySafeDeployment>[0], build.chainId, "position");
 }
 

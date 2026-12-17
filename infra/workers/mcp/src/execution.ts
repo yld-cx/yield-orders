@@ -8,7 +8,7 @@ import {
   type CommandInput,
   type PreparedTransaction,
 } from "@yld-cx/skills";
-import { MAX_AMOUNT, TICK_SPACING } from "@yld-cx/sdk";
+import { MAX_AMOUNT, MAX_TRANSACTION_GAS, TICK_SPACING } from "@yld-cx/sdk";
 import {
   createSafeUserOperation,
   prepareSafeUserOperationData,
@@ -519,6 +519,23 @@ export async function walletStatus(
   };
 }
 
+function assertOperationGas(gas: bigint, blockGasLimit: bigint) {
+  if (gas > MAX_TRANSACTION_GAS || gas > blockGasLimit)
+    throw new ExecutionError(
+      "The Agent Wallet UserOperation exceeds the transaction gas limit",
+    );
+}
+
+function totalOperationGas(
+  operation: ReturnType<typeof createSafeUserOperation>,
+) {
+  return (
+    operation.callGasLimit +
+    operation.verificationGasLimit +
+    operation.preVerificationGas
+  );
+}
+
 export async function simulateExecution(
   client: PublicClient,
   bundler: AgentBundler,
@@ -547,7 +564,7 @@ export async function simulateExecution(
       `YieldResolver is not configured on ${network.name}`,
     );
 
-  const [state, supported, bundlerChain] = await Promise.all([
+  const [state, supported, bundlerChain, block] = await Promise.all([
     (async () => {
       // The MCP route verifies the signer at the start of this request.
       const authorization =
@@ -560,6 +577,7 @@ export async function simulateExecution(
     })(),
     bundler.getSupportedEntryPoints(),
     bundler.getChainId(),
+    client.getBlock(),
   ]);
   if (bundlerChain !== chainId)
     throw new ExecutionError(
@@ -623,9 +641,10 @@ export async function simulateExecution(
   if (resolver) {
     if (!prepared.resolverProfit) rejectPlan();
     const simulationGas = BigInt(prepared.resolverProfit.simulationGas);
-    if (simulationGas <= 0n || simulationGas > 16_000_000n) rejectPlan();
+    if (simulationGas <= 0n) rejectPlan();
     // Leave room for wallet dispatch and the EIP-150 forwarding cap.
     resolverCallGas = ((simulationGas + 75_000n) * 64n) / 63n + 1n;
+    assertOperationGas(resolverCallGas, block.gasLimit);
     const final = prepared.plan.calls[0];
     const decoded = decodeFunctionData({ abi: resolverAbi, data: final.data });
     if (decoded.functionName !== "execute") rejectPlan();
@@ -687,7 +706,11 @@ export async function simulateExecution(
         ...estimate,
         maxFeePerGas: request.maxFeePerGas,
         maxPriorityFeePerGas: request.maxPriorityFeePerGas,
-        callGasLimit: resolverCallGas ?? estimate.callGasLimit,
+        callGasLimit:
+          resolverCallGas !== undefined &&
+          resolverCallGas > estimate.callGasLimit
+            ? resolverCallGas
+            : estimate.callGasLimit,
       });
     } catch (error) {
       const message = agentError(error);
@@ -708,11 +731,9 @@ export async function simulateExecution(
     maxFeePerGas: String(operation.maxFeePerGas),
     maxPriorityFeePerGas: String(operation.maxPriorityFeePerGas),
   };
-  const cost =
-    (operation.callGasLimit +
-      operation.verificationGasLimit +
-      operation.preVerificationGas) *
-    operation.maxFeePerGas;
+  const totalGas = totalOperationGas(operation);
+  assertOperationGas(totalGas, block.gasLimit);
+  const cost = totalGas * operation.maxFeePerGas;
   if (balance + deposit < cost)
     throw new ExecutionError(
       `The Agent Wallet needs approximately ${formatEther(cost)} ${network.chain.nativeCurrency.symbol} on ${network.name} for this operation`,
@@ -776,6 +797,7 @@ export async function broadcastExecution(
     throw new ExecutionError(
       "The EntryPoint nonce changed. Check the preceding UserOperation status.",
     );
+  assertOperationGas(totalOperationGas(userOperation), block.gasLimit);
   if (balance + deposit < current.cost)
     throw new ExecutionError(
       "The Agent Wallet has insufficient funds for the simulated gas budget",
