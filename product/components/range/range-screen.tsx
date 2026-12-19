@@ -111,7 +111,7 @@ function MarketRange({ market }: { market: RangeMarket }) {
 
   return (
     <section
-      className={`mx-auto max-w-[500px] px-3 pt-8 pb-6 sm:pt-14${loading || canOpen ? " lg:max-w-5xl" : ""}`}
+      className="mx-auto max-w-[500px] px-3 pt-8 pb-6 sm:pt-14 lg:has-[>[data-slot=range-panels]]:max-w-5xl"
       aria-label="Range"
     >
       <PositionId label="Dual Investment" index={index} onChange={setIndex} />
@@ -130,19 +130,20 @@ function MarketRange({ market }: { market: RangeMarket }) {
           marketHeader={marketHeader}
           networkGuard={networkGuard}
         />
+      ) : !status && isManagement && tokens ? (
+        <ManageRange
+          key={`${owner}/${index}`}
+          state={position}
+          client={client!}
+          tokens={tokens}
+          refresh={() => void state.refetch()}
+          marketHeader={marketHeader}
+          networkGuard={networkGuard}
+        />
       ) : (
         <RangePanel>
           {marketHeader}
-          {status ??
-            (isManagement && tokens && (
-              <ManageRange
-                key={`${owner}/${index}`}
-                state={position}
-                client={client!}
-                tokens={tokens}
-                refresh={() => void state.refetch()}
-              />
-            ))}
+          {status}
           {networkGuard}
         </RangePanel>
       )}

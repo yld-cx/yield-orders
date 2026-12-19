@@ -232,11 +232,10 @@ export function OpenRange({
       onReceipt: refresh,
       details: [
         { label: "Provide", value: rangeAmounts(amounts, tokens).join(" + ") },
-        { label: "Selected ticks", value: String(plan.allocations.length) },
-        { label: "Gas estimate", value: plan.gas.toLocaleString("en-US") },
+        { label: "Linked ticks", value: String(plan.allocations.length) },
       ],
       explanation:
-        "Funding is split equally across selected ticks for each token. Linked conversions reinvest proceeds into the grid.",
+        "Range supplies tokens evenly and automatically reinvests proceeds.",
     };
   }
 
