@@ -53,11 +53,24 @@ vi.mock("@/components/markets/market-pair-form", () => ({
   MarketPairForm: () => null,
 }));
 vi.mock("@/components/transactions/transaction-flow", () => ({
-  TransactionFlow: () => null,
+  TransactionFlow: ({ label }: { label: string }) => <button>{label}</button>,
 }));
 vi.mock("@/components/wallet/wallet-connect", () => ({
   NetworkGuard: () => null,
 }));
+
+it("keeps the active range tick book and position details in separate panels", () => {
+  const html = renderToStaticMarkup(<RangeScreen market={market} />);
+  expect(html).toMatch(/data-slot="range-panels"[^>]*lg:grid-cols-2/);
+  const [, ticks, details] = html.split(
+    /<section aria-label="(?:Range ticks|Position details)"/,
+  );
+  expect(ticks).toContain('aria-label="Select Yield Market"');
+  expect(ticks).toContain('aria-label="Yield Book"');
+  expect(details).toContain("Range Yield");
+  expect(details).toContain(">Collect</button>");
+  expect(details).toContain(">Close Range</button>");
+});
 
 it("signs positive Range and Rent Yield and explains the two Range Yield denominations", () => {
   const html = renderToStaticMarkup(<RangeScreen market={market} />);

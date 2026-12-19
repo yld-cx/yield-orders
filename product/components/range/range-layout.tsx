@@ -4,7 +4,12 @@ import { Skeleton } from "@yld-cx/ui/components/ui/skeleton";
 
 export function RangePanels({ children }: { children: ReactNode }) {
   return (
-    <div className="grid items-start gap-4 lg:grid-cols-2">{children}</div>
+    <div
+      data-slot="range-panels"
+      className="grid items-start gap-4 lg:grid-cols-2"
+    >
+      {children}
+    </div>
   );
 }
 
