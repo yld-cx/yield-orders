@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { PRODUCT_MARKET, UNIT } from "@yld-cx/sdk";
 import {
   decimalFraction,
@@ -16,6 +16,7 @@ import { amountText } from "@/lib/utils";
 import { withYieldSign, YIELD_SIGN } from "@/lib/yield";
 import { RangeAction } from "./range-action";
 import { rangeAmount, rangeAmounts, type RangeTokens } from "./range-amounts";
+import { RangePanel, RangePanels } from "./range-layout";
 import { RangeYieldBook } from "./range-yield-book";
 
 function yieldAmounts(values: RangeAmounts, tokens: RangeTokens) {
@@ -64,11 +65,15 @@ export function ManageRange({
   client,
   tokens,
   refresh,
+  marketHeader,
+  networkGuard,
 }: {
   state: RangeState;
   client: RangeClient;
   tokens: RangeTokens;
   refresh: () => void;
+  marketHeader: ReactNode;
+  networkGuard: ReactNode;
 }) {
   const [inverted, setInverted] = useState(false);
   const [count, setCount] = useState<number>(PRODUCT_MARKET.visibleRows);
@@ -129,13 +134,38 @@ export function ManageRange({
 
   if (state.state === RangeStatus.Unsupported)
     return (
-      <Message>
-        This account contains activity outside the selected Range market. Review
-        its positions in your Safe.
-      </Message>
+      <RangePanel>
+        {marketHeader}
+        <Message>
+          This account contains activity outside the selected Range market.
+          Review its positions in your Safe.
+        </Message>
+        {networkGuard}
+      </RangePanel>
     );
 
-  return (
+  const book = (active || exiting) && (
+    <RangeYieldBook
+      rows={rows}
+      columns={active ? ["Available", "Rented"] : ["Pending", "Collectible"]}
+      quote={display[1].symbol}
+      count={count}
+      onCount={setCount}
+      onInvert={() => {
+        setInverted(!inverted);
+        setPage(0);
+      }}
+      onHigher={
+        visible > 0 ? () => setPage(Math.max(0, visible - count)) : undefined
+      }
+      onLower={
+        visible + count < items.length
+          ? () => setPage(visible + count)
+          : undefined
+      }
+    />
+  );
+  const details = (
     <div className="space-y-4">
       {state.external && (
         <Message>
@@ -170,32 +200,8 @@ export function ManageRange({
           <Metric label="Collectible">
             <Lines values={rangeAmounts(state.collectible, tokens)} />
           </Metric>
+          {book}
         </>
-      )}
-      {(active || exiting) && (
-        <RangeYieldBook
-          rows={rows}
-          columns={
-            active ? ["Available", "Rented"] : ["Pending", "Collectible"]
-          }
-          quote={display[1].symbol}
-          count={count}
-          onCount={setCount}
-          onInvert={() => {
-            setInverted(!inverted);
-            setPage(0);
-          }}
-          onHigher={
-            visible > 0
-              ? () => setPage(Math.max(0, visible - count))
-              : undefined
-          }
-          onLower={
-            visible + count < items.length
-              ? () => setPage(visible + count)
-              : undefined
-          }
-        />
       )}
       {active && (
         <div className="border-t pt-2">
@@ -330,14 +336,10 @@ export function ManageRange({
                   ),
                 },
                 {
-                  label: "Unvested yield forfeited",
+                  label: "Unvested yield",
                   value: rangeAmounts(plan.forfeitedX36, tokens, true).join(
                     " + ",
                   ),
-                },
-                {
-                  label: "Gas estimate",
-                  value: plan.gas.toLocaleString("en-US"),
                 },
               ];
               if (plan.remainingPools)
@@ -348,7 +350,7 @@ export function ManageRange({
               return walletAction(
                 plan,
                 details,
-                "Available liquidity is returned to your wallet. Pending rentals stay attached to this Position ID until settlement.",
+                "Available tokens return to your wallet, while pending rentals remain until settlement.",
               );
             }}
           />
@@ -361,5 +363,27 @@ export function ManageRange({
         </>
       )}
     </div>
+  );
+
+  if (active)
+    return (
+      <RangePanels>
+        <RangePanel label="Range ticks">
+          {marketHeader}
+          {book}
+        </RangePanel>
+        <RangePanel label="Position details">
+          {details}
+          {networkGuard}
+        </RangePanel>
+      </RangePanels>
+    );
+
+  return (
+    <RangePanel>
+      {marketHeader}
+      {details}
+      {networkGuard}
+    </RangePanel>
   );
 }
