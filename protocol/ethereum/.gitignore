@@ -4,3 +4,5 @@ cache/
 coverage/
 typechain-types/
 dist/
+deployments/.config.json.lock
+deployments/.config.json.tmp
