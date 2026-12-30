@@ -8,193 +8,119 @@
 
 # 1. Target
 
-The immutable, permissionless Ethereum implementation of Liquidity Rental Markets consists of `YieldOrders`, `YieldLens`, and `YieldFlash`, with one linked financial library, `YieldEngine`. Canonical economics and rounding are defined in [protocol.md](protocol.md).
+Implement immutable, permissionless Liquidity Rental Markets on Ethereum and compatible EVM chains. The canonical economic rules, rounding and settlement guarantees are defined in [protocol.md](protocol.md). This specification defines the EVM architectural and security constraints that preserve those guarantees. It is not a copy of the Solidity ABI or build outputs; see the [Ethereum implementation README](../protocol/ethereum/README.md) for integration and deployment details.
+
+Each deployment has independent custody, positions, state and immutable configuration. Preserve version-specific access to older deployments. No proxy, upgrade authority, mutable fee governance, token allowlist, trusted executor or mandatory event indexer.
 
 ---
 
 # 2. Architecture and build
 
-```text
-contracts/
-  Constants.sol
-  YieldOrders.sol
-  interfaces/
-    IYieldEvents.sol
-    IYieldOrdersFlashCallback.sol
-    YieldTypes.sol
-  libraries/
-    PriceGrid.sol
-    TimeGrid.sol
-    ProductSum.sol
-    YieldMath.sol
-    Uint512.sol
-    FillBuffer.sol
-    YieldEngine.sol
-  periphery/
-    YieldLens.sol
-    YieldFlash.sol
-```
+| Component | Responsibility |
+| --- | --- |
+| YieldOrders | Owns financial state, position references, custody, caller authentication and exact transfers. Canonical protocol-facing spender. |
+| YieldEngine | Single linked financial library for execution, synchronization and accounting over Core-owned state. No independent custody or token calls. |
+| PriceGrid | Bounded discovery of materialized executable liquidity. |
+| TimeGrid | Bounded exact-second maturity aggregation without per-order Close. |
+| ProductSum | Shared-cell ownership, funded gains, vesting and cumulative FIFO funding. |
+| YieldMath and checked wide arithmetic | Contractual pricing, utilization, allocation, rounding and numeric invariants. |
+| YieldLens | Read-only discovery, exact materialized balances and previews. No custody or execution dependency. |
+| YieldFlash | Generic authorized Safe strategy execution, optional native Flash and final balance assertions. |
 
-Only YieldEngine is linked as an independent library; the other primitives are compiled internally. YieldOrders owns the state and ERC-20 custody; Lens and Flash both bind the Core address immutably. No proxy, upgrade authority, mutable fee governance or token allowlist. Core uses OpenZeppelin SafeERC20, Multicall and ReentrancyGuard. The public ABI is exported as `YieldOrders.json`, `YieldLens.json` and `YieldFlash.json`.
+Only Core, the linked engine and the two generic peripheries are required in v0.7. Range is native to Core; Multiply and Resolver are SDK compositions, not separate financial contracts. Internal arithmetic and discovery utilities do not create external dependencies. Lens and Flash bind their Core deployment immutably. Core must remain independently callable and settleable if the peripheries are absent.
 
-Compiler: Solidity 0.8.38, Cancun, optimizer enabled with 200 runs, via IR, for both default and production profiles. Node.js >=24; all scripts use TypeScript, with native Node execution for ABI export and size checking. `artifact-graph.ts` discovers actual link references; `deployment.ts` owns reusable deployment actions and `deploy.ts` is the CLI entrypoint. Size checks must include every actually linked component, EIP-170 runtime and EIP-3860 initcode including constructor arguments. Do not change compiler settings to mask size or gas problems.
+Use a reproducible production compiler configuration. Validate all actual linked components, runtime and initcode limits including constructor arguments, and bytecode identities. The implementation README/package defines current compiler and build commands. Do not mask resource regressions by changing compiler settings without review.
 
 ---
 
 # 3. Core interfaces and execution
 
-YieldOrders owns all protocol state and custody. It authenticates entrypoints, enforces input and output limits, and executes exact token transfers under its action guard. YieldEngine uses ordinary Solidity library linking and receives typed references to core-owned storage. It coordinates liquidity selection, synchronization, accounting and settlement without calling tokens. PriceGrid, TimeGrid, ProductSum, YieldMath, Uint512 and FillBuffer compile as internal primitives. The core exposes typed, independently usable state getters.
+A Market is derived from the hash of the ABI-encoded, address-sorted distinct ERC-20 pair. Reject invalid addresses, duplicate Markets and absent-state reads distinctly from RPC failure. Creation checks deployed code but does not query token metadata, establish compatibility or initialize REF. No Market registry is required.
 
-A Market ID is the hash of the ABI-encoded, address-sorted token pair. The constructor takes only the immutable fee recipient. Any caller can create a Market for two distinct addresses with deployed code. Creation performs no token calls. `marketState` rejects missing Markets with `InvalidInput`; an absent pair does not return an empty struct. ERC-20 behavior is checked when the core accounts for a transfer.
+## Price and time discovery
 
-Supported aligned boundaries are -690800 through +690800, with `PRICE_GRID=100`, `CELL_COUNT=13816`. The bitmap indexes unsigned cell IDs offset from the minimum tick; the lower boundary for cell `i` is `-690800 + 100*i`, with `0 <= i < CELL_COUNT`. Every admitted cell has both directions mathematically executable for one raw unit under the Quote cap. Bitmap entries require at least one raw Asset; no separate executability filter. Direction 0 delivers token0 at the cell's upper boundary. Direction 1 delivers token1 at the reciprocal of the lower boundary. Provide rejects allocations outside the entire supported consecutive cell domain. The wider internal price arithmetic envelope is not a supported Market domain.
+The supported grid is finite: 13,816 cells with lower boundaries offset from -690800 in increments of 100. Use an unsigned canonical cell coordinate or equivalent checked signed representation. Maintain two directional materialized Available discovery structures, with a bounded summary/leaf bitmap as the baseline. One bit represents at least one raw Asset unit; neither REF nor zero Rent capacity removes Swap availability. Validate full consecutive allocation bounds, absolute execution bounds and ordered path after synchronization. No bitmap dependent on a globally synchronized maturity state is required.
 
-Swap uses the available bitmap in global best-materialized-price order. It does not impose a REF cutoff and does not skip better materialized prices outside the caller interval. Synchronize and revalidate each selected cell. An exact-input Swap with partial execution disabled requires spending the requested Quote amount. Exact output requests net Asset: minimum gross applies to the completing fill; intermediate cells must be consumed in price order, including the fee-floor plateau described in protocol §7. The first nonzero actual fill initializes REF; direction 0 subsequent fills can only move REF up, direction 1 only down. Reverted actions do not initialize or move REF.
+TimeGrid aggregates raw Asset/Quote by exact maturity in the affected cell/direction. The reference construction uses two reusable TERM-length parity epochs, absolute epoch tags, and a sparse binary tree of 2^20 leaves covering the second offsets [0,604799]. For maturity m, `epoch=floor(m/TERM)`, `offset=m mod TERM`. Point updates and prefix reads require at most approximately 21 tree nodes/levels independent of the number of Rents. Only two absolute maturity epochs can contain live entries. Before a slot is reused, materialize its due root and verify its processed prefix equals the old root; stale-tag nodes read as zero. Never loop to clear a full tree. Each node represents only Asset and Quote; no Yield reservation sum. Live Repay edits only future points. No chronological Close cursor, global synchronization or owner iteration. Synchronize both directions before affected principal/ownership mutations.
 
-A provider account belongs to a wallet or contract, Market, and cell. `provide` takes consecutive allocations and a minimum share amount for each directional mint. `exit` accepts a single cell, so a holder can settle any part of a Range directly. `withdraw` and `collect` accept locally scoped FIFO tickets and minimum payouts. Withdraw accepts an explicit owner. An owner can pay an explicit recipient or revoke and designate one recipient per cell. A designated recipient can trigger a withdrawal only when the payout goes to itself. For both Withdraw and Collect, mask 1 selects token0, mask 2 selects token1, and mask 3 selects both. An unselected token must have a zero minimum. Active Collect still uses and can reset the shared vesting clock for both legs. Multicall combines cell operations in one transaction.
+## Ownership and discovery
 
-Rent searches inward from an absolute target, excludes REF and the wrong side, and applies the local Active Working capacity curve. Candidate synchronization precedes integrated pricing, and settlement updates the materialized Market totals used in the pricing calculation. No fixed caps for Provide cells, Swap fills, Rent legs/candidates, or claim ticket count. Use caller limits, finite supported grid, mathematical admission and actual transaction resources. `FillBuffer` grows memory with actual fills and trims the returned length. No allocation proportional to the entire grid merely to execute one fill. An out-of-gas transaction reverts; SDK estimates and batches. Individual accepted settlement must not depend on unrelated position size.
+A Provide account is owned by a wallet or contract and scoped by Market and canonical lower cell boundary. Both directions share the same shares and vesting timestamp. Register each account uniquely on first successful Provide; retain references across full Exit and re-entry. Rent and Renew allocate their existing new order IDs and register them once to the authenticated owner. Pending Exit tickets remain associated with the exact provider-cell account across partial Exits and both directions; no ticket for zero pending principal.
 
-Each Rent starts and matures at an exact second; TERM is the global 604800-second constant. The stored order has owner, Market, direction, start/end, cursor, remaining Asset/Quote and ordered legs. Repay allocates explicit partial/full Asset in stored leg order and applies one action-level fee to funded gross Yield. The cursor advances past fully repaid legs; process only the touched prefix, without copying, scanning or deleting the complete history. Header balances and liveness are O(1); leg reads are paginated. Renew settles the specified amount before replacement selection and nets Asset principal and the two Quote transfers. It always opens a new order ID, preserving the original ID's unrenewed remainder, cursor and maturity. Replacement must fill the entire selected amount; `limits.partialFill=false`. No global Close index. TimeGrid synchronizes due settlement per cell in bounded work.
+Owner-scoped discovery must be directly readable in bounded pages without event indexing, global ID scanning or scanning all cells. Stable append-only owner references are the baseline; no active-list cleanup or global provider enumeration. A compact permanent membership marker prevents duplicate Provide references. The page cost must depend on returned entries, not total history. Empty, exhausted and zero-size pages return empty; clamp remaining count before adding to offset. Reads are public and do not call tokens. Atomic failure reverts registration along with financial changes, including failures inside Renew, Multicall or Flash. A Safe is an owner in its own right; the calling wallet's balances or authority cannot be substituted for it.
+
+Keep resolved references discoverable and filter on current state. Zero shares do not imply closure: existing pooled principal, vested credit, fractional residuals and unprocessed or pending tickets remain attributable to the same account. Do not traverse ownership lists for Swap, Rent, Repay, Exit funding, maturity or individual claims. Only the explicitly selected local tickets are processed during a claim. Use per-order repayment cursor, constant-size header and bounded leg pages; a head-leg repayment does not load historical or later legs.
 
 ---
 
-# 4. Implemented ABI
+# 4. Interface and execution requirements
 
-`contracts/interfaces/YieldTypes.sol`, the core, and exported ABI JSON files define the exact types. Amounts are raw token units unless explicitly named X36; `lower` is an aligned cell lower boundary, not the execution price for direction 0. `direction=0` delivers token0; `direction=1` delivers token1.
+The Core action surface implements the operations in [protocol.md](protocol.md): Market creation, Provide, Swap, Rent, Repay, Renew, Exit, Withdraw, Collect, Exit-recipient authorization, sync, Fund, Flash, Multicall and permissionless surplus collection. Exact names, argument types, returns, events and ABI tuple layout are authoritative in the versioned implementation ABI, not duplicated here.
 
-| Action | Arguments (in order) | Return / behavior |
-|---|---|---|
-| `createMarket` | a, b | bytes32 canonical Market ID |
-| `provide` | market, lower, Allocation[], deadline | uint256[2] raw deposits; shared-cell shares |
-| `swap` | market, direction, amount, SwapLimits, deadline | TradeResult; Asset is net of taker fee |
-| `rent` | market, direction, amount, RentLimits, deadline | order ID, TradeResult; full Asset and fixed full-term Yield |
-| `repay` | id, amount, maxYield, deadline | Payment; amount returned, Quote released, accrued gross Yield |
-| `renew` | id, amount, RentLimits, maxAdditionalQuote, maxAccruedYield, deadline | new ID, TradeResult; old ID retains unrenewed remainder |
-| `exit` | market, lower, shares, minImmediateX36[2], deadline | up to two ticket IDs; immediate principal becomes a funded claim |
-| `withdraw` | market, lower, owner, tickets[], recipient, tokenMask, minimum[2] | raw token0/token1 principal payouts |
-| `setExitRecipient` | market, lower, recipient | set/revoke cell-specific withdrawal recipient |
-| `collect` | market, lower, tickets[], active, principal, recipient, tokenMask, minimum[2] | raw payouts; optional Active Yield and principal |
-| `sync` | market, lower | materialize both directions of one cell |
-| `fund` | token, to, amount | caller-funded SafeERC20 transfer; no ownership or accounting credit |
-| `flash` | token, amount, recipient, callback, data | authenticated atomic callback and exact repayment from initiator |
-| `multicall` | bytes[] | ordered ABI-encoded results, caller-preserving and atomic |
-| `collectFees` | token | permissionless whole-unit surplus transfer to immutable FEE_TO |
+- Provide accepts explicit consecutive cell allocations with directional minimum shares. Exit accepts a single cell and selected shares; immediate principal becomes funded credit, pending principal reserves up to two FIFO intervals.
+- Swap and Rent enforce absolute aligned limits, actual output/input, max Quote, explicit partial execution and deadline. Swap exact output is net Asset and full-only. Rent locks full Quote and fixes the full-term Yield. All admitted settlement is independently executable; no arbitrary fill, leg or ticket-count caps.
+- Repay and Renew use explicit positive principal amounts (not an assumed full-settlement sentinel). Renew is owner-only, uses new ID, preserves old unrenewed term and rejects partial replacement. Expiry is derived from time independently of lazy sync; retained amounts are historical, not redeemable Quote.
+- Withdraw and Collect support owner-authorized recipients and cell-scoped delegated withdrawal only to the designated recipient itself. Collect is owner-initiated. Token-selective payout must enforce zero minimum on unselected tokens. Claims process selected local tickets into pooled account credit, then debit only eligible selected credits. No dependence on another claimant, module or external service.
+- Fund and Multicall preserve authenticated caller identity; no arbitrary external delegatecall or allowance delegation. Exact-transfer checks and action-level reentrancy guards apply on every financial entrypoint and composed operation. Native Flash uses isolated callback entry, not unrestricted reentry.
 
-Tuple layouts, in ABI order:
-
-```text
-Allocation = (uint256 amount0, uint256 amount1, uint256[2] minShares)
-PriceLimits = (int24 minTick, int24 maxTick)
-RentLimits = (PriceLimits price, int24 target, uint256 maxQuote,
-              uint256 maxYield, uint256 minAsset, bool partialFill)
-SwapLimits = (PriceLimits price, uint256 minAsset, uint256 maxQuote,
-              bool exactOutput, bool partialFill)
-Fill = (uint16 cell, uint256 asset, uint256 quote, uint256 yieldAmount)
-TradeResult = (uint256 asset, uint256 quote, uint256 yieldAmount, Fill[] fills)
-Payment = (uint256 asset, uint256 quote, uint256 yieldAmount)
-Leg = (uint16 cell, uint128 initialAsset, uint128 asset, uint128 quote,
-       uint128 fullYield, uint128 exposure, uint128 charged)
-OrderState = (address owner, uint64 start, uint64 end, uint8 direction,
-              bytes32 market, uint16 cursor, uint256 legCount,
-              uint128 remainingAsset, uint128 remainingQuote,
-              bool live, uint128 redeemableQuote)
-```
-
-For exact-input Swap, `amount` is the Quote input; for exact-output Swap it is net Asset output. Exact output must be filled in full (`partialFill=false`). An exact-input nonpartial Swap must spend the specified input; use explicit partial authorization if rounding or depth can leave a residual. Rent `amount` is requested gross Asset; `maxYield` protects the total full-term quote. Renew requires a later timestamp than the original start and a positive explicit amount at most `remainingAsset`; replacement partial execution is rejected. `maxAccruedYield` protects old repayment, `limits.maxYield` protects the new term and `maxAdditionalQuote` protects the net top-up. Deadlines are absolute Unix seconds. A full repayment or renewal uses the header's actual `remainingAsset`. Read `orderState` or Lens `order` to establish liveness; retained storage is not a live claim. At expiry `remainingAsset` and `remainingQuote` describe historical unpaid amounts and `redeemableQuote=0`. No `close`, `createTick`, separate Range ID or legacy linked/regular selector exists.
-
-Core reads: `FEE_TO`, `flashContext`, `tokenLiabilityX36`, `tokenWorkingX36`, `marketState`, `cellState`, `nextAvailable`, `providerState`, `orderState`, `orderLegs`, `ticketState`, `fundingCount`, `fundingRecord`, `materializedTicket`. `orderState(id)` returns only the constant-size header; `orderLegs(id,offset,count)` returns a bounded-by-remaining-count slice (empty at or beyond length). Use the cursor and leg count for live settlement. `CellData`, provider and FIFO values include X36 amounts or wide integer limbs; decode without floating-point rounding. Use `contracts/interfaces/IYieldEvents.sol` for event definitions. `RangeProvided` and `SharesChanged` identify provider-cell ownership, `RentOpened`/`Repaid` track orders, and `Renewed(oldId,newId,amount,newEnd)` links the replacement; Renew also emits the respective Repaid and RentOpened events. `RentTraversal` reports inspected candidates and accepted fills. `Matured` reports aggregate cell settlement, not individual order closure.
+Expose constant-size Market, cell, provider, order and ticket state, owner-scoped references, available traversal, cumulative funding records and token liability/Working counters. Read-only helpers do not change custody. A caller knowing an entitlement must be able to recover it directly from Core. Logs may support activity, historical analytics and receipt decoding; no log-derived membership or history may be required for current positions or claims.
 
 ---
 
 # 5. Numeric and custody envelope
 
-The numeric admission check for each token uses `liability + 2*working <= 1e30 * UNIT`. Working is the token's gross rented Asset principal across all Markets. A raw unit repaid moves at most one principal and one incremental gross Yield unit into liability, since a leg's full-term Yield is at most its initial principal. Expiry removes Working and reallocates Quote already included in liability. Exit, synchronization, withdrawal and collection preserve or reduce the admission expression. Existing settlement therefore needs no new capacity reservation or admission check.
+Per-token admission is `liabilityX36 + 2*grossWorkingX36 <= 10^30*UNIT`. A live raw Asset unit can return at most one principal and one incremental gross Yield unit because fixed full-term Yield is bounded by initial principal. Expiry removes Working and reallocates Quote already backed. Exit, sync and claims preserve or reduce the admission expression; existing rights never need a fresh admission reserve. Every new obligation must be representable, including all possible later settlement.
 
-Each time-tree node packs a 56-bit epoch tag and two 100-bit raw sums. Before the first maturity in an epoch its root represents only live exposure. After that point, new rents mature in a later epoch. Repay edits only a live point. The 21-level prefix lookup reads due Asset and Quote without enumerating orders. A parity slot is reusable once its old root equals the processed prefix.
+The reference time-tree representation budgets 56 bits for epoch tag and 100 bits for each raw Asset/Quote sum. The epoch and admission bounds must prove reachable sums fit and slots can be safely reused. A stale entire epoch is settleable via its root. Absolute time fits the supported clock domain including TERM. Order cursor needs to represent at least all 13,816 cells and the exhausted sentinel; raw principal, Quote, exposure and cumulative charge must fit their allocated widths under admission and exact TERM. No overflow rejection for existing settlement.
 
-The cumulative gain indexes and FIFO coordinates use two 256-bit limbs. At the maximum event size and minimum share supply, a gain increment fits below 2^280; under a conservative envelope of 2^64 blocks and 2^64 funding events per block, a cumulative index fits below 2^408 and cumulative FIFO funding below 2^348. A provider holds a constant share balance between checkpoints. Its unclaimed numerator contributes an entitlement backed by that token's funded reserve. This bounds reachable checkpoint deltas times shares by the backing cap times the index scale, plus the fractional remainder. Full Exit crystallizes owed Yield and clears the provider remainder. Unallocated index dust stays backed.
+Cumulative gain indexes, checkpoints and FIFO coordinates need checked wide arithmetic. The canonical lifetime envelopes (<2^408 index, <2^348 cumulative FIFO funding) fit 512 bits under the stated block/event assumptions; independently verify runtime bounds. Reachable provider gain numerator is bounded by funded reserve × INDEX_SCALE plus remainder while shares are fixed. Preserve checkpoint/remainder behavior at full Exit and generation change. Never round liabilities down before backing checks.
 
-Price arithmetic uses a normalized Q240 mantissa with directed upper rounding, including reciprocal prices. The checked-in differential tests target the raw Quote ceiling across aligned ticks under admitted Asset and Quote caps; passing tests and the numeric proof must be reviewed before release. At effective tick 690800, the one-unit Quote fits the cap; the next aligned effective tick 690900 does not. This defines the symmetric supported cell domain; internal arithmetic may support a wider envelope. Mint valuation rounds up the X36 denominator before flooring shares. Rental Yield uses the factored fourth-power integral. The Q128 fast path floors both utilization endpoints and products. Each cubic term loses fewer than five Q128 units when formed from rounded endpoints and products. The grouped evaluation loses no more than the four separate products, so twenty Q128 units bound the cubic interval. Under the raw Asset cap this interval spans less than one raw Yield unit. When the two ceilings differ, a four-limb comparison evaluates the exact integer threshold. Total X36 principal is below 2^220, the cross-product coefficients are below 2^137, and each compared product fits within 800 bits. The regression with 48,000 Asset on 144,000 principal at ten grid steps yields exactly 49 raw units. Repay uses the fixed stored term quote and exact integer second/exposure accounting. The order cursor fits uint16 because traversal visits at most 13816 distinct cells; raw order/leg amounts and exposure fit uint128 under the admission and TERM bounds. Keep those mathematical checks if representation changes.
+## Price and Yield precision
 
-FIFO funding stores cumulative principal, Quote and Yield at each boundary. A claim synchronizes its cell first and then uses lower-bound search over the authoritative endpoints. Forfeiture is applied cumulatively at frozen Exit age. The token liability ledger counts Available, Locked Quote, funded Yield and funded Exit once each. Integer payouts preserve X36 residuals, and fees can be paid only from backed whole-unit surplus.
+- Exact contractual gross Quote is the ceiling at canonical boundary, including reciprocal direction. Use directed high-precision arithmetic with proof across the admitted domain. The reference normalized Q240 price representation must match exact rational ceilings under admitted amounts. Effective tick 690800 is supported; next aligned effective tick 690900 exceeds the one-raw-unit Quote cap. Wider internal arithmetic does not widen the supported Market domain.
+- Mint valuation rounds up the X36 denominator before flooring shares. Display/Exit principal uses separate Available and Active Working floors. A full burn of supply allocates exact residuals. Do not alter Core economics to match an approximate read.
+- Integrated Yield must equal exact final raw ceiling. The reference factored fourth-power integral with Q128 endpoint/product floors bounds the grouped cubic interval by 20 Q128 units (each term loses fewer than five units); under admitted raw Asset cap this interval spans less than one raw Yield unit. If ceilings differ, resolve the exact threshold with checked wider arithmetic. In the reference proof total X36 principal is below 2^220, cross-product coefficients below 2^137, compared products fit within 800 bits. The regression with 48,000 Asset on 144,000 principal at ten GRID yields exactly 49 raw units. Any alternative representation needs equivalent proof. Repay uses exact per-leg cumulative exposure and action-level fee scopes from the canonical spec.
+
+## FIFO and backing
+
+Store authoritative cumulative endpoints and a per-ticket processed funding coordinate. Lookup by bounded lower-bound search with checked midpoint and bit-width-derived iteration bound (at most 256 iterations per endpoint for uint256 ordinals). No caller-trusted hint or duplicate search path. Processing advances the coordinate and crystallizes token-specific principal and vested Yield into the provider account; it is not evidence that cash was withdrawn. Pooled credit remains backed and independently claimable with no ticket selection. Independent healthy-token payout and token-local checks must survive a failing counter-token; incompatible or malicious token behavior is not guaranteed safe. Exact receipt/delivery checks protect ordinary token semantics. No admin rescue.
 
 ---
 
 # 6. Lens and Safe execution
 
-`YieldLens` exposes `market`, `cell`, `range`, `book`, `provider`, `materializedExit`, `order`, `orderLegs`, `admissionHeadroomX36`, `fundingRecord`, `previewMaterializedSwap`, and `previewMaterializedRent`. Range and book pages are caller-sized subject to grid and RPC resources. `book(id,dir,fromLower,ascending,count)` returns `(cells,hasMore,nextLower)`; resume inclusively at `nextLower` when `hasMore` is true. `orderLegs(id,offset,count)` pages the stored legs. Previews distinguish materialized values from projected cell availability and flag due maturities on inspected cells. `materializedExit` reports currently funded ticket deltas, not an unconditional future payout. Use fixed-block reads and simulate the real Core call with the intended sender; the simulation still cannot guarantee inclusion at unchanged state.
+## Read helpers and previews
 
-`meetsLimits` only answers the requested trade bounds. `admission` is `Unknown=0`, `Pass=1`, `Fail=2` and separately estimates token-wide numeric admission. Headroom is `max(0, MAX_ACCOUNTING_AMOUNT*UNIT - liabilityX36 - 2*workingX36)`. For a materialized Swap with positive output and no due maturities on the inspected cells, compare net opposite Quote liability increase to Quote headroom; for Rent compare gross Asset and gross Quote X36 increases against their respective headrooms. Due flags, no fill or incomplete projection may leave admission Unknown. Neither status is a transaction simulation or a guarantee of transfer compatibility. Do not combine meetsLimits and admission into an unconditional execution claim.
+Resolve known Markets from token pairs; enumerate known owner's Provide references and Rent IDs, and local ticket pages. Materialized provider views distinguish Available and Working principal using canonical burn floors, funded/eligible Yield and pooled credits. Expose incremental ticket funding deltas and unprocessed coordinate, including due flags. The read/SDK layer may aggregate a position over pages; no mandatory unbounded portfolio/ticket read. Expose selected-share Exit principal preview independently of principal withdrawal, Yield attribution and guard checks. A preview is not an entitlement to successful execution. Repayment estimates may be derived from paginated outstanding legs and exact canonical formulas; use actual action simulation for selected amounts, not a fictional ABI selector.
 
-`YieldFlash.execute(Plan)` requires the actual calling Safe to have enabled the module, binds `chainId`, `safe`, `core`, `deadline` and the optional Flash token/amount. No fixed action-count, assertion-count or metadata-byte cap. Action targets cannot be zero, the Safe itself or YieldFlash itself. Each Action declares its return policy. The ABI tuple order is:
+Book continuation is inclusive at the returned next boundary. Range, book, leg and owner/ticket reads are caller-sized within resources. Use coherent fixed-block reads and preserve explicit materialized/projected distinction. Due maturities can affect quotes and claims; the exact global projected book is not part of v0.7.
 
-```text
-Action = (address target, uint256 value, bytes data, uint8 returnPolicy)
-Assertion = (address account, address token, uint256 minBalance,
-             uint256 minIncrease, bool checkIncrease)
-Plan = (uint256 chainId, address safe, address core, uint256 deadline,
-        address flashToken, uint256 flashAmount, Action[] actions,
-        Assertion[] assertions, bool writeMetadata, bytes32 metadataKey,
-        bytes metadataValue)
-```
+Requested-limit status and token-wide admission status are separate. At materialized positive Swap, compare net opposite Quote liability increase to headroom; at Rent compare gross Asset and gross Quote increases in their own denominations. Test used<=cap and rawIncrease<=(cap-used)/UNIT before any raw-to-X36 scaling. Hypothetical huge Quote must return failed admission, not panic solely because it cannot scale. Unknown is valid if no fill or due settlement prevents a reliable estimate. Always simulate the intended Core action from its actual owner with actual limits.
 
-| ReturnPolicy | Value | Required result |
-| --- | ---: | --- |
-| CallSuccess | 0 | Successful ordinary call; arbitrary return data permitted |
-| ERC20Bool | 1 | Success and exactly canonical 32-byte true |
-| ERC20BoolOrEmpty | 2 | Success and canonical true, or empty data from a code-bearing target |
+## Safe-authorized strategy execution
 
-Use Safe `execTransactionFromModuleReturnData` for actions; reject EVM failure or invalid returns under the declared policy. SDK builders choose the policy explicitly for ERC-20 calls, not generic success. Assertions contain account, token (zero address for native currency), minimum final balance, minimum increase, and whether to check the increase. Relevant strategy balance assertions are evaluated after Flash repayment and before metadata writes. `readMetadata(safe,key)` is not an entitlement or authorization proof. Native Flash is initiated and repaid by the Safe; only the authenticated Core callback may execute the stored plan. Signed Safe transactions and account permissions remain the responsibility of Safe and the integrator.
+Use verified Safe/SafeL2 v1.5.0 infrastructure for new managed EVM accounts; verify actual runtime, singleton/factory and required dependencies on each enabled chain. Range may use ordinary authorized Safe calls. YieldFlash runs only a plan authorized by the actual enabled Safe. Bind chain ID, Core, Safe, deadline, ordered actions, optional Flash token/amount, relevant final assertions and optional account-scoped metadata. No arbitrary target zero, Safe itself or YieldFlash itself; no delegatecall. Respect configured Module Guards, propagate failed module execution and protect callback/plan authentication. Owner administration, nonce and permissions belong to Safe and cannot be bypassed via strategy execution. Do not grant indirect administrative capabilities as ordinary strategy permissions.
 
-The Lens reports materialized book depth, local Rent capacity and projected cell Available from currently due maturities. Materialized Swap and Rent previews identify selected cells that have due maturities. For actual post-sync execution, simulate the core entrypoint with the intended caller and limits. Ticket previews use the core FIFO lookup and flag due cell maturities.
-
-Flash can access physical custody, including Locked Quote. During the callback the original principal is the only temporary credit for the borrowed token. The initiating caller pays through its own allowance after the callback. The core checks strict backing of the borrowed token before and after the Flash. Each callback action checks its own transfers and new exposure. Debt-free reclassification and unselected payouts do not call ERC-20 contracts. Fee-on-transfer and false-return tokens, reverting queries and observable dishonest deltas can block that token's own operations. A selected healthy-token payout can still proceed. A malicious counter-token can affect the value of positions that deliberately accept it. External rebases, privileged burns and cross-token debits of a purportedly conforming token are outside the backing guarantee.
-
-YieldFlash accepts a chain-, core- and Safe-bound plan directly from the Safe. Safe transaction authorization and its nonce protect signed owner transactions. The module uses ordinary calls, honors configured Module Guards, and propagates a failed module call. Native Flash callbacks authenticate both the core and the active Safe, and assertions are evaluated after repayment. Safe administration requires an independent Safe action. Integration tests use the published Safe and SafeL2 v1.5.0 artifacts. The manifest pins the official Safe v1.5.0 infrastructure and its runtime hashes. Verify the infrastructure before enabling strategy routing on each chain.
+Each action has explicit return policy: generic call success (arbitrary return), strict ERC-20 canonical true, or true/empty only for explicitly compatible code-bearing tokens. False or malformed ERC-20 returns fail; generic call success is insufficient proof of a token transfer. Balance assertions include actual account/token, final floor and optional minimum increase (native currency is supported). Evaluate after exact Flash repayment, before metadata updates. Metadata is never ownership/authorization proof. No arbitrary plan count/size caps. No direct user approval to module; Safe initiates, receives and repays Flash through its own allowance. Strict backing before and after, isolated original principal credit during callback, no nested Flash or surplus withdrawal, exact authenticated repayment and full rollback under every failure. Direct authorized Safe settlement remains available with module disabled.
 
 ---
 
 # 7. Deterministic deployment
 
-Canonical CreateX CREATE3 deploys the engine, core and both peripheries. Each raw salt uses the zero-address/`0x00` mode and an 11-byte suffix derived from `yld.cx`, `0.7`, the component name and its search index. The resulting addresses are independent of signer and chain. The core's saved salt produces the `0x00007` vanity prefix. Public salts can be used by anyone. Address or prefix alone cannot establish deployment identity. [CreateX documentation](https://github.com/pcaversaccio/createx)
+Use the canonical CreateX CREATE3 topology for Engine, Core, Lens and Flash. The v0.7 address namespace uses public zero-address/0x00 salts with component/version-specific suffixes; the intended Core vanity prefix is 0x00007. Predictable addresses do not authenticate code: public salts can be consumed by anyone. Verify actual factory identity, predicted addresses, creation calldata/events, linked libraries, immutables and runtime/initcode identities. Never treat a prefix, plan or occupied address as a verified deployment.
 
-The tooling checks the factory identity and predicted addresses before broadcasting. It validates the original creation calldata, factory events and runtime code, including resolved links and immutables. The manifest stores initcode and runtime hashes per component, and the actual creation block and transaction hash per component and chain (not a separate runtime hash in every chain record). Lens and Flash can deploy independently once the core and its links are verified. Versioned consumers use a component only when its chain has a verified deployment record in the manifest. [Deployment manifest](../protocol/ethereum/deployments/config.json)
+The manifest is versioned, pins immutable fee recipient, infrastructure and component bytecode identities, and records actual transaction/block evidence per deployed component and chain. Lens/Flash may deploy independently once Core and links are verified. No Safe dependency for Core/Engine/Lens. Version-aware consumers enable only verified components on the selected chain. See the [implementation README](../protocol/ethereum/README.md) and [deployment manifest](../protocol/ethereum/deployments/config.json) for actual commands and records.
 
 ---
 
 # 8. Deployment workflow
 
-The single manifest is `protocol/ethereum/deployments/config.json`. It records the version, fee recipient, infrastructure identity and code hashes, component salt/address and expected bytecode identities, plus per-chain creation evidence. A plan is not a live deployment. Configure the approved fee recipient before planning; do not broadcast until all release gates are approved.
-
-| Action | Command pattern | Effect |
-|---|---|---|
-| Mine | `npm run deploy:mine` | Optional read-only vanity helper |
-| Plan | `npm run deploy:plan` | Auto-mine missing vanity salt, derive other salts, pin artifacts and identities atomically |
-| Check | `npm run deploy:check:<network>` | Check infrastructure, pins, dependencies and occupancy/recovery evidence |
-| Deploy | `YLD_ACCEPT_PUBLIC_CREATE3=true npm run deploy:<network>` | Repeat preflight, deploy missing components, validate and record evidence |
-| Verify | `npm run verify:<network>` | Verify source on explorer |
-
-Network suffixes in order: `base`, `ethereum`, `robinhood`. `YLD_DEPLOY_TARGET` selects `all` or an actual component. Only targets including YieldFlash require all pinned Safe infrastructure checks. The independent Core/Engine/Lens path does not depend on Safe availability. Plan preserves existing pins; explicit re-pin is restricted to unbroadcast identities at the same addresses with all-chain occupancy checks. See the [package README](../protocol/ethereum/README.md) for commands and required environment variables.
-
-`YLD_SALT_START` and `YLD_SALT_COUNT` select the bounded mining interval. `YLD_REPIN=true` is reserved for explicitly approved pre-broadcast pin replacement at unchanged predicted addresses, after checking every supported chain. Public CREATE3 salt risk must be accepted explicitly before broadcast.
-
-If interrupted, rerun with the same pins; receipt recovery may require archive RPC access. Never mark a deployment as complete manually. Remove a stale `deployments/.config.json.lock` only after verifying that its recorded process is gone and no other writer is active. Source verification can be retried independently of deployment.
+Plan and pin identities before broadcast; check all target chains for unexpected occupancy and verify infrastructure and dependencies. A public-salt risk requires explicit release acceptance. Never silently replace pins or deploy to a conflicting address. Pre-broadcast re-pin only after approved verification of unchanged predicted addresses and all-chain occupancy. Recover interrupted deployments from actual verified receipt/runtime evidence using the same pins; archive RPC may be required. Do not manually mark deployment complete. Source verification can be retried independently. Keep deployment credentials outside the repository. Target networks are Ethereum (1), Base (8453) and Robinhood Chain (4663), independently enabled after verification.
 
 ---
 
 # 9. Verification and release evidence
 
-Required test coverage:
+Verify canonical regression cases in protocol §16 and economic gate §14.1, with EVM-specific differential/fuzz and real Safe integration evidence. Include extreme ticks and amounts, exact ceiling fallback, independent two-sided rounding model, same-timestamp guard, partial/full fragmented Repay and Renew, long FIFO and time-grid histories, token isolation, actual approval and Flash composition, discovery uniqueness/rollback and bounded page reads at early and late offsets, and fresh production artifact checks.
 
-| Evidence | Source |
-|---|---|
-| Economic actions, term, vesting, Exit, rounding | `test/Protocol.ts`, `test/AccountingModel.ts` |
-| Grid math and exact integer pricing/Yield | `test/GridMath.ts`, `contracts/test/GridProperties.t.sol` |
-| Custody and permissionless token isolation | `test/Custody.ts`, `test/Isolation.ts` |
-| Directional REF, unrestricted fills, incremental settlement, admission, extreme prices | `test/Incremental.ts` |
-| Settlement/traversal gas, FIFO history, exact Yield fallback | `test/Gas.ts` |
-| Official Safe/SafeL2 artifacts, return policies and authenticated Flash | `test/Safe.ts` |
-| Artifact links, typed actions, CREATE3 and manifest recovery | `test/Deployment.ts` |
-
-Run `npm ci`, `npm run typecheck`, `npm test`, `npm run test:gas`, and `npm run size` with the production compiler settings. Capture actual measurements and target-chain results in release evidence; a test file or a prior successful run is not proof of audit completion. Rerun the original audit PoCs against the new implementation, expand randomized accounting sequences, verify worst-case fragmented settlement and all linked sizes. Before immutable production deployment, complete the economic gate in [protocol.md §14.1](protocol.md#141-economic-validation--release-gate-open), validate worst-case gas and precision, verify target-chain runtime/infrastructure and Safe strategy integration, and obtain independent security review and explicit release approval.
+Benchmark admission and settlement separately, including first/repeated registration and a one-cell/ticket/partial-leg recovery with long unrelated histories. Verify EIP-170 and EIP-3860 for every linked component and actual target-chain transaction resources. Rebuild and rerun full tests, measure gas/size rather than assuming prior results. Confirm ABI consumers, release manifests and SDK/product integrations. With event indexing disabled, demonstrate direct-wallet discovery and recovery; verify managed Safe discovery and recovery for every enabled strategy route. Preserve legacy access. Independent security and economic approval is required before immutable production deployment; this spec does not assert release readiness or test completion.

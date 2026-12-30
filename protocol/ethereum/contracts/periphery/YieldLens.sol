@@ -28,6 +28,9 @@ contract YieldLens {
         uint256[2] fundedYieldX36;
         uint256[2] eligibleYieldX36;
         uint256 age;
+        uint256[2] availablePrincipalX36;
+        uint256[2] workingPrincipalX36;
+        bool cellHasDueMaturities;
     }
 
     struct ClaimView {
@@ -156,15 +159,13 @@ contract YieldLens {
         YieldOrders.CellData memory c = CORE.cellState(id, lower);
         value.account = CORE.providerState(id, lower, owner);
         value.age = ProductSum.vestingAge(value.account.timestamp, block.timestamp);
+        value.cellHasDueMaturities = c.dueAsset[0] != 0 || c.dueAsset[1] != 0;
+        (value.availablePrincipalX36, value.workingPrincipalX36) = principalBuckets(c, value.account.shares);
         for (uint8 dir; dir < 2; ++dir) {
+            value.principalX36[dir] = value.availablePrincipalX36[dir] + value.workingPrincipalX36[dir];
             uint256 shares = value.account.shares;
             uint256 owed = value.account.owed[dir];
             if (shares != 0) {
-                value.principalX36[dir] = ProductSum.shareOf(
-                    c.available[dir] + c.working[dir] - c.pending[dir],
-                    shares,
-                    c.shares
-                );
                 (uint256 earned, ) = ProductSum.earned(
                     c.index[dir],
                     value.account.checkpoint[dir],
@@ -175,6 +176,28 @@ contract YieldLens {
             }
             value.fundedYieldX36[dir] = value.account.vested[dir] + owed;
             value.eligibleYieldX36[dir] = value.account.vested[dir] + ProductSum.vestedAt(owed, value.age);
+        }
+    }
+
+    /// @notice Materialized buckets for selected burn shares. Simulate Exit for post-sync effects.
+    function previewExitPrincipal(
+        bytes32 id,
+        int24 lower,
+        address owner,
+        uint256 shares
+    ) external view returns (uint256[2] memory available, uint256[2] memory working) {
+        if (shares > CORE.providerState(id, lower, owner).shares) revert InvalidInput();
+        return principalBuckets(CORE.cellState(id, lower), shares);
+    }
+
+    function principalBuckets(
+        YieldOrders.CellData memory c,
+        uint256 shares
+    ) private pure returns (uint256[2] memory available, uint256[2] memory working) {
+        if (shares == 0) return (available, working);
+        for (uint8 dir; dir < 2; ++dir) {
+            available[dir] = ProductSum.shareOf(c.available[dir], shares, c.shares);
+            working[dir] = ProductSum.shareOf(c.working[dir] - c.pending[dir], shares, c.shares);
         }
     }
 
@@ -203,7 +226,7 @@ contract YieldLens {
     }
 
     function admissionHeadroomX36(address token) external view returns (uint256) {
-        uint256 used = CORE.tokenLiabilityX36(token) + 2 * CORE.tokenWorkingX36(token);
+        uint256 used = admissionUsedX36(token);
         uint256 cap = MAX_ACCOUNTING_AMOUNT * UNIT;
         return used < cap ? cap - used : 0;
     }
@@ -256,7 +279,7 @@ contract YieldLens {
             if (gross == 0) break;
             result.asset += net;
             result.quote += quote;
-            quoteLiabilityIncrease += YieldMath.conversionNet(quote * UNIT, ACTIVE_FEE_BPS);
+            quoteLiabilityIncrease += quote - YieldMath.fee(quote, ACTIVE_FEE_BPS);
             result.fills = FillBuffer.append(result.fills, count++, Fill(PriceGrid.cellAt(lower), net, quote, 0));
             if (gross != depth) break;
             cursor = dir == 0 ? lower + PRICE_GRID : lower - PRICE_GRID;
@@ -271,7 +294,7 @@ contract YieldLens {
             (limits.exactOutput ? result.asset == amount : limits.partialFill || result.quote == amount);
         if (!preview.inspectedCellsHaveDueMaturities && result.asset != 0) {
             address quoteToken = CORE.marketState(id).tokens[1 - dir];
-            preview.admission = admission(quoteToken, quoteLiabilityIncrease);
+            preview.admission = fitsAdmissionRaw(quoteToken, quoteLiabilityIncrease) ? Admission.Pass : Admission.Fail;
         }
     }
 
@@ -334,14 +357,20 @@ contract YieldLens {
             preview.result.yieldAmount <= limits.maxYield;
         if (!preview.inspectedCellsHaveDueMaturities && preview.result.asset != 0) {
             bool fits =
-                admission(data.tokens[dir], preview.result.asset * UNIT) == Admission.Pass &&
-                    admission(data.tokens[1 - dir], preview.result.quote * UNIT) == Admission.Pass;
+                fitsAdmissionRaw(data.tokens[dir], preview.result.asset) &&
+                    fitsAdmissionRaw(data.tokens[1 - dir], preview.result.quote);
             preview.admission = fits ? Admission.Pass : Admission.Fail;
         }
     }
 
-    function admission(address token, uint256 increase) private view returns (Admission) {
-        uint256 used = CORE.tokenLiabilityX36(token) + 2 * CORE.tokenWorkingX36(token);
-        return used + increase <= MAX_ACCOUNTING_AMOUNT * UNIT ? Admission.Pass : Admission.Fail;
+    /// @dev Hypothetical raw Quote can exceed the range of an X36 word.
+    function fitsAdmissionRaw(address token, uint256 increase) private view returns (bool) {
+        uint256 used = admissionUsedX36(token);
+        uint256 cap = MAX_ACCOUNTING_AMOUNT * UNIT;
+        return used <= cap && increase <= (cap - used) / UNIT;
+    }
+
+    function admissionUsedX36(address token) private view returns (uint256) {
+        return CORE.tokenLiabilityX36(token) + 2 * CORE.tokenWorkingX36(token);
     }
 }

@@ -8,6 +8,11 @@ error InsufficientLiquidity();
 error InvalidState();
 error UnsupportedToken();
 
+struct ProviderRef {
+    bytes32 market;
+    int24 lower;
+}
+
 struct MarketData {
     address[2] tokens;
     int24 refTick;

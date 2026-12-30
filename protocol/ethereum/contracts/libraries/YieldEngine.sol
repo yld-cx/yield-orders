@@ -24,12 +24,15 @@ library YieldEngine {
     struct Cell {
         Side[2] sides;
         ProductSum.Ownership ownership;
+        mapping(address => uint256[]) exitTicketIds;
     }
 
     struct Market {
         MarketData data;
         PriceGrid.Book book;
         mapping(uint16 => Cell) cells;
+        // Permanent mint registration, packed by canonical cell ID for multi-cell Provide.
+        mapping(address => mapping(uint16 => uint256)) providerRegistration;
     }
 
     struct State {
@@ -40,6 +43,8 @@ library YieldEngine {
         mapping(address => uint256) workingByToken;
         uint256 lastOrder;
         uint256 lastTicket;
+        mapping(address => ProviderRef[]) provideRefs;
+        mapping(address => uint256[]) rentIds;
     }
 
     function requireMarket(State storage s, bytes32 id) private view returns (Market storage market) {
@@ -113,6 +118,13 @@ library YieldEngine {
             [-tick, tick + PRICE_GRID],
             clock()
         );
+        uint16 wordIndex = id >> 8;
+        uint256 bit = uint256(1) << (id & 255);
+        uint256 word = m.providerRegistration[owner][wordIndex];
+        if ((word & bit) == 0) {
+            m.providerRegistration[owner][wordIndex] = word | bit;
+            s.provideRefs[owner].push(ProviderRef(market, tick));
+        }
         for (uint8 dir; dir < 2; ++dir) {
             if (deposit[dir] != 0) moveAvailable(m, id, dir, int256(deposit[dir] * UNIT));
         }
@@ -176,6 +188,7 @@ library YieldEngine {
             age,
             deadline
         );
+        cell.exitTicketIds[owner].push(ticketId);
         cell.sides[dir].pending += pending;
         m.data.activeWorking[dir] -= pending;
         emit IYieldEvents.ExitRequested(ticketId, market, owner, PriceGrid.boundary(id, 1), dir, deadline, pending);

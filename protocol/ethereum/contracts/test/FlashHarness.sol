@@ -4,6 +4,7 @@ pragma solidity ^0.8.38;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {YieldOrders} from "../YieldOrders.sol";
 import {IYieldOrdersFlashCallback} from "../interfaces/IYieldOrdersFlashCallback.sol";
+import {InvalidState} from "../interfaces/YieldTypes.sol";
 
 contract FlashHarness is IYieldOrdersFlashCallback {
     YieldOrders private immutable core;
@@ -12,6 +13,10 @@ contract FlashHarness is IYieldOrdersFlashCallback {
 
     constructor(YieldOrders core_) {
         core = core_;
+    }
+
+    function approveCore(address token, uint256 amount) external {
+        IERC20(token).approve(address(core), amount);
     }
 
     function borrow(address token, uint256 amount, bool approve, bytes[] calldata actions) external {
@@ -33,10 +38,14 @@ contract FlashHarness is IYieldOrdersFlashCallback {
         }
         try core.collectFees(token) {
             revert InvalidCallback();
-        } catch {}
+        } catch (bytes memory reason) {
+            if (bytes4(reason) != InvalidState.selector) revert InvalidCallback();
+        }
         try core.flash(token, 1, address(this), address(this), "") {
             revert InvalidCallback();
-        } catch {}
+        } catch (bytes memory reason) {
+            if (bytes4(reason) != InvalidState.selector) revert InvalidCallback();
+        }
         core.multicall(abi.decode(data, (bytes[])));
         sawLoan = true;
     }

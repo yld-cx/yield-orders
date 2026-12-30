@@ -121,7 +121,117 @@ Approve `YieldOrders` for the required tokens, not Lens or YieldFlash. Provide m
 
 Use `YieldLens` for Market, book, Range, provider, order and ticket reads. `orderState(id)` (Lens `order(id)`) returns an O(1) header with cursor, legCount, remainingAsset, remainingQuote, live and redeemableQuote; after maturity, unpaid amounts are historical and redeemableQuote is zero. Read legs through `orderLegs(id, offset, count)`, starting at the cursor when managing a live Rent. Lens `book` returns `(cells, hasMore, nextLower)`; resume inclusively at nextLower. Request chain/RPC-appropriate page and batch sizes. Core emits `Repaid(oldId, ...)`, `RentOpened(newId, ...)` and `Renewed(oldId, newId, amount, newEnd)` for Renew. A materialized Swap preview does not include undiscovered unsynchronized opposite inventory; the strict global priority rule can reject better materialized prices outside the caller interval. Use `sync` for cell-local maturity settlement. Withdraw and Collect support token masks (1 = token0, 2 = token1, 3 = both), so a healthy token can be claimed independently. An unselected token must have a zero minimum payout.
 
-The exact ABI and limits are in [`abi/`](abi/) and the [Ethereum specification](../../spec/ethereum.md). Events can support discovery and history; known-ID and known-cell settlement does not depend on an indexer.
+The exact ABI is exported in [`abi/`](abi/). See the [Ethereum specification](../../spec/ethereum.md) for architectural requirements and the [protocol specification](../../spec/protocol.md) for canonical accounting. Events may support receipt decoding and history, but current ownership discovery and settlement do not depend on event indexing.
+
+### List positions without an indexer
+
+Provide and Rent are the two ownership types. An Exit is part of the original Provide account, not another portfolio position. Core stores append-only owner references, using a packed permanent registration bitmap (256 cells per word per owner and Market) to deduplicate Provide accounts. Rent IDs are registered on Rent and replacement Renew. FIFO tickets are registered under their original provider cell, across both directions. The arrays retain resolved references; no financial operation scans an owner's history.
+
+| Core getter                                           | Return                                                              |
+| ----------------------------------------------------- | ------------------------------------------------------------------- |
+| `getProvidePositions(owner, offset, limit)`           | `ProviderRef[]` (`bytes32 market`, `int24 lower`)                   |
+| `getRentPositions(owner, offset, limit)`              | `uint256[]` existing Rent order IDs                                 |
+| `getExitTickets(owner, market, lower, offset, limit)` | `uint256[]` internal FIFO ticket IDs for that provider-cell account |
+
+Pages are insertion-order slices of `min(limit, length-offset)` entries if offset is below length. Empty, exhausted or zero-size requests return an empty array. A short page ends traversal; an exactly full last page is followed by an empty page. Use RPC-appropriate page sizes and a common block when combining pages and balances. No new position IDs, Market registry, count getter, global ID scan or event processing is needed. A known token pair resolves its Market as in the example above.
+
+```ts
+import type { Address, Hex } from "viem";
+
+type ProviderRef = { market: Hex; lower: number };
+const blockNumber = await publicClient.getBlockNumber();
+const owner: Address = account.address; // or the actual Safe that owns the position
+const limit = 64n; // SDK-selected page size, not a protocol cap
+const coreRead = { address: core, abi: ordersAbi as Abi, blockNumber };
+const lensRead = { address: lens, abi: lensAbi as Abi, blockNumber };
+
+async function* pages<T>(read: (offset: bigint) => Promise<readonly T[]>) {
+  for (let offset = 0n; ;) {
+    const page = await read(offset);
+    if (page.length === 0) return;
+    yield page;
+    if (BigInt(page.length) < limit) return;
+    offset += BigInt(page.length);
+  }
+}
+
+// Read and present each Provide page incrementally.
+for await (const page of pages<ProviderRef>(
+  async (offset) =>
+    (await publicClient.readContract({
+      ...coreRead,
+      functionName: "getProvidePositions",
+      args: [owner, offset, limit],
+    })) as readonly ProviderRef[],
+)) {
+  for (const { market, lower } of page) {
+    const provider = await publicClient.readContract({
+      ...lensRead,
+      functionName: "provider",
+      args: [market, lower, owner],
+    });
+    for await (const tickets of pages<bigint>(
+      async (offset) =>
+        (await publicClient.readContract({
+          ...coreRead,
+          functionName: "getExitTickets",
+          args: [owner, market, lower, offset, limit],
+        })) as readonly bigint[],
+    )) {
+      for (const id of tickets) {
+        const claim = await publicClient.readContract({
+          ...lensRead,
+          functionName: "materializedExit",
+          args: [id],
+        });
+        // Accumulate incremental ticket funding into this provider view.
+      }
+    }
+    // Present the provider and accumulated claims; do not filter on shares alone.
+  }
+}
+
+for await (const page of pages<bigint>(
+  async (offset) =>
+    (await publicClient.readContract({
+      ...coreRead,
+      functionName: "getRentPositions",
+      args: [owner, offset, limit],
+    })) as readonly bigint[],
+)) {
+  for (const id of page) {
+    const order = await publicClient.readContract({
+      ...lensRead,
+      functionName: "order",
+      args: [id],
+    });
+    // Filter the active view by order.live, not existence of an ID.
+  }
+}
+```
+
+This is a read-flow example, not a complete SDK implementation. In production, use typed ABIs, bounded parallel reads, incremental rendering and explicit incomplete/error states. A wallet and a managed Safe are different owners; the caller must first discover or know the managed Safe address. Deterministic address lookup alone is not complete Safe enumeration; managed-account recovery remains an SDK/product integration requirement.
+
+### Provider balances and FIFO claims
+
+`YieldLens.provider(market, lower, owner)` exposes `account`, `principalX36`, `fundedYieldX36`, `eligibleYieldX36`, `age`, `availablePrincipalX36`, `workingPrincipalX36` and `cellHasDueMaturities`. Principal excludes pending/funded Exit. Available and Active Working use separate X36 proportional floors matching Core burn arithmetic; `principalX36` is their sum. `previewExitPrincipal(market, lower, owner, shares)` returns `(available, working)` X36 buckets for the selected burn at the materialized state. It is not a full Exit execution preview or validation of the timestamp, minimum-share or minimum-payout guards; simulate actual `exit` for post-sync effects.
+
+`YieldLens.materializedExit(ticketId)` returns the original ticket, `fundedThrough`, incremental `assetPrincipalX36` and `quotePrincipalX36`, `newVestedYieldX36`, `newForfeitedYieldX36`, and a due-maturity flag. Decode a wide coordinate as `(hi << 256n) + lo`. For one provider account, combine all ticket pages and the provider view at the same block:
+
+- Pending principal (original Asset direction): sum `ticket.end - fundedThrough` using wide decoded coordinates.
+- Funded principal: start with `account.principal` once; add each unprocessed `assetPrincipalX36` to the ticket's Asset direction and `quotePrincipalX36` to the opposite token.
+- Funded/eligible provider Yield: start with the corresponding provider view totals (which include pooled vested credit); add `newVestedYieldX36` to both totals in the ticket's Asset denomination. Do not treat `newForfeitedYieldX36` as payable Yield.
+- `ticket.processed` is already crystallized FIFO funding, **not cash withdrawn**. Do not count it a second time or hide a fully processed ticket's remaining pooled credits.
+
+Use bigint and sum applicable X36 credit types before the whole-token payout floor. Materialized balances may differ from actual post-sync execution; simulate the selected claims. An account with zero shares can still hold pending or funded rights. Only filter resolved records after examining authoritative account balances and ticket state. Fractional residuals remain backed even if current whole-unit payout is zero.
+
+`exit(market, lower, shares, minImmediateX36, deadline)` burns selected shares, credits Available immediately and returns up to two pending ticket IDs. Zero denotes no ticket for that direction. `withdraw(market, lower, owner, tickets, recipient, tokenMask, minimum)` and `collect(market, lower, tickets, active, principal, recipient, tokenMask, minimum)` process only selected local tickets, then debit eligible pooled credits. Empty ticket lists can claim previously credited balances. Select bounded batches of IDs and token mask; never require all historical tickets or earlier owners to be processed. An ordinary Withdraw does not reset Active Yield vesting. A Collect selecting Active Yield can reset the shared timestamp; Exit first when combining with an early Active Collect.
+
+### Repayment estimates and admission
+
+For an exact Repay estimate, read `orderState(id)` and outstanding `orderLegs(id, offset, count)` from its cursor, at a common block. Use the actual selected positive Asset amount. For each touched leg and repaid amount `x`, `quoteReleased = leg.quote*x/leg.asset` (integer floor), `exposure = leg.exposure+x*max(1, blockTimestamp-order.start)`, and `grossYield = ceil(leg.fullYield*exposure/(leg.initialAsset*604800))-leg.charged`. Sum gross Yield and released Quote over the touched prefix, not every historical leg. Reject expiry; a full repayment uses remainingAsset. This is an SDK calculation, not a dedicated Lens Repay selector. Simulate the intended actual Repay or Renew, re-quote after changes and split actions by actual gas. Per-action Yield fee rounding differs from cumulative per-leg gross billing.
+
+Lens admission previews separately check the numeric headroom. Compute `used=liabilityX36+2*workingX36`, `cap=10^30*10^36`; check `used<=cap` and `rawIncrease<=(cap-used)/10^36` before scaling. Rent checks gross Asset and gross Quote increases in their respective tokens; Swap checks net opposite Quote increase. This avoids overflow on extreme hypothetical Quote. A passing estimate is not execution approval; due maturity can make admission Unknown.
 
 ### Flash integration
 
@@ -156,6 +266,8 @@ npm run test:gas
 npm run size
 npm run abi:export
 ```
+
+The targeted discovery/preview regression suite is `test/Discovery.ts`; `test/Gas.ts` measures execution and discovery costs. Run a fresh production build, full tests and size checks, including the linked YieldEngine, before release. Compiled artifacts or a prior run are not evidence of fresh test success.
 
 ## Deterministic deployment
 

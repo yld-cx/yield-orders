@@ -133,6 +133,7 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
         if (result.asset == 0 || result.asset < limits.minAsset || (!limits.partialFill && result.asset != amount)) {
             revert InsufficientLiquidity();
         }
+        state.rentIds[msg.sender].push(id);
     }
 
     function emitOpening(uint256 id, Order storage order, TradeResult memory result) private {
@@ -421,6 +422,44 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
         return requireMarket(market).cells[PriceGrid.cellAt(lower)].ownership.providers[owner];
     }
 
+    /// @notice Insertion-order owner references, including accounts with zero shares.
+    function getProvidePositions(
+        address owner,
+        uint256 offset,
+        uint256 limit
+    ) external view returns (ProviderRef[] memory page) {
+        ProviderRef[] storage refs = state.provideRefs[owner];
+        uint256 count = pageLength(refs.length, offset, limit);
+        page = new ProviderRef[](count);
+        for (uint256 i; i < count; ++i) page[i] = refs[offset + i];
+    }
+
+    /// @notice Insertion-order Rent IDs, including resolved and expired orders.
+    function getRentPositions(address owner, uint256 offset, uint256 limit) external view returns (uint256[] memory) {
+        return idPage(state.rentIds[owner], offset, limit);
+    }
+
+    /// @notice Insertion-order FIFO tickets for both directions of one Provide account.
+    function getExitTickets(
+        address owner,
+        bytes32 market,
+        int24 lower,
+        uint256 offset,
+        uint256 limit
+    ) external view returns (uint256[] memory) {
+        return idPage(state.markets[market].cells[PriceGrid.cellAt(lower)].exitTicketIds[owner], offset, limit);
+    }
+
+    function idPage(uint256[] storage ids, uint256 offset, uint256 limit) private view returns (uint256[] memory page) {
+        uint256 count = pageLength(ids.length, offset, limit);
+        page = new uint256[](count);
+        for (uint256 i; i < count; ++i) page[i] = ids[offset + i];
+    }
+
+    function pageLength(uint256 length, uint256 offset, uint256 limit) private pure returns (uint256) {
+        return offset < length ? Math.min(limit, length - offset) : 0;
+    }
+
     function tokenWorkingX36(address token) external view returns (uint256) {
         return state.workingByToken[token];
     }
@@ -447,8 +486,7 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
 
     function orderLegs(uint256 id, uint256 offset, uint256 count) external view returns (Leg[] memory legs) {
         Order storage order = state.orders[id];
-        uint256 length = order.legs.length;
-        count = offset < length ? Math.min(count, length - offset) : 0;
+        count = pageLength(order.legs.length, offset, count);
         legs = new Leg[](count);
         for (uint256 i; i < count; ++i) legs[i] = order.legs[offset + i];
     }

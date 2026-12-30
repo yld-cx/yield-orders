@@ -272,6 +272,8 @@ describe("YieldFlash with official Safe v1.5.0 artifacts", () => {
       );
       const range = await f.core.read.providerState([f.market, 0, predicted]);
       assert.equal(range.shares, 12n * 10n ** 18n);
+      assert.deepEqual(await f.core.read.getProvidePositions([predicted, 0n, 1n]), [{ market: f.market, lower: 0 }]);
+      assert.deepEqual(await f.core.read.getProvidePositions([f.owner.account.address, 0n, 1n]), []);
       await ownerCall(
         f.core.address,
         encodeFunctionData({
@@ -354,6 +356,8 @@ describe("YieldFlash with official Safe v1.5.0 artifacts", () => {
       const order = await f.core.read.orderState([1n]);
       assert.equal(getAddress(order.owner), getAddress(predicted));
       assert.equal(order.live, true);
+      assert.deepEqual(await f.core.read.getRentPositions([predicted, 0n, 1n]), [1n]);
+      assert.deepEqual(await f.core.read.getRentPositions([f.owner.account.address, 0n, 1n]), []);
       assert.equal(await f.token1.read.balanceOf([predicted]), 13_000n - order.remainingQuote - 1n);
 
       await measured("Multiply-equivalent close", {

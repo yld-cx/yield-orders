@@ -106,6 +106,7 @@ describe("Yield Orders v0.7", () => {
     const limits = rentLimits(1100);
     const preview = await f.lens.read.previewMaterializedRent([f.market, 0, 102_000n, limits]);
     assert.equal(preview.inspectedCellsHaveDueMaturities, true);
+    assert.equal(preview.admission, 0);
     const before = await f.lens.read.cell([f.market, 900]);
     assert.deepEqual(before.materialized.available, (await f.core.read.cellState([f.market, 900])).available);
     assert.ok(before.projectedAvailable[1] > before.materialized.available[1]);

@@ -4,6 +4,56 @@ import { describe, it } from "node:test";
 import { deadlines, exactOutput, fixture, rentLimits, SHARE, U } from "./fixture.js";
 
 describe("Settlement gas paths", () => {
+  it("measures repeated Provide and Exit with zero, one and two tickets", async () => {
+    const f = await fixture();
+    const alice = f.alice.account;
+    const renter = f.renter.account;
+    const measure = async (label: string, hash: Promise<Hash>) => {
+      const { gasUsed } = await f.publicClient.waitForTransactionReceipt({ hash: await hash });
+      if (process.env.YLD_REPORT_GAS) console.log(`${label}: ${gasUsed} gas`);
+    };
+    for (const width of [1, 4]) {
+      const args = [
+        f.market,
+        2500 + width * 1000,
+        Array.from({ length: width }, () => ({
+          amount0: 1000n,
+          amount1: 0n,
+          minShares: [1n, 0n] as const,
+        })),
+        deadlines,
+      ] as const;
+      const provide = () => f.core.write.provide(args, { account: alice });
+      await measure(`First Provide, ${width} cell(s)`, provide());
+      await measure(`Repeated Provide, ${width} cell(s)`, provide());
+    }
+
+    await f.provide(f.owner.account, -100, 1n);
+    await f.core.write.swap([f.market, 0, 1n, exactOutput(), deadlines], { account: renter });
+    await f.provide(alice, 900, 1000n, 1000n);
+    await f.provide(alice, 1000, 1000n, 1000n);
+    await measure(
+      "Rent one fresh leg",
+      f.core.write.rent([f.market, 0, 1000n, rentLimits(1000), deadlines], { account: renter }),
+    );
+    await f.core.write.rent([f.market, 0, 1000n, rentLimits(1100), deadlines], { account: renter });
+    await f.provide(f.owner.account, 1900, 1n);
+    await f.core.write.swap([f.market, 0, 1n, exactOutput(), deadlines], { account: renter });
+    await f.core.write.rent([f.market, 1, 1000n, rentLimits(900), deadlines], { account: renter });
+    for (const [lower, count] of [
+      [3500, 0],
+      [1000, 1],
+      [900, 2],
+    ]) {
+      const { shares } = await f.core.read.providerState([f.market, lower, alice.address]);
+      const args = [f.market, lower, shares, [0n, 0n], deadlines] as const;
+      const { result } = await f.core.simulate.exit(args, { account: alice.address });
+      assert.equal(result.filter((id) => id !== 0n).length, count);
+      await measure(`Exit with ${count} ticket(s)`, f.core.write.exit(args, { account: alice }));
+    }
+    await f.backing();
+  });
+
   it("measures Ranges through 64 cells, four fresh Rent legs and deadline sync", async () => {
     const f = await fixture();
     await f.seedRef();

@@ -748,6 +748,45 @@
         "type": "bytes32"
       },
       {
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "internalType": "address",
+        "name": "owner",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "shares",
+        "type": "uint256"
+      }
+    ],
+    "name": "previewExitPrincipal",
+    "outputs": [
+      {
+        "internalType": "uint256[2]",
+        "name": "available",
+        "type": "uint256[2]"
+      },
+      {
+        "internalType": "uint256[2]",
+        "name": "working",
+        "type": "uint256[2]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "id",
+        "type": "bytes32"
+      },
+      {
         "internalType": "uint8",
         "name": "dir",
         "type": "uint8"
@@ -1133,6 +1172,21 @@
             "internalType": "uint256",
             "name": "age",
             "type": "uint256"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "availablePrincipalX36",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "workingPrincipalX36",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "bool",
+            "name": "cellHasDueMaturities",
+            "type": "bool"
           }
         ],
         "internalType": "struct YieldLens.ProviderView",
@@ -1329,6 +1383,21 @@
             "internalType": "uint256",
             "name": "age",
             "type": "uint256"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "availablePrincipalX36",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "workingPrincipalX36",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "bool",
+            "name": "cellHasDueMaturities",
+            "type": "bool"
           }
         ],
         "internalType": "struct YieldLens.ProviderView[]",
