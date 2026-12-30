@@ -292,8 +292,8 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
     }
 
     function fund(address token, address to, uint256 amount) external nonReentrant {
-        if (token == address(0) || to == address(0) || amount == 0) revert InvalidInput();
-        IERC20(token).safeTransferFrom(msg.sender, to, amount);
+        if (token == address(0) || to == address(0) || to == msg.sender || amount == 0) revert InvalidInput();
+        transferExact(token, msg.sender, to, amount);
         if (to == address(this)) checkBacking(token);
     }
 
@@ -447,7 +447,7 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
         uint256 offset,
         uint256 limit
     ) external view returns (uint256[] memory) {
-        return idPage(state.markets[market].cells[PriceGrid.cellAt(lower)].exitTicketIds[owner], offset, limit);
+        return idPage(requireMarket(market).cells[PriceGrid.cellAt(lower)].exitTicketIds[owner], offset, limit);
     }
 
     function idPage(uint256[] storage ids, uint256 offset, uint256 limit) private view returns (uint256[] memory page) {

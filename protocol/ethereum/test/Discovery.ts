@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { encodeFunctionData, parseEventLogs } from "viem";
+import { encodeFunctionData, parseEventLogs, zeroHash } from "viem";
 import { deadlines, exactOutput, fixture, marketId, rentLimits, SHARE, U } from "./fixture.js";
 
 it("enumerates only successful owner-cell mints in stable, bounded pages", async () => {
@@ -62,6 +62,8 @@ it("enumerates only successful owner-cell mints in stable, bounded pages", async
     { market: f.market, lower: 0 },
   ]);
   await assert.rejects(f.core.read.getExitTickets([alice.address, f.market, 1, 0n, 0n]));
+  await assert.rejects(f.core.read.getExitTickets([alice.address, zeroHash, 0, 0n, deadlines]), /InvalidInput/);
+  await assert.rejects(f.core.read.getExitTickets([alice.address, zeroHash, 0, deadlines, 0n]), /InvalidInput/);
   await f.backing();
 });
 
