@@ -6,6 +6,7 @@ import {IYieldEvents} from "../interfaces/IYieldEvents.sol";
 import {PriceGrid} from "./PriceGrid.sol";
 import {TimeGrid} from "./TimeGrid.sol";
 import {ProductSum, Ticket} from "./ProductSum.sol";
+import {FillBuffer} from "./FillBuffer.sol";
 import {YieldMath} from "./YieldMath.sol";
 import "../Constants.sol";
 import "../interfaces/YieldTypes.sol";
@@ -70,7 +71,7 @@ library YieldEngine {
         Market storage m = requireMarket(s, market);
         uint16 first = PriceGrid.cellAt(lower);
         uint256 length = allocations.length;
-        if (length == 0 || length > MAX_RANGE_CELLS || first + length > CELL_COUNT) revert InvalidInput();
+        if (length == 0 || length > CELL_COUNT - first) revert InvalidInput();
         for (uint256 i; i < length; ++i) {
             uint256[2] memory deposit = allocateCell(s, owner, market, first + uint16(i), allocations[i]);
             raw[0] += deposit[0];
@@ -192,7 +193,6 @@ library YieldEngine {
         bool principal
     ) public returns (uint256[2] memory) {
         if (tokenMask == 0 || tokenMask > 3) revert InvalidInput();
-        if (tickets.length > MAX_CLAIM_TICKETS) revert LimitExceeded();
         syncCell(s, market, id);
         Market storage m = s.markets[market];
         (uint256[2] memory raw, uint256[2] memory forfeited) = ProductSum.claim(
@@ -214,11 +214,11 @@ library YieldEngine {
         SwapLimits calldata limits
     ) public returns (TradeResult memory result) {
         Market storage m = requireMarket(s, market);
-        result.fills = new Fill[](MAX_FILLS);
+        result.fills = new Fill[](1);
         uint16 cursor = dir == 0 ? 0 : CELL_COUNT - 1;
         uint256 count;
         uint256 budget = limits.exactOutput ? limits.maxQuote : Math.min(amount, limits.maxQuote);
-        while (count < MAX_FILLS && result.quote < budget && (!limits.exactOutput || result.asset < amount)) {
+        while (result.quote < budget && (!limits.exactOutput || result.asset < amount)) {
             (bool found, uint16 id) = PriceGrid.next(m.book, dir, cursor, dir == 0);
             if (!found) break;
             int24 tick = PriceGrid.boundary(id, dir);
@@ -241,15 +241,17 @@ library YieldEngine {
             moveAvailable(m, id, 1 - dir, int256(proceeds));
             s.liability[m.data.tokens[dir]] -= asset;
             s.liability[m.data.tokens[1 - dir]] += proceeds;
-            m.data.refTick = tick;
+            if (!m.data.refInitialized || YieldMath.distance(m.data.refTick, tick, dir) > 0) {
+                m.data.refTick = tick;
+                m.data.refInitialized = true;
+            }
             result.asset += net;
             result.quote += quote;
-            result.fills[count++] = Fill(id, net, quote, 0);
-            if (size != depth || (dir == 1 && id == 0)) break;
+            result.fills = FillBuffer.append(result.fills, count++, Fill(id, net, quote, 0));
+            if (size != depth || (dir == 0 ? id == CELL_COUNT - 1 : id == 0)) break;
             cursor = dir == 0 ? id + 1 : id - 1;
         }
-        shorten(result.fills, count);
-        m.data.refInitialized = true;
+        FillBuffer.finish(result.fills, count);
         checkAdmission(s, m.data.tokens[1 - dir]);
     }
 
@@ -285,6 +287,8 @@ library YieldEngine {
         s.liability[quoteToken] += result.quote * UNIT;
         checkAdmission(s, assetToken);
         checkAdmission(s, quoteToken);
+        order.remainingAsset = uint128(result.asset);
+        order.remainingQuote = uint128(result.quote);
     }
 
     function openLeg(
@@ -330,34 +334,54 @@ library YieldEngine {
         uint256 maxYield
     ) public returns (Payment memory total) {
         if (amount == 0 || block.timestamp >= order.end) revert InvalidInput();
-        YieldMath.LegPayment[MAX_RENT_LEGS] memory payments;
-        (total, payments) = YieldMath.repaymentPlan(order.legs, amount, maxYield, block.timestamp - order.start);
-        Market storage m = s.markets[order.market];
-        for (uint256 i; i < order.legs.length; ++i) {
-            YieldMath.LegPayment memory payment = payments[i];
-            if (payment.asset == 0) continue;
+        if (amount > order.remainingAsset) revert LimitExceeded();
+        uint256 elapsed = YieldMath.billableSeconds(block.timestamp - order.start);
+        uint256 cursor = order.cursor;
+        uint256 remaining = amount;
+        // First pass determines the action-level fee over only the touched prefix.
+        for (uint256 i = cursor; remaining != 0; ++i) {
             Leg storage leg = order.legs[i];
-            leg.exposure = payment.exposure;
-            leg.charged = payment.charged;
-            leg.asset -= payment.asset;
-            leg.quote -= payment.quote;
+            uint256 asset = Math.min(leg.asset, remaining);
+            (, , uint256 charged) = YieldMath.repayment(leg, asset, elapsed);
+            total.yieldAmount += charged - leg.charged;
+            remaining -= asset;
+        }
+        if (total.yieldAmount > maxYield) revert LimitExceeded();
+        uint256 actionFee = YieldMath.fee(total.yieldAmount, YIELD_FEE_BPS);
+        uint256 yieldPrefix;
+        uint256 feePrefix;
+        remaining = amount;
+        while (remaining != 0) {
+            Leg storage leg = order.legs[cursor];
+            uint256 asset = Math.min(leg.asset, remaining);
+            (uint256 quote, uint256 exposure, uint256 charged) = YieldMath.repayment(leg, asset, elapsed);
+            uint256 gross = charged - leg.charged;
+            yieldPrefix += gross;
+            uint256 cumulativeFee = actionFee == 0 ? 0 : Math.mulDiv(actionFee, yieldPrefix, total.yieldAmount);
+            uint256 net = gross - (cumulativeFee - feePrefix);
+            feePrefix = cumulativeFee;
+
             syncCell(s, order.market, leg.cell);
             TimeGrid.point(
-                m.cells[leg.cell].sides[order.direction].maturities,
+                s.markets[order.market].cells[leg.cell].sides[order.direction].maturities,
                 order.end,
-                payment.asset,
-                payment.quote,
+                asset,
+                quote,
                 false
             );
-            settle(
-                s,
-                order.market,
-                leg.cell,
-                order.direction,
-                Payment(payment.asset, payment.quote, payment.yieldNet),
-                false
-            );
+            settle(s, order.market, leg.cell, order.direction, Payment(asset, quote, net), false);
+            leg.exposure = uint128(exposure);
+            leg.charged = uint128(charged);
+            leg.asset -= uint128(asset);
+            leg.quote -= uint128(quote);
+            if (leg.asset == 0) ++cursor;
+            remaining -= asset;
+            total.quote += quote;
         }
+        order.cursor = uint16(cursor);
+        order.remainingAsset -= uint128(amount);
+        order.remainingQuote -= uint128(total.quote);
+        total.asset = amount;
     }
 
     function settle(
@@ -436,9 +460,9 @@ library YieldEngine {
         if (YieldMath.distance(refTick, limits.target, dir) <= 0) revert InvalidInput();
         int24 start = YieldMath.rentStart(dir, limits);
         if (YieldMath.distance(refTick, start, dir) <= 0) revert InvalidInput();
-        result.fills = new Fill[](MAX_RENT_LEGS);
+        result.fills = new Fill[](1);
         Search memory search = Search(PriceGrid.cellAt(dir == 0 ? start - PRICE_GRID : start), 0, 0);
-        while (search.inspected < MAX_CANDIDATES && search.count < MAX_RENT_LEGS && result.asset < amount) {
+        while (result.asset < amount) {
             (bool found, uint16 id) = PriceGrid.next(book, dir, search.cursor, dir == 1);
             if (!found) break;
             int24 tick = PriceGrid.boundary(id, dir);
@@ -453,13 +477,13 @@ library YieldEngine {
             if (asset != 0) {
                 uint256 quote = YieldMath.quoteAt(tick, dir, asset);
                 if (quote > MAX_ACCOUNTING_AMOUNT) revert LimitExceeded();
-                result.fills[search.count++] = Fill(id, asset, quote, 0);
+                result.fills = FillBuffer.append(result.fills, search.count++, Fill(id, asset, quote, 0));
                 result.asset += asset;
             }
-            if (dir == 0 && id == 0) break;
+            if (dir == 0 ? id == 0 : id == CELL_COUNT - 1) break;
             search.cursor = dir == 0 ? id - 1 : id + 1;
         }
-        shorten(result.fills, search.count);
+        FillBuffer.finish(result.fills, search.count);
         emit IYieldEvents.RentTraversal(market, dir, search.inspected, search.count);
     }
 
@@ -478,11 +502,5 @@ library YieldEngine {
         working = activeWorking(side);
         (bool found, uint16 current) = PriceGrid.next(book, dir, cursor, ascending);
         if (!found || id != current) revert InvalidState();
-    }
-
-    function shorten(Fill[] memory fills, uint256 count) private pure {
-        assembly ("memory-safe") {
-            mstore(fills, count)
-        }
     }
 }

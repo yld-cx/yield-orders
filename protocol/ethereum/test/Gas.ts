@@ -3,11 +3,11 @@ import { encodeFunctionData, parseEventLogs, type Hash } from "viem";
 import { describe, it } from "node:test";
 import { deadlines, exactOutput, fixture, rentLimits, SHARE, U } from "./fixture.js";
 
-describe("Bounded gas paths", () => {
-  it("measures Ranges through 16 cells, four fresh Rent legs and deadline sync", async () => {
+describe("Settlement gas paths", () => {
+  it("measures Ranges through 64 cells, four fresh Rent legs and deadline sync", async () => {
     const f = await fixture();
     await f.seedRef();
-    for (const width of [1, 4, 8, 16]) {
+    for (const width of [1, 4, 8, 16, 64]) {
       const tx = await f.core.write.provide(
         [
           f.market,
@@ -23,7 +23,7 @@ describe("Bounded gas paths", () => {
       );
       const { gasUsed } = await f.publicClient.waitForTransactionReceipt({ hash: tx });
       if (process.env.YLD_REPORT_GAS) console.log(`Provide ${width} cell(s): ${gasUsed} gas`);
-      assert.ok(gasUsed < 5_000_000n);
+      assert.ok(gasUsed < 16_000_000n);
     }
     const tx = await f.core.write.rent([f.market, 0, 350_000n, rentLimits(17_700), deadlines], {
       account: f.renter.account,
@@ -31,8 +31,8 @@ describe("Bounded gas paths", () => {
     const { gasUsed } = await f.publicClient.waitForTransactionReceipt({ hash: tx });
     if (process.env.YLD_REPORT_GAS) console.log(`Rent four cells: ${gasUsed} gas`);
     assert.ok(gasUsed < 5_000_000n);
-    const [order] = await f.core.read.orderState([1n]);
-    assert.equal(order.legs.length, 4);
+    const order = await f.core.read.orderState([1n]);
+    assert.equal(order.legCount, 4n);
     await f.networkHelpers.time.increaseTo(order.end);
     const sync = await f.core.write.sync([f.market, 17_600]);
     const receipt = await f.publicClient.waitForTransactionReceipt({ hash: sync });
@@ -75,7 +75,7 @@ describe("Bounded gas paths", () => {
     if (process.env.YLD_REPORT_GAS) console.log(`Rent, 12 inspected / 9 skipped / 3 fills: ${receipt.gasUsed} gas`);
     await f.backing();
   });
-  it("measures maximum Swap fills, partial and full Repay, Renew, Exit and selected claims", async () => {
+  it("measures multi-cell Swap, partial and full Repay, Renew, Exit and selected claims", async () => {
     const f = await fixture();
     const measure = async (label: string, hash: Promise<Hash>) => {
       const receipt = await f.publicClient.waitForTransactionReceipt({ hash: await hash });
@@ -95,9 +95,9 @@ describe("Bounded gas paths", () => {
     await f.provide(f.bob.account, 1700, 10_000n);
     await measure(
       "Renew into a different cell",
-      f.core.write.renew([1n, rentLimits(1800), 200n, 1000n, deadlines], { account: f.renter.account }),
+      f.core.write.renew([1n, 6000n, rentLimits(1800), 200n, 1000n, deadlines], { account: f.renter.account }),
     );
-    await measure("Full Repay", f.core.write.repay([1n, 6000n, 1000n, deadlines], { account: f.renter.account }));
+    await measure("Full Repay", f.core.write.repay([2n, 6000n, 1000n, deadlines], { account: f.renter.account }));
 
     await f.provide(f.alice.account, 1100, 10_000n, 10_000n);
     const [alice, bob] = [f.alice.account, f.bob.account];
@@ -127,7 +127,7 @@ describe("Bounded gas paths", () => {
     await f.provide(f.alice.account, 900, 800n);
     await f.provide(f.bob.account, 900, 2700n);
     await f.core.write.rent([f.market, 0, 3500n, rentLimits(1000), deadlines], { account: f.renter.account });
-    const [order] = await f.core.read.orderState([1n]);
+    const order = await f.core.read.orderState([1n]);
     await f.core.write.exit([f.market, 900, 800n * SHARE, [0n, 0n], deadlines], { account: f.alice.account });
     await f.core.write.exit([f.market, 900, 2700n * SHARE, [0n, 0n], deadlines], { account: f.bob.account });
     const repay = encodeFunctionData({ abi: f.core.abi, functionName: "repay", args: [1n, 1n, 10n, deadlines] });

@@ -31,8 +31,27 @@ struct Order {
     uint64 start;
     uint64 end;
     uint8 direction;
+    // A Rent visits each cell at most once (CELL_COUNT fits in uint16).
+    uint16 cursor;
     bytes32 market;
+    // Each admitted order aggregate is at most 1e30 raw units.
+    uint128 remainingAsset;
+    uint128 remainingQuote;
     Leg[] legs;
+}
+
+struct OrderState {
+    address owner;
+    uint64 start;
+    uint64 end;
+    uint8 direction;
+    bytes32 market;
+    uint16 cursor;
+    uint256 legCount;
+    uint128 remainingAsset;
+    uint128 remainingQuote;
+    bool live;
+    uint128 redeemableQuote;
 }
 
 struct PriceLimits {

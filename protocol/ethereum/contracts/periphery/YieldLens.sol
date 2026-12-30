@@ -5,12 +5,13 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {YieldOrders} from "../YieldOrders.sol";
 import {Uint512} from "../libraries/Uint512.sol";
 import {PriceGrid} from "../libraries/PriceGrid.sol";
+import {FillBuffer} from "../libraries/FillBuffer.sol";
 import {YieldMath} from "../libraries/YieldMath.sol";
 import {ProductSum, Provider, Ticket, Funding} from "../libraries/ProductSum.sol";
 import "../Constants.sol";
 import "../interfaces/YieldTypes.sol";
 
-/// @notice Bounded views over the materialized book. Pending maturities are reported separately.
+/// @notice Views over the materialized book. Pending maturities are reported separately.
 contract YieldLens {
     using Uint512 for Uint512.Value;
 
@@ -39,17 +40,25 @@ contract YieldLens {
         bool cellHasDueMaturities;
     }
 
+    enum Admission {
+        Unknown,
+        Pass,
+        Fail
+    }
+
     struct RentPreview {
         TradeResult result;
         int24 refTick;
         uint256 inspected;
         bool meetsLimits;
+        Admission admission;
         bool inspectedCellsHaveDueMaturities;
     }
 
     struct SwapPreview {
         TradeResult result;
         bool meetsLimits;
+        Admission admission;
         bool inspectedCellsHaveDueMaturities;
     }
 
@@ -103,7 +112,7 @@ contract YieldLens {
         address owner
     ) external view returns (CellView[] memory cells, ProviderView[] memory providers) {
         uint16 first = PriceGrid.cellAt(lower);
-        if (count == 0 || count > MAX_RANGE_CELLS || first + count > CELL_COUNT) revert InvalidInput();
+        if (count == 0 || count > CELL_COUNT - first) revert InvalidInput();
         MarketData memory data = CORE.marketState(id);
         cells = new CellView[](count);
         providers = new ProviderView[](count);
@@ -120,18 +129,23 @@ contract YieldLens {
         int24 fromLower,
         bool ascending,
         uint256 count
-    ) external view returns (CellView[] memory cells) {
-        if (dir > 1 || count > MAX_CANDIDATES) revert InvalidInput();
+    ) external view returns (CellView[] memory cells, bool hasMore, int24 nextLower) {
+        if (dir > 1) revert InvalidInput();
+        uint16 first = PriceGrid.cellAt(fromLower);
         MarketData memory data = CORE.marketState(id);
-        cells = new CellView[](count);
+        cells = new CellView[](Math.min(count, ascending ? CELL_COUNT - first : uint256(first) + 1));
         uint256 foundCount;
         int24 cursor = fromLower;
-        while (foundCount < count) {
+        while (cursor >= MIN_BOUNDARY && cursor < MAX_BOUNDARY) {
             (bool found, int24 lower) = CORE.nextAvailable(id, dir, cursor, ascending);
             if (!found) break;
+            if (foundCount == cells.length) {
+                hasMore = true;
+                nextLower = lower;
+                break;
+            }
             cells[foundCount++] = cellView(id, lower, data);
             cursor = ascending ? lower + PRICE_GRID : lower - PRICE_GRID;
-            if (cursor < MIN_BOUNDARY || cursor >= MAX_BOUNDARY) break;
         }
         assembly ("memory-safe") {
             mstore(cells, foundCount)
@@ -180,16 +194,18 @@ contract YieldLens {
         value.cellHasDueMaturities = c.dueAsset[0] != 0 || c.dueAsset[1] != 0;
     }
 
-    function order(uint256 id) external view returns (Order memory data, bool live, uint256 accruedToRepayAll) {
-        (data, live) = CORE.orderState(id);
-        if (!live) return (data, false, 0);
-        uint256 elapsed = YieldMath.billableSeconds(block.timestamp - data.start);
-        for (uint256 i; i < data.legs.length; ++i) {
-            Leg memory leg = data.legs[i];
-            if (leg.asset == 0) continue;
-            uint256 exposure = uint256(leg.exposure) + uint256(leg.asset) * elapsed;
-            accruedToRepayAll += YieldMath.accruedYield(leg.fullYield, exposure, leg.initialAsset) - leg.charged;
-        }
+    function order(uint256 id) external view returns (OrderState memory) {
+        return CORE.orderState(id);
+    }
+
+    function orderLegs(uint256 id, uint256 offset, uint256 count) external view returns (Leg[] memory) {
+        return CORE.orderLegs(id, offset, count);
+    }
+
+    function admissionHeadroomX36(address token) external view returns (uint256) {
+        uint256 used = CORE.tokenLiabilityX36(token) + 2 * CORE.tokenWorkingX36(token);
+        uint256 cap = MAX_ACCOUNTING_AMOUNT * UNIT;
+        return used < cap ? cap - used : 0;
     }
 
     function fundingRecord(
@@ -211,12 +227,13 @@ contract YieldLens {
         YieldMath.validateSwap(dir, amount, limits);
 
         TradeResult memory result;
-        result.fills = new Fill[](MAX_FILLS);
+        result.fills = new Fill[](1);
         uint256 count;
         uint256 budget = limits.exactOutput ? limits.maxQuote : Math.min(amount, limits.maxQuote);
         int24 cursor = dir == 0 ? MIN_BOUNDARY : MAX_BOUNDARY - PRICE_GRID;
         bool outsideLimit;
-        while (count < MAX_FILLS && result.quote < budget && (!limits.exactOutput || result.asset < amount)) {
+        uint256 quoteLiabilityIncrease;
+        while (result.quote < budget && (!limits.exactOutput || result.asset < amount)) {
             (bool found, int24 lower) = CORE.nextAvailable(id, dir, cursor, dir == 0);
             if (!found) break;
             int24 tick = dir == 0 ? lower + PRICE_GRID : lower;
@@ -239,18 +256,23 @@ contract YieldLens {
             if (gross == 0) break;
             result.asset += net;
             result.quote += quote;
-            result.fills[count++] = Fill(PriceGrid.cellAt(lower), net, quote, 0);
+            quoteLiabilityIncrease += YieldMath.conversionNet(quote * UNIT, ACTIVE_FEE_BPS);
+            result.fills = FillBuffer.append(result.fills, count++, Fill(PriceGrid.cellAt(lower), net, quote, 0));
             if (gross != depth) break;
             cursor = dir == 0 ? lower + PRICE_GRID : lower - PRICE_GRID;
             if (cursor < MIN_BOUNDARY || cursor >= MAX_BOUNDARY) break;
         }
-        shorten(result.fills, count);
+        FillBuffer.finish(result.fills, count);
         preview.result = result;
         preview.meetsLimits =
             !outsideLimit &&
             result.asset != 0 &&
             result.asset >= limits.minAsset &&
             (limits.exactOutput ? result.asset == amount : limits.partialFill || result.quote == amount);
+        if (!preview.inspectedCellsHaveDueMaturities && result.asset != 0) {
+            address quoteToken = CORE.marketState(id).tokens[1 - dir];
+            preview.admission = admission(quoteToken, quoteLiabilityIncrease);
+        }
     }
 
     function previewMaterializedRent(
@@ -262,14 +284,19 @@ contract YieldLens {
         YieldMath.validateRent(dir, amount, limits);
         MarketData memory data = CORE.marketState(id);
         preview.refTick = data.refTick;
-        preview.result.fills = new Fill[](MAX_RENT_LEGS);
+        preview.result.fills = new Fill[](1);
         uint256 count;
         int24 start = YieldMath.rentStart(dir, limits);
         int24 cursor = dir == 0 ? start - PRICE_GRID : start;
-        if (data.refInitialized && YieldMath.distance(data.refTick, start, dir) > 0) {
+        if (
+            data.refInitialized &&
+            YieldMath.distance(data.refTick, start, dir) > 0 &&
+            cursor >= MIN_BOUNDARY &&
+            cursor < MAX_BOUNDARY
+        ) {
             uint256 working = data.activeWorking[dir];
             uint256 total = data.available[dir] + working;
-            while (preview.inspected < MAX_CANDIDATES && count < MAX_RENT_LEGS && preview.result.asset < amount) {
+            while (preview.result.asset < amount) {
                 (bool found, int24 lower) = CORE.nextAvailable(id, dir, cursor, dir == 1);
                 if (!found) break;
                 int24 tick = lower + (dir == 0 ? PRICE_GRID : int24(0));
@@ -285,7 +312,11 @@ contract YieldLens {
                     uint256 quote = YieldMath.quoteAt(tick, dir, asset);
                     uint256 fullYield = YieldMath.fullYield(working, total, asset, uint256(delta));
                     working += asset * UNIT;
-                    preview.result.fills[count++] = Fill(PriceGrid.cellAt(lower), asset, quote, fullYield);
+                    preview.result.fills = FillBuffer.append(
+                        preview.result.fills,
+                        count++,
+                        Fill(PriceGrid.cellAt(lower), asset, quote, fullYield)
+                    );
                     preview.result.asset += asset;
                     preview.result.quote += quote;
                     preview.result.yieldAmount += fullYield;
@@ -294,17 +325,23 @@ contract YieldLens {
                 if (cursor < MIN_BOUNDARY || cursor >= MAX_BOUNDARY) break;
             }
         }
-        shorten(preview.result.fills, count);
+        FillBuffer.finish(preview.result.fills, count);
         preview.meetsLimits =
             preview.result.asset != 0 &&
             preview.result.asset >= limits.minAsset &&
             (limits.partialFill || preview.result.asset == amount) &&
             preview.result.quote <= limits.maxQuote &&
             preview.result.yieldAmount <= limits.maxYield;
-    }
-    function shorten(Fill[] memory fills, uint256 count) private pure {
-        assembly ("memory-safe") {
-            mstore(fills, count)
+        if (!preview.inspectedCellsHaveDueMaturities && preview.result.asset != 0) {
+            bool fits =
+                admission(data.tokens[dir], preview.result.asset * UNIT) == Admission.Pass &&
+                    admission(data.tokens[1 - dir], preview.result.quote * UNIT) == Admission.Pass;
+            preview.admission = fits ? Admission.Pass : Admission.Fail;
         }
+    }
+
+    function admission(address token, uint256 increase) private view returns (Admission) {
+        uint256 used = CORE.tokenLiabilityX36(token) + 2 * CORE.tokenWorkingX36(token);
+        return used + increase <= MAX_ACCOUNTING_AMOUNT * UNIT ? Admission.Pass : Admission.Fail;
     }
 }

@@ -5,7 +5,7 @@ import { encodeAbiParameters, getAddress, keccak256, maxUint256, type Address } 
 export const U = 10n ** 36n;
 export const SHARE = 10n ** 18n;
 export const TERM = 604800n;
-export const bounds = { minTick: -887200, maxTick: 887200 };
+export const bounds = { minTick: -690800, maxTick: 690800 };
 export const deadlines = maxUint256;
 export const rentLimits = (target: number, overrides = {}) => ({
   price: bounds,

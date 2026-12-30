@@ -4,15 +4,7 @@ pragma solidity ^0.8.38;
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Uint512} from "./Uint512.sol";
 import "../Constants.sol";
-import {
-    PriceLimits,
-    RentLimits,
-    SwapLimits,
-    InvalidInput,
-    Leg,
-    Payment,
-    LimitExceeded
-} from "../interfaces/YieldTypes.sol";
+import {PriceLimits, RentLimits, SwapLimits, InvalidInput, Leg, LimitExceeded} from "../interfaces/YieldTypes.sol";
 
 library YieldMath {
     using Uint512 for Uint512.Value;
@@ -29,7 +21,8 @@ library YieldMath {
     function priceAt(int24 tick) internal pure returns (Price memory) {
         if (tick == 0) return Price(Q240, 240);
         uint24 magnitude = uint24(tick > 0 ? tick : -tick);
-        if (magnitude > uint24(MAX_BOUNDARY)) revert InvalidInput();
+        // Internal arithmetic envelope also covers proofs beyond the supported cell domain.
+        if (magnitude > 887200) revert InvalidInput();
         uint256 mantissa = Q240;
         uint256 exponent;
         for (uint256 i; magnitude != 0; ++i) {
@@ -120,53 +113,14 @@ library YieldMath {
         return (gross, swapNet(gross), convertUp(price, gross).narrow());
     }
 
-    struct LegPayment {
-        uint128 asset;
-        uint128 quote;
-        uint128 yieldNet;
-        uint128 exposure;
-        uint128 charged;
-    }
-
-    function repaymentPlan(
-        Leg[] memory legs,
-        uint256 amount,
-        uint256 maxYield,
+    function repayment(
+        Leg memory leg,
+        uint256 asset,
         uint256 elapsed
-    ) internal pure returns (Payment memory total, LegPayment[MAX_RENT_LEGS] memory payments) {
-        uint256 remaining = amount;
-        uint256 secondsUsed = billableSeconds(elapsed);
-        for (uint256 i; i < legs.length && remaining != 0; ++i) {
-            Leg memory leg = legs[i];
-            uint256 asset = Math.min(leg.asset, remaining);
-            if (asset == 0) continue;
-            uint256 quote = Math.mulDiv(leg.quote, asset, leg.asset);
-            uint256 exposure = uint256(leg.exposure) + asset * secondsUsed;
-            uint256 charged = accruedYield(leg.fullYield, exposure, leg.initialAsset);
-            uint256 grossYield = charged - leg.charged;
-            payments[i] = LegPayment(
-                uint128(asset),
-                uint128(quote),
-                uint128(grossYield),
-                uint128(exposure),
-                uint128(charged)
-            );
-            total.quote += quote;
-            total.yieldAmount += grossYield;
-            remaining -= asset;
-        }
-        if (remaining != 0 || total.yieldAmount > maxYield) revert LimitExceeded();
-        total.asset = amount;
-        uint256 actionFee = fee(total.yieldAmount, YIELD_FEE_BPS);
-        if (actionFee == 0) return (total, payments);
-        uint256 yieldPrefix;
-        uint256 feePrefix;
-        for (uint256 i; i < legs.length; ++i) {
-            yieldPrefix += payments[i].yieldNet;
-            uint256 cumulativeFee = Math.mulDiv(actionFee, yieldPrefix, total.yieldAmount);
-            payments[i].yieldNet -= uint128(cumulativeFee - feePrefix);
-            feePrefix = cumulativeFee;
-        }
+    ) internal pure returns (uint256 quote, uint256 exposure, uint256 charged) {
+        quote = Math.mulDiv(leg.quote, asset, leg.asset);
+        exposure = uint256(leg.exposure) + asset * elapsed;
+        charged = accruedYield(leg.fullYield, exposure, leg.initialAsset);
     }
 
     function fee(uint256 raw, uint256 rate) internal pure returns (uint256) {
@@ -185,13 +139,6 @@ library YieldMath {
         return net + (net - 1) / (BPS / SWAP_FEE_BPS - 1);
     }
 
-    // At the next aligned effective boundary, one raw Asset exceeds the Quote cap.
-    int24 private constant MAX_EXECUTABLE_TICK = 690800;
-
-    function executable(int24 tick, uint8 dir) internal pure returns (bool) {
-        return (dir == 0 ? tick : -tick) <= MAX_EXECUTABLE_TICK;
-    }
-
     function validBoundary(int24 tick) internal pure returns (bool) {
         return tick >= MIN_BOUNDARY && tick <= MAX_BOUNDARY && tick % PRICE_GRID == 0;
     }
@@ -208,7 +155,7 @@ library YieldMath {
         uint8 dir
     ) internal pure returns (uint256) {
         int256 delta = distance(refTick, tick, dir);
-        if (delta <= 0 || !executable(tick, dir)) return 0;
+        if (delta <= 0) return 0;
         uint256 fraction = Math.min(uint256(delta), DISTANCE_SCALE);
         uint256 limit = Math.mulDiv(available + activeWorking, fraction, DISTANCE_SCALE);
         return limit > activeWorking ? (limit - activeWorking) / UNIT : 0;

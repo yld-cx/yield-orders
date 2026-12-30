@@ -36,6 +36,25 @@
   {
     "inputs": [
       {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      }
+    ],
+    "name": "admissionHeadroomX36",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "bytes32",
         "name": "id",
         "type": "bytes32"
@@ -143,6 +162,16 @@
         "internalType": "struct YieldLens.CellView[]",
         "name": "cells",
         "type": "tuple[]"
+      },
+      {
+        "internalType": "bool",
+        "name": "hasMore",
+        "type": "bool"
+      },
+      {
+        "internalType": "int24",
+        "name": "nextLower",
+        "type": "int24"
       }
     ],
     "stateMutability": "view",
@@ -607,61 +636,105 @@
             "type": "bytes32"
           },
           {
-            "components": [
-              {
-                "internalType": "uint16",
-                "name": "cell",
-                "type": "uint16"
-              },
-              {
-                "internalType": "uint128",
-                "name": "initialAsset",
-                "type": "uint128"
-              },
-              {
-                "internalType": "uint128",
-                "name": "asset",
-                "type": "uint128"
-              },
-              {
-                "internalType": "uint128",
-                "name": "quote",
-                "type": "uint128"
-              },
-              {
-                "internalType": "uint128",
-                "name": "fullYield",
-                "type": "uint128"
-              },
-              {
-                "internalType": "uint128",
-                "name": "exposure",
-                "type": "uint128"
-              },
-              {
-                "internalType": "uint128",
-                "name": "charged",
-                "type": "uint128"
-              }
-            ],
-            "internalType": "struct Leg[]",
-            "name": "legs",
-            "type": "tuple[]"
+            "internalType": "uint16",
+            "name": "cursor",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint256",
+            "name": "legCount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint128",
+            "name": "remainingAsset",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "remainingQuote",
+            "type": "uint128"
+          },
+          {
+            "internalType": "bool",
+            "name": "live",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint128",
+            "name": "redeemableQuote",
+            "type": "uint128"
           }
         ],
-        "internalType": "struct Order",
-        "name": "data",
+        "internalType": "struct OrderState",
+        "name": "",
         "type": "tuple"
-      },
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
       {
-        "internalType": "bool",
-        "name": "live",
-        "type": "bool"
+        "internalType": "uint256",
+        "name": "id",
+        "type": "uint256"
       },
       {
         "internalType": "uint256",
-        "name": "accruedToRepayAll",
+        "name": "offset",
         "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "count",
+        "type": "uint256"
+      }
+    ],
+    "name": "orderLegs",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint16",
+            "name": "cell",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint128",
+            "name": "initialAsset",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "asset",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "quote",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "fullYield",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "exposure",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "charged",
+            "type": "uint128"
+          }
+        ],
+        "internalType": "struct Leg[]",
+        "name": "",
+        "type": "tuple[]"
       }
     ],
     "stateMutability": "view",
@@ -803,6 +876,11 @@
             "type": "bool"
           },
           {
+            "internalType": "enum YieldLens.Admission",
+            "name": "admission",
+            "type": "uint8"
+          },
+          {
             "internalType": "bool",
             "name": "inspectedCellsHaveDueMaturities",
             "type": "bool"
@@ -935,6 +1013,11 @@
             "internalType": "bool",
             "name": "meetsLimits",
             "type": "bool"
+          },
+          {
+            "internalType": "enum YieldLens.Admission",
+            "name": "admission",
+            "type": "uint8"
           },
           {
             "internalType": "bool",

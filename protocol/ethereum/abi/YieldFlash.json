@@ -143,6 +143,11 @@
                 "internalType": "bytes",
                 "name": "data",
                 "type": "bytes"
+              },
+              {
+                "internalType": "enum YieldFlash.ReturnPolicy",
+                "name": "returnPolicy",
+                "type": "uint8"
               }
             ],
             "internalType": "struct YieldFlash.Action[]",

@@ -25,8 +25,7 @@ library PriceGrid {
         uint8 word = uint8(id >> 8);
         uint256 bit = uint256(1) << uint8(id);
         uint256 bits = book.leaves[dir][word];
-        int24 tick = boundary(id, dir);
-        bool listed = YieldMath.executable(tick, dir) && available >= UNIT;
+        bool listed = available >= UNIT;
         uint256 updated = listed ? bits | bit : bits & ~bit;
         if (updated == bits) return;
         book.leaves[dir][word] = updated;

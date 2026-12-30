@@ -46,7 +46,7 @@
     "test": "hardhat test",
     "test:solidity": "hardhat test solidity",
     "test:nodejs": "hardhat test nodejs",
-    "test:gas": "YLD_REPORT_GAS=1 hardhat --build-profile production test nodejs test/Gas.ts test/Safe.ts",
+    "test:gas": "YLD_REPORT_GAS=1 hardhat --build-profile production test nodejs test/Gas.ts test/Incremental.ts test/Safe.ts",
     "typecheck": "hardhat build && tsc --noEmit",
     "format": "prettier --write \"contracts/**/*.sol\" \"test/**/*.ts\" \"scripts/**/*.ts\" hardhat.config.ts",
     "abi:export": "node scripts/export-abi.ts",

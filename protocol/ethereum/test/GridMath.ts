@@ -80,13 +80,15 @@ describe("Price and settlement indexes", () => {
         assert.equal(await grid.read.quote([tick, amount]), ceil(amount * n, d));
       }
     }
+    assert.ok((await grid.read.quote([690800, 1n])) <= 10n ** 30n);
+    assert.ok((await grid.read.quote([690900, 1n])) > 10n ** 30n);
     assert.equal(await grid.read.fullYield([0n, 144_000n * U, 48_000n, 1000n]), 49n);
     for (const [working, total, asset, distance] of [
       [0n, 144_000n * U - 1n, 48_000n, 1000n],
       [0n, 144_000n * U + 1n, 48_000n, 1000n],
       [10n ** 66n - U, 10n ** 66n, 1n, 100n],
       [1n, 10n ** 66n, 10n ** 30n - 1n, 100n],
-      [0n, 10n ** 66n, 10n ** 30n, 1_774_400n],
+      [0n, 10n ** 66n, 10n ** 30n, 1_381_600n],
     ]) {
       const ending = working + asset * U;
       const base = 4n * (1000n + distance) * total ** 3n;

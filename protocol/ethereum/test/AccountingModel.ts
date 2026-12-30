@@ -233,9 +233,9 @@ it("reconstructs shared-token custody and FIFO funding after independently model
         await f.core.write.rent([market, 0, amount, rentLimits(1000), deadlines], { account: f.renter.account }),
       );
       const expected = model.rent(++order, amount, now);
-      const [actual] = await f.core.read.orderState([order]);
-      assert.equal(actual.legs[0].quote, expected.quote);
-      assert.equal(actual.legs[0].fullYield, expected.termYield);
+      const [actual] = await f.core.read.orderLegs([order, 0n, 1n]);
+      assert.equal(actual.quote, expected.quote);
+      assert.equal(actual.fullYield, expected.termYield);
       await recompute();
     }
     await f.networkHelpers.time.increase(100_000n + draw(200_000n));

@@ -7,6 +7,13 @@ import {IYieldOrdersFlashCallback} from "../interfaces/IYieldOrdersFlashCallback
 
 interface ISafeModuleExecutor {
     function isModuleEnabled(address module) external view returns (bool);
+    function execTransactionFromModuleReturnData(
+        address to,
+        uint256 value,
+        bytes calldata data,
+        uint8 operation
+    ) external returns (bool success, bytes memory returnData);
+
     function execTransactionFromModule(
         address to,
         uint256 value,
@@ -22,10 +29,17 @@ contract YieldFlash is IYieldOrdersFlashCallback {
     error ActionFailed(uint256 index);
     error AssertionFailed(uint256 index);
 
+    enum ReturnPolicy {
+        CallSuccess,
+        ERC20Bool,
+        ERC20BoolOrEmpty
+    }
+
     struct Action {
         address target;
         uint256 value;
         bytes data;
+        ReturnPolicy returnPolicy;
     }
 
     struct Assertion {
@@ -75,9 +89,6 @@ contract YieldFlash is IYieldOrdersFlashCallback {
             plan.chainId != block.chainid ||
             plan.core != address(CORE) ||
             block.timestamp > plan.deadline ||
-            plan.actions.length > 16 ||
-            plan.assertions.length > 16 ||
-            plan.metadataValue.length > 2048 ||
             (plan.flashAmount == 0) != (plan.flashToken == address(0))
         ) revert InvalidPlan();
 
@@ -155,9 +166,20 @@ contract YieldFlash is IYieldOrdersFlashCallback {
             if (action.target == address(0) || action.target == safe || action.target == address(this)) {
                 revert InvalidPlan();
             }
-            if (!ISafeModuleExecutor(safe).execTransactionFromModule(action.target, action.value, action.data, 0)) {
-                revert ActionFailed(i);
-            }
+            (bool success, bytes memory returned) = ISafeModuleExecutor(safe).execTransactionFromModuleReturnData(
+                action.target,
+                action.value,
+                action.data,
+                0
+            );
+            if (!success) revert ActionFailed(i);
+            if (action.returnPolicy == ReturnPolicy.CallSuccess) continue;
+            if (
+                returned.length == 0 &&
+                action.returnPolicy == ReturnPolicy.ERC20BoolOrEmpty &&
+                action.target.code.length != 0
+            ) continue;
+            if (returned.length != 32 || abi.decode(returned, (uint256)) != 1) revert ActionFailed(i);
         }
     }
 

@@ -111,9 +111,16 @@ describe("YieldFlash with official Safe v1.5.0 artifacts", () => {
         deadline: maxUint256,
         flashToken: f.token0.address,
         flashAmount: 10_000n,
-        actions: [{ target: f.token0.address, value: 0n, data: transfer }],
+        actions: [{ target: f.token0.address, value: 0n, data: transfer, returnPolicy: 1 }],
         assertions: [
           { account: predicted, token: f.token0.address, minBalance: 42n, minIncrease: 0n, checkIncrease: false },
+          {
+            account: f.alice.account.address,
+            token: f.token0.address,
+            minBalance: 0n,
+            minIncrease: 7n,
+            checkIncrease: true,
+          },
         ],
         writeMetadata: true,
         metadataKey: key,
@@ -125,7 +132,10 @@ describe("YieldFlash with official Safe v1.5.0 artifacts", () => {
       await assert.rejects(ownerCall(f.flash.address, execute({ ...plan, chainId: chainId + 1n })));
       await assert.rejects(ownerCall(f.flash.address, execute({ ...plan, core: f.token0.address })));
       await assert.rejects(
-        ownerCall(f.flash.address, execute({ ...plan, actions: [{ target: predicted, value: 0n, data: enable }] })),
+        ownerCall(
+          f.flash.address,
+          execute({ ...plan, actions: [{ target: predicted, value: 0n, data: enable, returnPolicy: 0 }] }),
+        ),
       );
       await assert.rejects(
         ownerCall(
@@ -175,9 +185,66 @@ describe("YieldFlash with official Safe v1.5.0 artifacts", () => {
       await assert.rejects(
         ownerCall(
           f.flash.address,
-          execute({ ...plan, actions: [{ target: f.token0.address, value: 0n, data: invalid }] }),
+          execute({ ...plan, actions: [{ target: f.token0.address, value: 0n, data: invalid, returnPolicy: 1 }] }),
         ),
       );
+      const returns = await f.viem.deployContract("ReturnDataHarness");
+      const falseToken = await f.viem.deployContract("FalseReturnToken");
+      const action = (functionName: "empty" | "shortWord" | "noncanonical", returnPolicy: number) => ({
+        target: returns.address,
+        value: 0n,
+        data: encodeFunctionData({ abi: returns.abi, functionName }),
+        returnPolicy,
+      });
+      const falseAction = {
+        target: falseToken.address,
+        value: 0n,
+        returnPolicy: 1,
+        data: encodeFunctionData({
+          abi: falseToken.abi,
+          functionName: "transferFrom",
+          args: [predicted, f.alice.account.address, 1n],
+        }),
+      };
+      const noFlash = { ...plan, flashToken: zeroAddress, flashAmount: 0n, assertions: [], writeMetadata: true };
+      const aliceBefore = await f.token0.read.balanceOf([f.alice.account.address]);
+      for (const failed of [
+        falseAction,
+        action("shortWord", 1),
+        action("noncanonical", 2),
+        action("empty", 1),
+        { target: f.stranger.account.address, value: 0n, data: "0x" as Hex, returnPolicy: 2 },
+      ]) {
+        for (const original of [noFlash, plan]) {
+          await assert.rejects(
+            ownerCall(
+              f.flash.address,
+              execute({
+                ...original,
+                actions: [...plan.actions, failed],
+                metadataValue: "0xff",
+              }),
+            ),
+          );
+          assert.equal(await f.token0.read.balanceOf([f.alice.account.address]), aliceBefore);
+          assert.equal(await f.flash.read.readMetadata([predicted, key]), "0x1234");
+        }
+      }
+      const large = {
+        ...noFlash,
+        actions: [action("empty", 2), ...Array.from({ length: 16 }, () => action("noncanonical", 0))],
+        assertions: Array.from({ length: 17 }, () => noFlash.safe).map((account) => ({
+          account,
+          token: f.token0.address,
+          minBalance: 42n,
+          minIncrease: 0n,
+          checkIncrease: false,
+        })),
+        metadataValue: `0x${"ab".repeat(2050)}` as Hex,
+      };
+      await ownerCall(f.flash.address, execute(large));
+      assert.equal(await f.flash.read.readMetadata([predicted, key]), large.metadataValue);
+      await ownerCall(f.flash.address, execute({ ...noFlash, actions: [action("empty", 2)] }));
       const guard = await f.viem.deployContract("BlockingModuleGuard", [f.token0.address]);
       await ownerCall(
         predicted,
@@ -248,6 +315,7 @@ describe("YieldFlash with official Safe v1.5.0 artifacts", () => {
       }
       const trade = (input: Address, output: Address, supplied: bigint, returned: bigint) => ({
         target: exchange.address,
+        returnPolicy: 0,
         value: 0n,
         data: encodeFunctionData({
           abi: exchange.abi,
@@ -263,6 +331,7 @@ describe("YieldFlash with official Safe v1.5.0 artifacts", () => {
         actions: [
           {
             target: f.core.address,
+            returnPolicy: 0,
             value: 0n,
             data: encodeFunctionData({
               abi: f.core.abi,
@@ -282,18 +351,22 @@ describe("YieldFlash with official Safe v1.5.0 artifacts", () => {
         if (process.env.YLD_REPORT_GAS) console.log(`${variant} ${label}: ${receipt.gasUsed} gas`);
       };
       await measured("Multiply-equivalent open", open);
-      const [order, live] = await f.core.read.orderState([1n]);
+      const order = await f.core.read.orderState([1n]);
       assert.equal(getAddress(order.owner), getAddress(predicted));
-      assert.equal(live, true);
-      assert.equal(await f.token1.read.balanceOf([predicted]), 13_000n - order.legs[0].quote - 1n);
+      assert.equal(order.live, true);
+      assert.equal(await f.token1.read.balanceOf([predicted]), 13_000n - order.remainingQuote - 1n);
 
       await measured("Multiply-equivalent close", {
         ...plan,
         flashAmount: 10_100n,
         writeMetadata: false,
+        assertions: [
+          { account: predicted, token: f.token0.address, minBalance: 0n, minIncrease: 98n, checkIncrease: true },
+        ],
         actions: [
           {
             target: f.core.address,
+            returnPolicy: 0,
             value: 0n,
             data: encodeFunctionData({
               abi: f.core.abi,
@@ -301,16 +374,17 @@ describe("YieldFlash with official Safe v1.5.0 artifacts", () => {
               args: [1n, 10_000n, 100n, deadlines],
             }),
           },
-          trade(f.token1.address, f.token0.address, order.legs[0].quote, 10_200n),
+          trade(f.token1.address, f.token0.address, order.remainingQuote, 10_200n),
         ],
       });
-      assert.equal((await f.core.read.orderState([1n]))[1], false);
+      assert.equal((await f.core.read.orderState([1n])).live, false);
 
       const resolver = {
         ...open,
         actions: [
           {
             target: f.core.address,
+            returnPolicy: 0,
             value: 0n,
             data: encodeFunctionData({
               abi: f.core.abi,

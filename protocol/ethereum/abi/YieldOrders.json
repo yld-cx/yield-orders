@@ -422,32 +422,26 @@
       {
         "indexed": true,
         "internalType": "uint256",
-        "name": "id",
+        "name": "oldId",
+        "type": "uint256"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "newId",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amount",
         "type": "uint256"
       },
       {
         "indexed": false,
         "internalType": "uint64",
-        "name": "end",
+        "name": "newEnd",
         "type": "uint64"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "asset",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "newQuote",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "newYield",
-        "type": "uint256"
       }
     ],
     "name": "Renewed",
@@ -1364,6 +1358,72 @@
         "internalType": "uint256",
         "name": "id",
         "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "offset",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "count",
+        "type": "uint256"
+      }
+    ],
+    "name": "orderLegs",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint16",
+            "name": "cell",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint128",
+            "name": "initialAsset",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "asset",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "quote",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "fullYield",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "exposure",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "charged",
+            "type": "uint128"
+          }
+        ],
+        "internalType": "struct Leg[]",
+        "name": "legs",
+        "type": "tuple[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "id",
+        "type": "uint256"
       }
     ],
     "name": "orderState",
@@ -1396,56 +1456,39 @@
             "type": "bytes32"
           },
           {
-            "components": [
-              {
-                "internalType": "uint16",
-                "name": "cell",
-                "type": "uint16"
-              },
-              {
-                "internalType": "uint128",
-                "name": "initialAsset",
-                "type": "uint128"
-              },
-              {
-                "internalType": "uint128",
-                "name": "asset",
-                "type": "uint128"
-              },
-              {
-                "internalType": "uint128",
-                "name": "quote",
-                "type": "uint128"
-              },
-              {
-                "internalType": "uint128",
-                "name": "fullYield",
-                "type": "uint128"
-              },
-              {
-                "internalType": "uint128",
-                "name": "exposure",
-                "type": "uint128"
-              },
-              {
-                "internalType": "uint128",
-                "name": "charged",
-                "type": "uint128"
-              }
-            ],
-            "internalType": "struct Leg[]",
-            "name": "legs",
-            "type": "tuple[]"
+            "internalType": "uint16",
+            "name": "cursor",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint256",
+            "name": "legCount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint128",
+            "name": "remainingAsset",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "remainingQuote",
+            "type": "uint128"
+          },
+          {
+            "internalType": "bool",
+            "name": "live",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint128",
+            "name": "redeemableQuote",
+            "type": "uint128"
           }
         ],
-        "internalType": "struct Order",
-        "name": "order",
+        "internalType": "struct OrderState",
+        "name": "data",
         "type": "tuple"
-      },
-      {
-        "internalType": "bool",
-        "name": "live",
-        "type": "bool"
       }
     ],
     "stateMutability": "view",
@@ -1593,6 +1636,11 @@
         "type": "uint256"
       },
       {
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      },
+      {
         "components": [
           {
             "components": [
@@ -1659,6 +1707,11 @@
     ],
     "name": "renew",
     "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "newId",
+        "type": "uint256"
+      },
       {
         "components": [
           {
@@ -2179,6 +2232,25 @@
       }
     ],
     "name": "tokenLiabilityX36",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
+      }
+    ],
+    "name": "tokenWorkingX36",
     "outputs": [
       {
         "internalType": "uint256",

@@ -32,7 +32,7 @@ interface IYieldEvents {
         uint256 fullYield
     );
     event Repaid(uint256 indexed id, uint256 asset, uint256 quote, uint256 yieldAmount);
-    event Renewed(uint256 indexed id, uint64 end, uint256 asset, uint256 newQuote, uint256 newYield);
+    event Renewed(uint256 indexed oldId, uint256 indexed newId, uint256 amount, uint64 newEnd);
     event Matured(bytes32 indexed market, int24 indexed lower, uint8 indexed direction, uint256 asset, uint256 quote);
     event ExitRequested(
         uint256 indexed ticket,

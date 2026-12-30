@@ -78,17 +78,18 @@ describe("Yield Orders v0.7", () => {
       working += x;
     }
     await f.core.write.rent([f.market, 0, 550n, rentLimits(300), deadlines], { account: f.renter.account });
-    const [order, live] = await f.core.read.orderState([1n]);
-    assert.equal(live, true);
+    const order = await f.core.read.orderState([1n]);
+    assert.equal(order.live, true);
+    const legs = await f.core.read.orderLegs([1n, 0n, 3n]);
     assert.equal(order.end - order.start, TERM);
     assert.equal(
-      order.legs.reduce((sum, leg) => sum + leg.quote, 0n),
+      legs.reduce((sum, leg) => sum + leg.quote, 0n),
       preview.result.quote,
     );
     const far = await f.lens.read.cell([f.market, 200]);
     assert.equal(far.rentCapacity[0], 0n);
     assert.equal(far.materialized.available[1], 0n);
-    assert.equal(far.materialized.locked[0], order.legs[0].quote);
+    assert.equal(far.materialized.locked[0], legs[0].quote);
     await f.backing();
   });
 
@@ -99,7 +100,7 @@ describe("Yield Orders v0.7", () => {
     await f.provide(f.alice.account, 900, 1_000_000n);
     await f.provide(f.bob.account, 1000, 2_000n);
     await f.core.write.rent([f.market, 0, 600_000n, rentLimits(1000), deadlines], { account });
-    const [order] = await f.core.read.orderState([1n]);
+    const order = await f.core.read.orderState([1n]);
     await f.networkHelpers.time.increaseTo(order.end);
 
     const limits = rentLimits(1100);
@@ -124,9 +125,9 @@ describe("Yield Orders v0.7", () => {
     );
     assert.ok(simulation.fills[0].yieldAmount < preview.result.fills[0].yieldAmount);
     await f.renter.writeContract(request);
-    const [replacement] = await f.core.read.orderState([2n]);
+    const replacement = await f.core.read.orderLegs([2n, 0n, 2n]);
     assert.deepEqual(
-      replacement.legs.map((leg) => leg.fullYield),
+      replacement.map((leg) => leg.fullYield),
       simulation.fills.map((leg) => leg.yieldAmount),
     );
     assert.equal((await f.core.read.cellState([f.market, 900])).dueAsset[0], 0n);
@@ -139,7 +140,7 @@ describe("Yield Orders v0.7", () => {
     await f.provide(f.alice.account, 900, 20_000n);
     await f.provide(f.bob.account, 900, 20_000n);
     await f.core.write.rent([f.market, 0, 20_000n, rentLimits(1000), deadlines], { account: f.renter.account });
-    const [order] = await f.core.read.orderState([1n]);
+    const order = await f.core.read.orderState([1n]);
     await f.core.write.exit([f.market, 900, 20_000n * SHARE, zero, deadlines], { account: f.alice.account });
     await f.core.write.withdraw(
       [f.market, 900, f.alice.account.address, [], f.alice.account.address, 3, [10_000n, 0n]],
@@ -153,7 +154,7 @@ describe("Yield Orders v0.7", () => {
     assert.deepEqual((await f.core.read.cellState([f.market, 900])).dueAsset, [20_000n, 0n]);
     assert.equal((await f.lens.read.materializedExit([1n])).quotePrincipalX36, 0n);
     await assert.rejects(f.core.write.repay([1n, 1n, 100n, deadlines], { account: f.renter.account }));
-    const quoteX36 = (order.legs[0].quote * U) / 2n;
+    const quoteX36 = (order.remainingQuote * U) / 2n;
     const expectedExit = quoteX36 - (quoteX36 / (1000n * U)) * U;
     const expectedActive = quoteX36 - (quoteX36 / (10_000n * U)) * U;
     await f.core.write.withdraw(
@@ -165,7 +166,7 @@ describe("Yield Orders v0.7", () => {
     assert.deepEqual((await f.core.read.cellState([f.market, 900])).available, [10_000n * U, expectedActive]);
     assert.equal((await f.lens.read.materializedExit([1n])).quotePrincipalX36, 0n);
     assert.equal(await f.core.read.fundingCount([f.market, 900, 0]), 1n);
-    assert.equal((await f.core.read.orderState([1n]))[1], false);
+    assert.equal((await f.core.read.orderState([1n])).live, false);
     await f.backing();
   });
 
@@ -175,11 +176,12 @@ describe("Yield Orders v0.7", () => {
     await f.provide(f.alice.account, 900, 4_000_000n);
     const position = await f.core.read.providerState([f.market, 900, f.alice.account.address]);
     await f.core.write.rent([f.market, 0, 4_000_000n, rentLimits(1000), deadlines], { account: f.renter.account });
-    const [order] = await f.core.read.orderState([1n]);
+    const order = await f.core.read.orderState([1n]);
     await f.networkHelpers.time.setNextBlockTimestamp(position.timestamp + TERM / 7n);
     await f.core.write.exit([f.market, 900, position.shares, zero, deadlines], { account: f.alice.account });
     const ticket = await f.core.read.ticketState([1n]);
     assert.equal(ticket.age, TERM / 7n);
+    const [leg] = await f.core.read.orderLegs([1n, 0n, 1n]);
     let recovered = 0n;
     let charged = 0n;
     let fundedYield = 0n;
@@ -190,10 +192,10 @@ describe("Yield Orders v0.7", () => {
       const before = await f.token1.read.balanceOf([f.renter.account.address]);
       await f.core.write.repay([1n, amount, 10n ** 8n, deadlines], { account: f.renter.account });
       const quote = (await f.token1.read.balanceOf([f.renter.account.address])) - before;
-      assert.equal(quote, i === 0 ? order.legs[0].quote / 4n : order.legs[0].quote - recovered);
+      assert.equal(quote, i === 0 ? leg.quote / 4n : leg.quote - recovered);
       recovered += quote;
       exposure += amount * (at - order.start);
-      const cumulative = ceil(order.legs[0].fullYield * exposure, order.legs[0].initialAsset * TERM);
+      const cumulative = ceil(leg.fullYield * exposure, leg.initialAsset * TERM);
       const yieldAmount = cumulative - charged;
       charged = cumulative;
       fundedYield += (yieldAmount - yieldAmount / 100n) * U;
@@ -204,7 +206,7 @@ describe("Yield Orders v0.7", () => {
         },
       );
     }
-    assert.equal(recovered, order.legs[0].quote);
+    assert.equal(recovered, leg.quote);
     const after = await f.core.read.ticketState([1n]);
     assert.equal(after.vestedProcessed, fundedYield / 7n);
     assert.equal(after.forfeitedProcessed, fundedYield - fundedYield / 7n);
@@ -250,15 +252,28 @@ describe("Yield Orders v0.7", () => {
     await f.seedRef();
     await f.provide(f.alice.account, 900, 1_000n);
     await f.core.write.rent([f.market, 0, 1_000n, rentLimits(1000), deadlines], { account: f.renter.account });
-    const [first] = await f.core.read.orderState([1n]);
+    const first = await f.core.read.orderState([1n]);
     await f.core.write.exit([f.market, 900, 1_000n * SHARE, zero, deadlines], { account: f.alice.account });
-    await assert.rejects(f.core.write.renew([1n, rentLimits(1000), 0n, 10n, deadlines], { account: f.renter.account }));
-    assert.deepEqual((await f.core.read.orderState([1n]))[0], first);
+    await assert.rejects(
+      f.core.write.renew([1n, 1_000n, rentLimits(1000), 0n, 10n, deadlines], { account: f.renter.account }),
+    );
+    assert.deepEqual(await f.core.read.orderState([1n]), first);
     await f.provide(f.bob.account, 1000, 1_000n);
-    await f.core.write.renew([1n, rentLimits(1100), maxUint256, 10n, deadlines], { account: f.renter.account });
-    const [renewed] = await f.core.read.orderState([1n]);
+    await assert.rejects(
+      f.core.write.renew([1n, 1_000n, rentLimits(1100), 0n, 10n, deadlines], { account: f.renter.account }),
+      /LimitExceeded/,
+    );
+    assert.deepEqual(await f.core.read.orderState([1n]), first);
+    await f.core.write.renew([1n, 1_000n, rentLimits(1100), maxUint256, 10n, deadlines], { account: f.renter.account });
+    const renewed = await f.core.read.orderState([2n]);
     assert.ok(renewed.end > first.end);
-    assert.equal(renewed.legs[0].cell, first.legs[0].cell + 1);
+    const old = await f.core.read.orderState([1n]);
+    assert.equal(old.end, first.end);
+    assert.equal(old.live, false);
+    assert.equal(old.cursor, 1);
+    const [oldLeg] = await f.core.read.orderLegs([1n, 0n, 1n]);
+    const [newLeg] = await f.core.read.orderLegs([2n, 0n, 1n]);
+    assert.equal(newLeg.cell, oldLeg.cell + 1);
     await f.core.write.withdraw(
       [f.market, 900, f.alice.account.address, [1n], f.alice.account.address, 3, [1_000n, 0n]],
       {
@@ -276,13 +291,14 @@ describe("Yield Orders v0.7", () => {
     assert.equal((await f.core.read.marketState([f.market])).refTick, lower + 100);
     const amount = 3n * 10n ** 27n;
     await f.core.write.rent([f.market, 1, amount, rentLimits(lower), deadlines], { account: f.renter.account });
-    const [order] = await f.core.read.orderState([1n]);
+    const order = await f.core.read.orderState([1n]);
     await f.networkHelpers.time.setNextBlockTimestamp(order.start + (6n * TERM) / 7n);
     await f.core.write.repay([1n, amount, 10n ** 27n, deadlines], { account: f.renter.account });
     const cell = await f.core.read.cellState([f.market, lower]);
     assert.equal(cell.shares, SHARE);
     assert.ok(cell.index[1].hi > 0n);
-    const payment = ceil(order.legs[0].fullYield * 6n, 7n);
+    const [leg] = await f.core.read.orderLegs([1n, 0n, 1n]);
+    const payment = ceil(leg.fullYield * 6n, 7n);
     const view = await f.lens.read.provider([f.market, lower, f.alice.account.address]);
     assert.equal(view.fundedYieldX36[1], (payment - payment / 100n) * U);
     await f.core.write.exit([f.market, lower, SHARE, zero, deadlines], { account: f.alice.account });
@@ -295,12 +311,12 @@ describe("Yield Orders v0.7", () => {
     await f.seedRef();
     await f.provide(f.alice.account, 900, 1000n);
     await f.core.write.rent([f.market, 0, 1000n, rentLimits(1000), deadlines], { account: f.renter.account });
-    const [first] = await f.core.read.orderState([1n]);
+    const first = await f.core.read.orderState([1n]);
     await f.core.write.exit([f.market, 900, 1000n * SHARE, zero, deadlines], { account: f.alice.account });
     await f.networkHelpers.time.increase((4n * TERM) / 7n);
     await f.provide(f.bob.account, 900, 1000n);
     await f.core.write.rent([f.market, 0, 1000n, rentLimits(1000), deadlines], { account: f.renter.account });
-    const [second] = await f.core.read.orderState([2n]);
+    const second = await f.core.read.orderState([2n]);
     await f.core.write.exit([f.market, 900, 1000n * SHARE, zero, deadlines], { account: f.bob.account });
     await f.networkHelpers.time.increaseTo(first.end);
     await f.core.write.sync([f.market, 900]);
@@ -351,14 +367,17 @@ describe("Yield Orders v0.7", () => {
     assert.equal(preview.meetsLimits, true);
     assert.equal(preview.result.yieldAmount, 49n);
     await f.core.write.rent([f.market, 0, 48_000n, limits, deadlines], { account: f.renter.account });
-    assert.equal((await f.core.read.orderState([1n]))[0].legs[0].fullYield, 49n);
+    assert.equal((await f.core.read.orderLegs([1n, 0n, 1n]))[0].fullYield, 49n);
 
     const invalid = rentLimits(1000, { maxQuote: 10n ** 30n + 1n });
     await assert.rejects(f.lens.read.previewMaterializedRent([f.market, 0, 1n, invalid]));
     await assert.rejects(f.core.write.rent([f.market, 0, 1n, invalid, deadlines], { account: f.renter.account }));
 
-    await f.provide(f.alice.account, 887_100, 2n);
-    assert.equal((await f.lens.read.cell([f.market, 887_100])).rentCapacity[0], 0n);
-    assert.equal((await f.core.read.nextAvailable([f.market, 0, 887_100, true]))[0], false);
+    await assert.rejects(f.provide(f.alice.account, 690_800, 2n));
+    await assert.rejects(f.provide(f.alice.account, -690_900, 0n, 2n));
+    await f.provide(f.alice.account, 690_700, 2n);
+    assert.equal((await f.core.read.nextAvailable([f.market, 0, 690_700, true]))[0], true);
+    await f.provide(f.alice.account, -690_800, 0n, 2n);
+    assert.equal((await f.core.read.nextAvailable([f.market, 1, -690_800, false]))[0], true);
   });
 });

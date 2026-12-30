@@ -107,6 +107,21 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
         uint256 deadline
     ) external nonReentrant returns (uint256 id, TradeResult memory result) {
         checkDeadline(deadline);
+        (id, result) = openOrder(market, direction, amount, limits);
+        address[2] memory pair = state.markets[market].data.tokens;
+        pull(pair[1 - direction], msg.sender, result.quote);
+        push(pair[direction], msg.sender, result.asset);
+        checkPair(pair);
+        emitOpening(id, state.orders[id], result);
+    }
+
+    function openOrder(
+        bytes32 market,
+        uint8 direction,
+        uint256 amount,
+        RentLimits calldata limits
+    ) private returns (uint256 id, TradeResult memory result) {
+        YieldMath.validateRent(direction, amount, limits);
         id = ++state.lastOrder;
         Order storage order = state.orders[id];
         order.owner = msg.sender;
@@ -114,14 +129,23 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
         order.direction = direction;
         order.start = clock();
         order.end = order.start + uint64(TERM);
-        YieldMath.validateRent(direction, amount, limits);
         result = YieldEngine.openRental(state, id, amount, limits);
-        checkRentFill(result.asset, amount, limits);
-        address[2] memory pair = state.markets[market].data.tokens;
-        pull(pair[1 - direction], msg.sender, result.quote);
-        push(pair[direction], msg.sender, result.asset);
-        checkPair(pair);
-        emit RentOpened(id, market, msg.sender, direction, order.end, result.asset, result.quote, result.yieldAmount);
+        if (result.asset == 0 || result.asset < limits.minAsset || (!limits.partialFill && result.asset != amount)) {
+            revert InsufficientLiquidity();
+        }
+    }
+
+    function emitOpening(uint256 id, Order storage order, TradeResult memory result) private {
+        emit RentOpened(
+            id,
+            order.market,
+            order.owner,
+            order.direction,
+            order.end,
+            result.asset,
+            result.quote,
+            result.yieldAmount
+        );
     }
 
     function repay(
@@ -143,24 +167,17 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
 
     function renew(
         uint256 id,
+        uint256 amount,
         RentLimits calldata limits,
         uint256 maxAdditionalQuote,
         uint256 maxAccruedYield,
         uint256 deadline
-    ) external nonReentrant returns (TradeResult memory result) {
+    ) external nonReentrant returns (uint256 newId, TradeResult memory result) {
         checkDeadline(deadline);
         Order storage order = ownedOrder(id);
-        uint64 nowTime = clock();
-        if (nowTime <= order.start || limits.partialFill) revert InvalidInput();
-        uint256 remaining;
-        for (uint256 i; i < order.legs.length; ++i) remaining += order.legs[i].asset;
-        YieldMath.validateRent(order.direction, remaining, limits);
-        Payment memory payment = YieldEngine.repayLegs(state, order, remaining, maxAccruedYield);
-        delete order.legs;
-        order.start = nowTime;
-        order.end = nowTime + uint64(TERM);
-        result = YieldEngine.openRental(state, id, remaining, limits);
-        checkRentFill(result.asset, remaining, limits);
+        if (block.timestamp <= order.start || limits.partialFill) revert InvalidInput();
+        Payment memory payment = YieldEngine.repayLegs(state, order, amount, maxAccruedYield);
+        (newId, result) = openOrder(order.market, order.direction, amount, limits);
         address[2] memory pair = state.markets[order.market].data.tokens;
         address quote = pair[1 - order.direction];
         pull(pair[order.direction], msg.sender, payment.yieldAmount);
@@ -172,14 +189,10 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
             push(quote, msg.sender, payment.quote - result.quote);
         }
         checkPair(pair);
+        Order storage replacement = state.orders[newId];
         emit Repaid(id, payment.asset, payment.quote, payment.yieldAmount);
-        emit Renewed(id, order.end, result.asset, result.quote, result.yieldAmount);
-    }
-
-    function checkRentFill(uint256 filled, uint256 amount, RentLimits calldata limits) private pure {
-        if (filled == 0 || filled < limits.minAsset || (!limits.partialFill && filled != amount)) {
-            revert InsufficientLiquidity();
-        }
+        emitOpening(newId, replacement, result);
+        emit Renewed(id, newId, amount, replacement.end);
     }
 
     function ownedOrder(uint256 id) private view returns (Order storage order) {
@@ -408,10 +421,36 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
         return requireMarket(market).cells[PriceGrid.cellAt(lower)].ownership.providers[owner];
     }
 
-    function orderState(uint256 id) external view returns (Order memory order, bool live) {
-        order = state.orders[id];
-        uint256 count = order.legs.length;
-        live = count != 0 && block.timestamp < order.end && order.legs[count - 1].asset != 0;
+    function tokenWorkingX36(address token) external view returns (uint256) {
+        return state.workingByToken[token];
+    }
+
+    /// @notice Remaining amounts after expiry report historical unpaid amounts.
+    function orderState(uint256 id) external view returns (OrderState memory data) {
+        Order storage order = state.orders[id];
+        bool live = block.timestamp < order.end && order.remainingAsset != 0;
+        return
+            OrderState(
+                order.owner,
+                order.start,
+                order.end,
+                order.direction,
+                order.market,
+                order.cursor,
+                order.legs.length,
+                order.remainingAsset,
+                order.remainingQuote,
+                live,
+                live ? order.remainingQuote : 0
+            );
+    }
+
+    function orderLegs(uint256 id, uint256 offset, uint256 count) external view returns (Leg[] memory legs) {
+        Order storage order = state.orders[id];
+        uint256 length = order.legs.length;
+        count = offset < length ? Math.min(count, length - offset) : 0;
+        legs = new Leg[](count);
+        for (uint256 i; i < count; ++i) legs[i] = order.legs[offset + i];
     }
 
     function ticketState(uint256 id) external view returns (Ticket memory) {
