@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { encodeFunctionData, parseEventLogs } from "viem";
-import { bounds, deadlines, exactOutput, fixture, rentLimits, SHARE, TERM, U } from "./fixture.js";
+import { rangeRef, bounds, deadlines, exactOutput, fixture, rentLimits, SHARE, TERM, U } from "../fixture.js";
 
 describe("Incremental execution and settlement", () => {
   for (const dir of [0, 1] as const) {
@@ -13,7 +13,7 @@ describe("Incremental execution and settlement", () => {
         amount1: dir === 1 ? 1n : 0n,
         minShares: [0n, 0n] as const,
       }));
-      await f.core.write.provide([f.market, lower, allocations, deadlines], { account: f.alice.account });
+      await f.core.write.provide([f.market, lower, allocations, false, deadlines], { account: f.alice.account });
       const ascending = dir === 0;
       const [first, hasMore, next] = await f.lens.read.book([
         f.market,
@@ -99,6 +99,7 @@ describe("Incremental execution and settlement", () => {
           amount1: 0n,
           minShares: [1n, 0n] as const,
         })),
+        false,
         deadlines,
       ],
       { account: f.alice.account },
@@ -227,11 +228,11 @@ it("claims more than 16 funded tickets from the same cell", async () => {
   const order = await f.core.read.orderState([1n]);
   const tickets = Array.from({ length: 17 }, (_, i) => BigInt(i + 1));
   for (const _ticket of tickets) {
-    await f.core.write.exit([f.market, 900, 1000n * SHARE, [0n, 0n], deadlines], { account: provider });
+    await f.core.write.exit([f.market, 900, rangeRef, 1000n * SHARE, [0n, 0n], deadlines], { account: provider });
   }
   await f.networkHelpers.time.increaseTo(order.end);
   const before = await f.token1.read.balanceOf([provider.address]);
-  const args = [f.market, 900, provider.address, tickets, provider.address, 2, [0n, 1n]] as const;
+  const args = [f.market, 900, provider.address, tickets, [], provider.address, 2, [0n, 1n]] as const;
   const simulation = await f.publicClient.simulateContract({
     address: f.core.address,
     abi: f.core.abi,

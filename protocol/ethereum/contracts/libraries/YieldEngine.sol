@@ -5,7 +5,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IYieldEvents} from "../interfaces/IYieldEvents.sol";
 import {PriceGrid} from "./PriceGrid.sol";
 import {TimeGrid} from "./TimeGrid.sol";
-import {ProductSum, Ticket} from "./ProductSum.sol";
+import {ProductSum, Provider, Ticket} from "./ProductSum.sol";
 import {FillBuffer} from "./FillBuffer.sol";
 import {YieldMath} from "./YieldMath.sol";
 import "../Constants.sol";
@@ -19,11 +19,13 @@ library YieldEngine {
         uint256 pending;
         uint256 locked;
         TimeGrid.Tree maturities;
+        uint256 limitAvailable;
+        uint256 limitWorking;
     }
 
     struct Cell {
         Side[2] sides;
-        ProductSum.Ownership ownership;
+        ProductSum.Accounts accounts;
         mapping(address => uint256[]) exitTicketIds;
     }
 
@@ -31,8 +33,6 @@ library YieldEngine {
         MarketData data;
         PriceGrid.Book book;
         mapping(uint16 => Cell) cells;
-        // Permanent mint registration, packed by canonical cell ID for multi-cell Provide.
-        mapping(address => mapping(uint16 => uint256)) providerRegistration;
     }
 
     struct State {
@@ -71,14 +71,15 @@ library YieldEngine {
         address owner,
         bytes32 market,
         int24 lower,
-        Allocation[] calldata allocations
+        Allocation[] calldata allocations,
+        bool exit
     ) public returns (uint256[2] memory raw) {
         Market storage m = requireMarket(s, market);
         uint16 first = PriceGrid.cellAt(lower);
         uint256 length = allocations.length;
         if (length == 0 || length > CELL_COUNT - first) revert InvalidInput();
         for (uint256 i; i < length; ++i) {
-            uint256[2] memory deposit = allocateCell(s, owner, market, first + uint16(i), allocations[i]);
+            uint256[2] memory deposit = allocateCell(s, owner, market, first + uint16(i), allocations[i], exit);
             raw[0] += deposit[0];
             raw[1] += deposit[1];
         }
@@ -88,7 +89,7 @@ library YieldEngine {
             s.liability[token] += raw[dir] * UNIT;
             checkAdmission(s, token);
         }
-        emit IYieldEvents.RangeProvided(market, owner, lower, length, raw[0], raw[1]);
+        emit IYieldEvents.Provided(market, owner, lower, exit, length, raw[0], raw[1]);
     }
 
     function allocateCell(
@@ -96,7 +97,8 @@ library YieldEngine {
         address owner,
         bytes32 market,
         uint16 id,
-        Allocation calldata allocation
+        Allocation calldata allocation,
+        bool exit
     ) private returns (uint256[2] memory deposit) {
         deposit = [allocation.amount0, allocation.amount1];
         if (deposit[0] > MAX_ACCOUNTING_AMOUNT || deposit[1] > MAX_ACCOUNTING_AMOUNT) revert LimitExceeded();
@@ -104,31 +106,109 @@ library YieldEngine {
         syncCell(s, market, id);
         Market storage m = s.markets[market];
         Cell storage cell = m.cells[id];
-        uint256[2] memory principal = [
-            cell.sides[0].available + activeWorking(cell.sides[0]),
-            cell.sides[1].available + activeWorking(cell.sides[1])
-        ];
         int24 tick = PriceGrid.boundary(id, 1);
-        uint256 shares = ProductSum.mint(
-            cell.ownership,
-            owner,
-            deposit,
-            allocation.minShares,
-            principal,
-            [-tick, tick + PRICE_GRID],
-            clock()
-        );
-        uint16 wordIndex = id >> 8;
-        uint256 bit = uint256(1) << (id & 255);
-        uint256 word = m.providerRegistration[owner][wordIndex];
-        if ((word & bit) == 0) {
-            m.providerRegistration[owner][wordIndex] = word | bit;
-            s.provideRefs[owner].push(ProviderRef(market, tick));
+        if (!exit) {
+            uint256[2] memory principal = [
+                rangeAvailable(cell.sides[0]) + rangeWorking(cell.sides[0]),
+                rangeAvailable(cell.sides[1]) + rangeWorking(cell.sides[1])
+            ];
+            ProductSum.mint(
+                cell.accounts.range,
+                owner,
+                deposit,
+                allocation.minShares,
+                principal,
+                [-tick, tick + PRICE_GRID],
+                MAX_TOTAL_SHARES - activeLimitShares(cell, 0) - activeLimitShares(cell, 1),
+                clock()
+            );
+            recordProvide(s, cell.accounts.range, owner, ProviderRef(market, tick, OwnershipRef(0, 0)));
         }
         for (uint8 dir; dir < 2; ++dir) {
-            if (deposit[dir] != 0) moveAvailable(m, id, dir, int256(deposit[dir] * UNIT));
+            if (deposit[dir] == 0) {
+                if (allocation.minShares[dir] != 0) revert LimitExceeded();
+                continue;
+            }
+            if (exit) {
+                mintLimit(s, cell, owner, market, tick, dir, deposit[dir], allocation.minShares[dir]);
+                cell.sides[dir].limitAvailable += deposit[dir] * UNIT;
+            }
+            moveAvailable(m, id, dir, int256(deposit[dir] * UNIT));
         }
-        emit IYieldEvents.SharesChanged(market, owner, tick, shares);
+    }
+
+    function rangeAvailable(Side storage side) private view returns (uint256) {
+        return side.available - side.limitAvailable;
+    }
+
+    function rangeWorking(Side storage side) private view returns (uint256) {
+        return activeWorking(side) - side.limitWorking;
+    }
+
+    function activeLimitShares(Cell storage cell, uint8 dir) private view returns (uint256) {
+        Side storage side = cell.sides[dir];
+        if (side.limitAvailable == 0 && side.limitWorking == 0) return 0;
+        ProductSum.Limit storage limit = cell.accounts.limits[dir];
+        return limit.generations[limit.latest].shares;
+    }
+
+    function mintLimit(
+        State storage s,
+        Cell storage cell,
+        address owner,
+        bytes32 market,
+        int24 tick,
+        uint8 dir,
+        uint256 raw,
+        uint256 minimum
+    ) private {
+        ProductSum.Limit storage limit = cell.accounts.limits[dir];
+        Side storage side = cell.sides[dir];
+        uint256 principal = side.limitAvailable + side.limitWorking;
+        if (principal == 0) ++limit.latest;
+        ProductSum.Ownership storage pool = limit.generations[limit.latest];
+        ProductSum.mintLimit(
+            pool,
+            owner,
+            raw,
+            minimum,
+            principal,
+            MAX_TOTAL_SHARES - cell.accounts.range.shares - activeLimitShares(cell, 1 - dir),
+            clock()
+        );
+        recordProvide(s, pool, owner, ProviderRef(market, tick, OwnershipRef(dir + 1, limit.latest)));
+    }
+
+    function recordProvide(
+        State storage s,
+        ProductSum.Ownership storage pool,
+        address owner,
+        ProviderRef memory ref
+    ) private {
+        Provider storage p = pool.providers[owner];
+        if (!p.registered) {
+            p.registered = true;
+            s.provideRefs[owner].push(ref);
+        }
+        emit IYieldEvents.SharesChanged(
+            ref.market,
+            owner,
+            ref.lower,
+            ref.ownership.domain,
+            ref.ownership.generation,
+            p.shares
+        );
+    }
+
+    function completeLimit(Cell storage cell, bytes32 market, uint16 id, uint8 dir) private {
+        Side storage side = cell.sides[dir];
+        if (side.limitAvailable != 0 || side.limitWorking != 0) return;
+        ProductSum.Limit storage limit = cell.accounts.limits[dir];
+        if (limit.latest == 0) return;
+        ProductSum.Ownership storage pool = limit.generations[limit.latest];
+        if (pool.completed) return;
+        pool.completed = true;
+        emit IYieldEvents.LimitCompleted(market, PriceGrid.boundary(id, 1), dir, limit.latest);
     }
 
     function reserveExit(
@@ -136,6 +216,7 @@ library YieldEngine {
         address owner,
         bytes32 market,
         uint16 id,
+        OwnershipRef calldata ref,
         uint256 shares,
         uint256[2] calldata minimum
     ) public returns (uint256[2] memory ticketIds) {
@@ -143,24 +224,43 @@ library YieldEngine {
         Market storage m = s.markets[market];
         Cell storage cell = m.cells[id];
         uint64 nowTime = clock();
+        bool limit = ref.domain != 0;
+        ProductSum.Ownership storage pool = ProductSum.ownership(cell.accounts, ref);
+        uint256[2] memory available;
+        uint256[2] memory working;
+        if (limit) {
+            uint8 dir = ref.domain - 1;
+            available[dir] = cell.sides[dir].limitAvailable;
+            working[dir] = cell.sides[dir].limitWorking;
+        } else {
+            available = [rangeAvailable(cell.sides[0]), rangeAvailable(cell.sides[1])];
+            working = [rangeWorking(cell.sides[0]), rangeWorking(cell.sides[1])];
+        }
         ProductSum.Burn memory result = ProductSum.burn(
-            cell.ownership,
+            pool,
+            cell.accounts.credits[owner],
             owner,
             shares,
-            [cell.sides[0].available, cell.sides[1].available],
-            [activeWorking(cell.sides[0]), activeWorking(cell.sides[1])],
+            available,
+            working,
             minimum,
-            nowTime
+            nowTime,
+            limit
         );
         int24 lower = PriceGrid.boundary(id, 1);
         for (uint8 dir; dir < 2; ++dir) {
+            if (limit && dir + 1 == ref.domain) {
+                cell.sides[dir].limitAvailable -= result.immediate[dir];
+                cell.sides[dir].limitWorking -= result.pending[dir];
+                completeLimit(cell, market, id, dir);
+            }
             s.liability[m.data.tokens[dir]] -= result.forfeited[dir];
             if (result.immediate[dir] != 0) moveAvailable(m, id, dir, -int256(result.immediate[dir]));
             uint256 pending = result.pending[dir];
             if (pending == 0) continue;
-            ticketIds[dir] = issueTicket(s, owner, market, id, dir, pending, result.age, nowTime);
+            ticketIds[dir] = issueTicket(s, owner, market, id, dir, pending, result.age, nowTime, ref);
         }
-        emit IYieldEvents.SharesChanged(market, owner, lower, cell.ownership.providers[owner].shares);
+        emit IYieldEvents.SharesChanged(market, owner, lower, ref.domain, ref.generation, pool.providers[owner].shares);
     }
 
     function issueTicket(
@@ -171,14 +271,15 @@ library YieldEngine {
         uint8 dir,
         uint256 pending,
         uint64 age,
-        uint64 nowTime
+        uint64 nowTime,
+        OwnershipRef calldata ref
     ) private returns (uint256 ticketId) {
         Market storage m = s.markets[market];
         Cell storage cell = m.cells[id];
         ticketId = ++s.lastTicket;
         uint64 deadline = nowTime + uint64(TERM);
         ProductSum.issue(
-            cell.ownership.exits[dir],
+            cell.accounts.exits[dir],
             s.ticketsById[ticketId],
             market,
             id,
@@ -186,12 +287,23 @@ library YieldEngine {
             owner,
             pending,
             age,
-            deadline
+            deadline,
+            ref
         );
         cell.exitTicketIds[owner].push(ticketId);
         cell.sides[dir].pending += pending;
         m.data.activeWorking[dir] -= pending;
-        emit IYieldEvents.ExitRequested(ticketId, market, owner, PriceGrid.boundary(id, 1), dir, deadline, pending);
+        emit IYieldEvents.ExitRequested(
+            ticketId,
+            market,
+            owner,
+            PriceGrid.boundary(id, 1),
+            dir,
+            deadline,
+            pending,
+            ref.domain,
+            ref.generation
+        );
     }
 
     function claim(
@@ -200,6 +312,7 @@ library YieldEngine {
         uint16 id,
         address owner,
         uint256[] calldata tickets,
+        OwnershipRef[] calldata refs,
         uint8 tokenMask,
         bool collectYield,
         bool active,
@@ -209,9 +322,10 @@ library YieldEngine {
         syncCell(s, market, id);
         Market storage m = s.markets[market];
         (uint256[2] memory raw, uint256[2] memory forfeited) = ProductSum.claim(
-            m.cells[id].ownership,
+            m.cells[id].accounts,
             s.ticketsById,
             tickets,
+            refs,
             ProductSum.Claim(market, id, owner, tokenMask, collectYield, active, principal, clock())
         );
         s.liability[m.data.tokens[0]] -= forfeited[0];
@@ -249,23 +363,50 @@ library YieldEngine {
             );
             if (size == 0) break;
             uint256 asset = size * UNIT;
-            uint256 proceeds = YieldMath.conversionNet(quote * UNIT, ACTIVE_FEE_BPS);
-            moveAvailable(m, id, dir, -int256(asset));
-            moveAvailable(m, id, 1 - dir, int256(proceeds));
+            Fill memory fill = Fill(id, net, quote, 0, 0, 0, 0);
+            allocateSwap(m, market, dir, asset, fill);
             s.liability[m.data.tokens[dir]] -= asset;
-            s.liability[m.data.tokens[1 - dir]] += proceeds;
+            s.liability[m.data.tokens[1 - dir]] += fill.limitProceedsX36 + fill.rangeProceedsX36;
             if (!m.data.refInitialized || YieldMath.distance(m.data.refTick, tick, dir) > 0) {
                 m.data.refTick = tick;
                 m.data.refInitialized = true;
             }
             result.asset += net;
             result.quote += quote;
-            result.fills = FillBuffer.append(result.fills, count++, Fill(id, net, quote, 0));
+            result.fills = FillBuffer.append(result.fills, count++, fill);
             if (size != depth || (dir == 0 ? id == CELL_COUNT - 1 : id == 0)) break;
             cursor = dir == 0 ? id + 1 : id - 1;
         }
         FillBuffer.finish(result.fills, count);
         checkAdmission(s, m.data.tokens[1 - dir]);
+    }
+
+    function allocateSwap(Market storage m, bytes32 market, uint8 dir, uint256 asset, Fill memory fill) private {
+        Cell storage cell = m.cells[fill.cell];
+        Side storage side = cell.sides[dir];
+        fill.limitAssetX36 = Math.mulDiv(asset, side.limitAvailable, side.available);
+        (fill.limitProceedsX36, fill.rangeProceedsX36) = ProductSum.splitQuote(
+            fill.quote * UNIT,
+            fill.limitAssetX36,
+            asset
+        );
+        if (fill.limitAssetX36 != 0) {
+            side.limitAvailable -= fill.limitAssetX36;
+            ProductSum.Limit storage limit = cell.accounts.limits[dir];
+            ProductSum.convert(limit.generations[limit.latest], fill.limitProceedsX36);
+            emit IYieldEvents.Converted(
+                market,
+                PriceGrid.boundary(fill.cell, 1),
+                dir,
+                limit.latest,
+                fill.limitAssetX36,
+                fill.limitProceedsX36,
+                fill.rangeProceedsX36
+            );
+            completeLimit(cell, market, fill.cell, dir);
+        }
+        moveAvailable(m, fill.cell, dir, -int256(asset));
+        if (fill.rangeProceedsX36 != 0) moveAvailable(m, fill.cell, 1 - dir, int256(fill.rangeProceedsX36));
     }
 
     function openRental(
@@ -290,6 +431,7 @@ library YieldEngine {
             result.quote += fill.quote;
             if (result.quote > limits.maxQuote || result.yieldAmount > limits.maxYield) revert LimitExceeded();
             result.fills[i].yieldAmount = full;
+            result.fills[i].limitAssetX36 = fill.limitAssetX36;
         }
         m.data.activeWorking[dir] = working;
         address assetToken = m.data.tokens[dir];
@@ -323,6 +465,11 @@ library YieldEngine {
         );
         TimeGrid.point(side.maturities, order.end, fill.asset, fill.quote, true);
         uint256 principal = fill.asset * UNIT;
+        fill.limitAssetX36 = Math.mulDiv(principal, side.limitAvailable, side.available);
+        if (fill.limitAssetX36 != 0) {
+            side.limitAvailable -= fill.limitAssetX36;
+            side.limitWorking += fill.limitAssetX36;
+        }
         side.working += principal;
         side.locked += fill.quote;
         moveAvailable(m, fill.cell, dir, -int256(principal));
@@ -412,22 +559,28 @@ library YieldEngine {
         uint256 grossQuote = amount.quote * UNIT;
         uint256 yieldAmount = amount.yieldAmount * UNIT;
         (ProductSum.Settlement memory allocation, uint256 ordinal) = ProductSum.fund(
-            cell.ownership,
+            cell.accounts,
             dir,
             x,
             grossQuote,
             yieldAmount,
             side.pending,
+            side.limitWorking,
+            activeWorking(side),
             matured
         );
         side.working -= x;
+        if (allocation.limitPrincipal != 0) {
+            side.limitWorking -= allocation.limitPrincipal;
+            if (!matured) side.limitAvailable += allocation.limitPrincipal;
+        }
         side.pending -= allocation.exitPrincipal;
         side.locked -= amount.quote;
         m.data.activeWorking[dir] -= x - allocation.exitPrincipal;
         address assetToken = m.data.tokens[dir];
         address quoteToken = m.data.tokens[1 - dir];
         s.workingByToken[assetToken] -= x;
-        s.liability[quoteToken] -= grossQuote - allocation.exitQuote - allocation.activeQuote;
+        s.liability[quoteToken] -= grossQuote - allocation.exitQuote - allocation.limitQuote - allocation.rangeQuote;
         if (!matured) s.liability[assetToken] += x + yieldAmount;
 
         if (allocation.exitPrincipal != 0) {
@@ -442,8 +595,22 @@ library YieldEngine {
                 allocation.exitYield
             );
         }
-        if (allocation.activeAsset != 0) moveAvailable(m, id, dir, int256(allocation.activeAsset));
-        if (allocation.activeQuote != 0) moveAvailable(m, id, 1 - dir, int256(allocation.activeQuote));
+        if (matured) {
+            emit IYieldEvents.Converted(
+                market,
+                PriceGrid.boundary(id, 1),
+                dir,
+                allocation.limitPrincipal == 0 ? 0 : cell.accounts.limits[dir].latest,
+                allocation.limitPrincipal,
+                allocation.limitQuote,
+                allocation.rangeQuote
+            );
+            if (allocation.limitPrincipal != 0) completeLimit(cell, market, id, dir);
+            if (allocation.rangeQuote != 0) moveAvailable(m, id, 1 - dir, int256(allocation.rangeQuote));
+        } else {
+            uint256 returned = allocation.limitPrincipal + allocation.rangePrincipal;
+            if (returned != 0) moveAvailable(m, id, dir, int256(returned));
+        }
     }
 
     function moveAvailable(Market storage m, uint16 id, uint8 dir, int256 delta) private {
@@ -490,7 +657,7 @@ library YieldEngine {
             if (asset != 0) {
                 uint256 quote = YieldMath.quoteAt(tick, dir, asset);
                 if (quote > MAX_ACCOUNTING_AMOUNT) revert LimitExceeded();
-                result.fills = FillBuffer.append(result.fills, search.count++, Fill(id, asset, quote, 0));
+                result.fills = FillBuffer.append(result.fills, search.count++, Fill(id, asset, quote, 0, 0, 0, 0));
                 result.asset += asset;
             }
             if (dir == 0 ? id == 0 : id == CELL_COUNT - 1) break;

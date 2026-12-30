@@ -1,6 +1,6 @@
 {
   "version": "0.7",
-  "feeTo": null,
+  "feeTo": "0xD5744d1f326273514dd6d94922a87b6CC326CA8E",
   "infra": {
     "CreateX": {
       "method": "CREATE3",
@@ -36,15 +36,39 @@
     }
   },
   "libraries": {
-    "YieldEngine": {}
+    "ProductSum": {
+      "address": "0xdfc9FFEDa86587F71E83Fa8538aC8E8227D5e239",
+      "salt": "0x000000000000000000000000000000000000000000dc7eb4e7de5c1ea0aba587",
+      "initCodeHash": "0xbdab1b44bfc12e9295eb6062b0bd068fa028cfafb3f19a0fab4f5a7bc2ce4e2f",
+      "runtimeCodeHash": "0xf5ddfbe15f5743784218c80da1e72f4e42c9d0306541feb0cd6b21a2ad8dee87"
+    },
+    "YieldEngine": {
+      "address": "0x666D40815EC280F332b3Ce2B93888F0E43C4153E",
+      "salt": "0x000000000000000000000000000000000000000000d3573abb0e00f25da0c9fc",
+      "initCodeHash": "0x015589adf837aa71d7db82476086179eca5fd64351960d19581fe18de70940fb",
+      "runtimeCodeHash": "0xdd8f09b5018e3335f662d4798f59c49605a5db568da0868127759b2593683c41"
+    }
   },
   "contracts": {
     "YieldOrders": {
       "addressPrefix": "0x00007",
       "salt": "0x00000000000000000000000000000000000000000082506df96660a646083a5d",
-      "address": "0x00007c2a466B803967dAA3C05E8Ec472075f7A8a"
+      "address": "0x00007c2a466B803967dAA3C05E8Ec472075f7A8a",
+      "initCodeHash": "0xf194f975fd37dddf08a4d919edbea38acbf15d37fd531de0fb000f3571208474",
+      "runtimeCodeHash": "0x03192404b5422552cbfd66732139c3cf11953ea070f9dbca9cd6221bbb61c718",
+      "deployments": {}
     },
-    "YieldLens": {},
-    "YieldFlash": {}
+    "YieldLens": {
+      "address": "0xc806BF0d8A82c423877E483b084766057d0685c1",
+      "salt": "0x0000000000000000000000000000000000000000001f7fe8a80909a64f291d05",
+      "initCodeHash": "0x8c7adec4349a20d3a80cc356b86f0cced106bc150c7f5fa004610f5026307042",
+      "runtimeCodeHash": "0x233c3f5f2167f5cc9035a69ab7802719cdc712d1120513e861fe0574f21afd54"
+    },
+    "YieldFlash": {
+      "address": "0xE1C31151370a26921BBE0a531105bB908fE5D479",
+      "salt": "0x000000000000000000000000000000000000000000a448aab44703c0e1252270",
+      "initCodeHash": "0x1bdb9333d938814e2c61e1317f63b89524532c20f3060c5f533c1c2d85a7a719",
+      "runtimeCodeHash": "0x66aee0afb8ce5a5d07faaf11fc1ea1c61ae1780969826e81fcd4cbd4055f48b8"
+    }
   }
 }

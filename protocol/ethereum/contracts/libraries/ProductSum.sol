@@ -5,7 +5,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Uint512} from "./Uint512.sol";
 import {YieldMath} from "./YieldMath.sol";
 import "../Constants.sol";
-import {InvalidInput, InvalidState, LimitExceeded, Unauthorized} from "../interfaces/YieldTypes.sol";
+import {InvalidInput, InvalidState, LimitExceeded, Unauthorized, OwnershipRef} from "../interfaces/YieldTypes.sol";
 
 struct Funding {
     Uint512.Value end;
@@ -26,17 +26,27 @@ struct Ticket {
     Uint512.Value processed;
     uint256 vestedProcessed;
     uint256 forfeitedProcessed;
+    OwnershipRef ownership;
 }
 
 struct Provider {
-    address exitRecipient;
     uint256 shares;
     uint64 timestamp;
+    bool registered;
     Uint512.Value[2] checkpoint;
     uint256[2] remainder;
     uint256[2] owed;
+    uint256[2] completedPaid;
+    Uint512.Value proceedsCheckpoint;
+    uint256 proceedsRemainder;
+    uint256 proceeds;
+}
+
+struct Credits {
+    address exitRecipient;
     uint256[2] vested;
     uint256[2] principal;
+    uint256[2] proceedsRemainder;
 }
 
 library ProductSum {
@@ -51,7 +61,31 @@ library ProductSum {
         uint256 shares;
         Uint512.Value[2] index;
         mapping(address => Provider) providers;
+        Uint512.Value proceedsIndex;
+        bool completed;
+    }
+
+    struct Limit {
+        uint256 latest;
+        mapping(uint256 => Ownership) generations;
+    }
+
+    struct Accounts {
+        Ownership range;
+        Limit[2] limits;
+        mapping(address => Credits) credits;
         Queue[2] exits;
+    }
+
+    function ownership(
+        Accounts storage accounts,
+        OwnershipRef memory ref
+    ) internal view returns (Ownership storage pool) {
+        if (ref.domain == 0 && ref.generation == 0) return accounts.range;
+        if (ref.domain == 0 || ref.domain > 2 || ref.generation == 0) revert InvalidInput();
+        Limit storage limit = accounts.limits[ref.domain - 1];
+        if (ref.generation > limit.latest) revert InvalidInput();
+        return limit.generations[ref.generation];
     }
 
     struct Burn {
@@ -66,9 +100,23 @@ library ProductSum {
         uint256 exitAsset;
         uint256 exitQuote;
         uint256 exitYield;
-        uint256 activeAsset;
-        uint256 activeQuote;
-        uint256 activeYield;
+        uint256 limitPrincipal;
+        uint256 rangePrincipal;
+        uint256 limitQuote;
+        uint256 rangeQuote;
+        uint256 limitYield;
+        uint256 rangeYield;
+    }
+
+    function splitQuote(
+        uint256 grossQuote,
+        uint256 limitPrincipal,
+        uint256 principal
+    ) internal pure returns (uint256 limitQuote, uint256 rangeQuote) {
+        if (principal == 0) return (0, 0);
+        uint256 limitGross = Math.mulDiv(grossQuote, limitPrincipal, principal);
+        limitQuote = YieldMath.conversionNet(limitGross, LIMIT_FEE_BPS);
+        rangeQuote = YieldMath.conversionNet(grossQuote - limitGross, ACTIVE_FEE_BPS);
     }
 
     function split(
@@ -76,18 +124,24 @@ library ProductSum {
         uint256 grossQuote,
         uint256 yieldX36,
         uint256 pending,
+        uint256 limitWorking,
+        uint256 activeWorking,
         bool matures
     ) internal pure returns (Settlement memory values) {
         values.exitPrincipal = Math.min(pending, principal);
+        uint256 active = principal - values.exitPrincipal;
+        if (active != 0) values.limitPrincipal = Math.mulDiv(active, limitWorking, activeWorking);
+        values.rangePrincipal = active - values.limitPrincipal;
         if (matures) {
             uint256 exitGross = Math.mulDiv(grossQuote, values.exitPrincipal, principal);
             values.exitQuote = YieldMath.conversionNet(exitGross, EXIT_FEE_BPS);
-            values.activeQuote = YieldMath.conversionNet(grossQuote - exitGross, ACTIVE_FEE_BPS);
+            (values.limitQuote, values.rangeQuote) = splitQuote(grossQuote - exitGross, values.limitPrincipal, active);
         } else {
             values.exitAsset = values.exitPrincipal;
-            values.activeAsset = principal - values.exitAsset;
             values.exitYield = Math.mulDiv(yieldX36, values.exitPrincipal, principal);
-            values.activeYield = yieldX36 - values.exitYield;
+            uint256 activeYield = yieldX36 - values.exitYield;
+            if (active != 0) values.limitYield = Math.mulDiv(activeYield, values.limitPrincipal, active);
+            values.rangeYield = activeYield - values.limitYield;
         }
     }
 
@@ -98,8 +152,9 @@ library ProductSum {
         uint256[2] calldata minimum,
         uint256[2] memory principal,
         int24[2] memory valuationTicks,
+        uint256 budget,
         uint64 nowTime
-    ) internal returns (uint256) {
+    ) public {
         Provider storage p = cell.providers[owner];
         checkpoint(cell, p);
         for (uint8 dir; dir < 2; ++dir) {
@@ -107,15 +162,41 @@ library ProductSum {
                 if (minimum[dir] != 0) revert LimitExceeded();
                 continue;
             }
-            uint256 shares = mintAmount(cell.shares, raw[dir], principal[dir], principal[1 - dir], valuationTicks[dir]);
-            if (shares == 0 || shares < minimum[dir] || cell.shares + shares > MAX_TOTAL_SHARES) revert LimitExceeded();
+            uint256 shares = mintAmount(
+                cell.shares,
+                raw[dir],
+                principal[dir],
+                principal[1 - dir],
+                valuationTicks[dir],
+                budget
+            );
+            if (shares == 0 || shares < minimum[dir] || cell.shares + shares > budget) revert LimitExceeded();
             p.shares += shares;
             if (p.shares < SHARE_UNIT) revert LimitExceeded();
             cell.shares += shares;
             principal[dir] += raw[dir] * UNIT;
         }
         p.timestamp = nowTime;
-        return p.shares;
+    }
+
+    function mintLimit(
+        Ownership storage pool,
+        address owner,
+        uint256 raw,
+        uint256 minimum,
+        uint256 principal,
+        uint256 budget,
+        uint64 nowTime
+    ) public {
+        Provider storage p = pool.providers[owner];
+        checkpoint(pool, p);
+        checkpointProceeds(pool, p);
+        uint256 shares = mintAmount(pool.shares, raw, principal, 0, 0, budget);
+        if (shares == 0 || shares < minimum || pool.shares + shares > budget) revert LimitExceeded();
+        p.shares += shares;
+        if (p.shares < SHARE_UNIT) revert LimitExceeded();
+        pool.shares += shares;
+        p.timestamp = nowTime;
     }
 
     function mintAmount(
@@ -123,14 +204,15 @@ library ProductSum {
         uint256 raw,
         uint256 own,
         uint256 opposite,
-        int24 tick
+        int24 tick,
+        uint256 budget
     ) private pure returns (uint256) {
         if (supply == 0) return raw * SHARE_UNIT;
         Uint512.Value memory value = Uint512.from(own);
         if (opposite != 0) value = value.add(YieldMath.convertUp(YieldMath.priceAt(tick), opposite));
         if (value.isZero()) revert InvalidState();
         Uint512.Value memory numerator = Uint512.mul(raw * UNIT, supply);
-        if (numerator.gte(value.mulSmall(MAX_TOTAL_SHARES - supply + 1))) revert LimitExceeded();
+        if (numerator.gte(value.mulSmall(budget - supply + 1))) revert LimitExceeded();
         return numerator.div(value);
     }
 
@@ -140,41 +222,50 @@ library ProductSum {
 
     function burn(
         Ownership storage cell,
+        Credits storage credits,
         address owner,
         uint256 shares,
         uint256[2] memory available,
         uint256[2] memory working,
         uint256[2] calldata minimum,
-        uint64 nowTime
-    ) internal returns (Burn memory result) {
+        uint64 nowTime,
+        bool limit
+    ) public returns (Burn memory result) {
         Provider storage p = cell.providers[owner];
-        if (shares == 0 || shares > p.shares || nowTime == p.timestamp) revert InvalidInput();
+        if (cell.completed || shares == 0 || shares > p.shares || nowTime == p.timestamp) revert InvalidInput();
         uint256 remaining = p.shares - shares;
         if (remaining != 0 && remaining < SHARE_UNIT) revert LimitExceeded();
         checkpoint(cell, p);
+        if (limit) checkpointProceeds(cell, p);
         result.age = uint64(vestingAge(p.timestamp, nowTime));
         for (uint8 dir; dir < 2; ++dir) {
             uint256 attributable = shareOf(p.owed[dir], shares, p.shares);
             uint256 vested = vestedAt(attributable, result.age);
             p.owed[dir] -= attributable;
-            p.vested[dir] += vested;
+            credits.vested[dir] += vested;
             result.forfeited[dir] = attributable - vested;
             if (remaining == 0) p.remainder[dir] = 0;
             uint256 immediate = shareOf(available[dir], shares, cell.shares);
             if (immediate < minimum[dir]) revert LimitExceeded();
-            p.principal[dir] += immediate;
+            credits.principal[dir] += immediate;
             result.immediate[dir] = immediate;
             result.pending[dir] = shareOf(working[dir], shares, cell.shares);
         }
         p.shares = remaining;
         cell.shares -= shares;
-        if (cell.shares == 0) delete cell.index;
+        if (!limit && cell.shares == 0) delete cell.index;
     }
 
-    function gain(Ownership storage cell, uint8 dir, uint256 yieldX36) private {
-        if (yieldX36 == 0) return;
-        (Uint512.Value memory increment, ) = Uint512.mul(yieldX36, INDEX_SCALE).divWord(cell.shares);
-        cell.index[dir] = cell.index[dir].add(increment);
+    function accrue(Uint512.Value storage index, uint256 amount, uint256 shares) private {
+        if (amount == 0) return;
+        (Uint512.Value memory increment, ) = Uint512.mul(amount, INDEX_SCALE).divWord(shares);
+        Uint512.Value memory next = index.add(increment);
+        index.hi = next.hi;
+        index.lo = next.lo;
+    }
+
+    function convert(Ownership storage pool, uint256 quote) public {
+        accrue(pool.proceedsIndex, quote, pool.shares);
     }
 
     function vestingAge(uint256 timestamp, uint256 nowTime) internal pure returns (uint256) {
@@ -191,7 +282,7 @@ library ProductSum {
         uint256 shares,
         uint256 remainder
     ) internal pure returns (uint256 amount, uint256 residual) {
-        if (shares == 0) return (0, 0);
+        if (shares == 0) return (0, remainder);
         Uint512.Value memory numerator = current.sub(prior).mulSmall(shares).add(Uint512.from(remainder));
         (amount, residual) = Uint512.divPair(numerator.hi, numerator.lo, INDEX_SCALE);
     }
@@ -206,31 +297,20 @@ library ProductSum {
         }
     }
 
-    function debit(
-        Ownership storage cell,
-        address owner,
-        uint8 mask,
-        bool collect,
-        bool active,
-        bool principal,
-        uint64 nowTime
-    ) private returns (uint256[2] memory raw) {
-        Provider storage p = cell.providers[owner];
-        uint256 age = vestingAge(p.timestamp, nowTime);
-        if (active) checkpoint(cell, p);
-        for (uint8 dir; dir < 2; ++dir) {
-            if (mask & (1 << dir) == 0) continue;
-            uint256 eligible = active ? vestedAt(p.owed[dir], age) : 0;
-            uint256 credit = collect ? p.vested[dir] : 0;
-            raw[dir] = (credit + eligible + (principal ? p.principal[dir] : 0)) / UNIT;
-            uint256 payout = raw[dir] * UNIT;
-            uint256 fromCredit = Math.min(credit, payout);
-            uint256 fromActive = Math.min(eligible, payout - fromCredit);
-            p.vested[dir] -= fromCredit;
-            p.owed[dir] -= fromActive;
-            p.principal[dir] -= payout - fromCredit - fromActive;
-        }
-        if (active && p.shares != 0 && age < TERM) p.timestamp = nowTime;
+    function checkpointProceeds(Ownership storage pool, Provider storage p) private {
+        (uint256 amount, uint256 remainder) = earned(
+            pool.proceedsIndex,
+            p.proceedsCheckpoint,
+            p.shares,
+            p.proceedsRemainder
+        );
+        p.proceeds += amount;
+        p.proceedsRemainder = remainder;
+        p.proceedsCheckpoint = pool.proceedsIndex;
+    }
+
+    function eligibleYield(uint256 owed, uint256 completedPaid, uint256 age) internal pure returns (uint256) {
+        return vestedAt(owed + completedPaid, age) - completedPaid;
     }
 
     function issue(
@@ -242,7 +322,8 @@ library ProductSum {
         address owner,
         uint256 pending,
         uint64 age,
-        uint64 deadline
+        uint64 deadline,
+        OwnershipRef memory ref
     ) internal {
         ticket.owner = owner;
         ticket.deadline = deadline;
@@ -253,6 +334,7 @@ library ProductSum {
         ticket.start = queue.issued;
         ticket.end = ticket.start.add(Uint512.from(pending));
         ticket.processed = ticket.start;
+        ticket.ownership = ref;
         queue.issued = ticket.end;
     }
 
@@ -268,36 +350,47 @@ library ProductSum {
         newForfeited = total - vested - forfeitedProcessed;
     }
 
-    function crystallize(Ownership storage cell, Ticket storage t) private returns (uint256 forfeited) {
-        (Funding memory delta, Uint512.Value memory end) = funded(cell.exits[t.direction], t);
+    function crystallize(
+        Accounts storage accounts,
+        Credits storage credits,
+        Ticket storage t
+    ) private returns (uint256 forfeited) {
+        (Funding memory delta, Uint512.Value memory end) = funded(accounts.exits[t.direction], t);
         if (t.processed.gte(end)) return 0;
         t.processed = end;
-        Provider storage p = cell.providers[t.owner];
-        p.principal[t.direction] += delta.asset.narrow();
-        p.principal[1 - t.direction] += delta.quote.narrow();
+        credits.principal[t.direction] += delta.asset.narrow();
+        credits.principal[1 - t.direction] += delta.quote.narrow();
         uint256 vested;
         (vested, forfeited) = ticketVesting(t.vestedProcessed, t.forfeitedProcessed, delta.yieldAmount.narrow(), t.age);
-        p.vested[t.direction] += vested;
+        credits.vested[t.direction] += vested;
         t.vestedProcessed += vested;
         t.forfeitedProcessed += forfeited;
     }
 
     function fund(
-        Ownership storage cell,
+        Accounts storage accounts,
         uint8 dir,
         uint256 principal,
         uint256 grossQuote,
         uint256 yieldX36,
         uint256 pending,
+        uint256 limitWorking,
+        uint256 activeWorking,
         bool matures
-    ) internal returns (Settlement memory allocation, uint256 ordinal) {
-        allocation = split(principal, grossQuote, yieldX36, pending, matures);
+    ) public returns (Settlement memory allocation, uint256 ordinal) {
+        allocation = split(principal, grossQuote, yieldX36, pending, limitWorking, activeWorking, matures);
         if (allocation.exitPrincipal != 0) {
-            Queue storage queue = cell.exits[dir];
+            Queue storage queue = accounts.exits[dir];
             ordinal = queue.funding.length;
             append(queue, allocation.exitPrincipal, allocation.exitAsset, allocation.exitQuote, allocation.exitYield);
         }
-        gain(cell, dir, allocation.activeYield);
+        accrue(accounts.range.index[dir], allocation.rangeYield, accounts.range.shares);
+        if (allocation.limitYield != 0 || allocation.limitQuote != 0) {
+            Limit storage limit = accounts.limits[dir];
+            Ownership storage pool = limit.generations[limit.latest];
+            accrue(pool.index[dir], allocation.limitYield, pool.shares);
+            accrue(pool.proceedsIndex, allocation.limitQuote, pool.shares);
+        }
     }
 
     struct Claim {
@@ -311,26 +404,86 @@ library ProductSum {
         uint64 nowTime;
     }
 
+    function validateClaimOrder(OwnershipRef[] calldata refs) internal pure {
+        for (uint256 i = 1; i < refs.length; ++i) {
+            OwnershipRef calldata previous = refs[i - 1];
+            OwnershipRef calldata current = refs[i];
+            if (
+                current.domain < previous.domain ||
+                (current.domain == previous.domain && current.generation <= previous.generation)
+            ) revert InvalidInput();
+        }
+    }
+
     function claim(
-        Ownership storage cell,
+        Accounts storage accounts,
         mapping(uint256 => Ticket) storage allTickets,
         uint256[] calldata selected,
+        OwnershipRef[] calldata refs,
         Claim memory request
-    ) internal returns (uint256[2] memory raw, uint256[2] memory forfeited) {
+    ) public returns (uint256[2] memory raw, uint256[2] memory forfeited) {
+        validateClaimOrder(refs);
+        Credits storage credits = accounts.credits[request.owner];
         for (uint256 i; i < selected.length; ++i) {
             Ticket storage t = allTickets[selected[i]];
             if (t.owner != request.owner || t.market != request.market || t.cell != request.cell) revert Unauthorized();
-            forfeited[t.direction] += crystallize(cell, t);
+            forfeited[t.direction] += crystallize(accounts, credits, t);
         }
-        raw = debit(
-            cell,
-            request.owner,
-            request.mask,
-            request.collectYield,
-            request.active,
-            request.principal,
-            request.nowTime
-        );
+        uint256[2][] memory eligible = new uint256[2][](request.active ? refs.length : 0);
+        uint256[2] memory total;
+        for (uint256 i; i < refs.length; ++i) {
+            OwnershipRef calldata ref = refs[i];
+            Ownership storage pool = ownership(accounts, ref);
+            Provider storage p = pool.providers[request.owner];
+            if (!p.registered) revert Unauthorized();
+            if (request.principal && ref.domain != 0) poolProceeds(pool, p, credits, 2 - ref.domain);
+            if (!request.active) continue;
+            checkpoint(pool, p);
+            uint256 age = vestingAge(p.timestamp, request.nowTime);
+            if (pool.completed) {
+                for (uint8 dir; dir < 2; ++dir) {
+                    if (request.mask & (1 << dir) == 0) continue;
+                    uint256 vested = eligibleYield(p.owed[dir], p.completedPaid[dir], age);
+                    if (vested == 0) continue;
+                    p.owed[dir] -= vested;
+                    p.completedPaid[dir] += vested;
+                    credits.vested[dir] += vested;
+                }
+                continue;
+            }
+            for (uint8 dir; dir < 2; ++dir) {
+                eligible[i][dir] = vestedAt(p.owed[dir], age);
+                total[dir] += eligible[i][dir];
+            }
+            if (p.shares != 0 && age < TERM) p.timestamp = request.nowTime;
+        }
+        for (uint8 dir; dir < 2; ++dir) {
+            if (request.mask & (1 << dir) == 0) continue;
+            uint256 vested = request.collectYield ? credits.vested[dir] : 0;
+            raw[dir] = (vested + total[dir] + (request.principal ? credits.principal[dir] : 0)) / UNIT;
+            uint256 payout = raw[dir] * UNIT;
+            uint256 fromVested = Math.min(vested, payout);
+            credits.vested[dir] -= fromVested;
+            payout -= fromVested;
+            for (uint256 i; i < eligible.length && payout != 0; ++i) {
+                uint256 fromYield = Math.min(eligible[i][dir], payout);
+                if (fromYield == 0) continue;
+                Ownership storage pool = ownership(accounts, refs[i]);
+                Provider storage p = pool.providers[request.owner];
+                p.owed[dir] -= fromYield;
+                payout -= fromYield;
+            }
+            credits.principal[dir] -= payout;
+        }
+    }
+
+    function poolProceeds(Ownership storage pool, Provider storage p, Credits storage credits, uint8 token) private {
+        checkpointProceeds(pool, p);
+        uint256 remainder = credits.proceedsRemainder[token] + p.proceedsRemainder;
+        credits.principal[token] += p.proceeds + remainder / INDEX_SCALE;
+        credits.proceedsRemainder[token] = remainder % INDEX_SCALE;
+        p.proceeds = 0;
+        p.proceedsRemainder = 0;
     }
 
     // The FIFO ledger indexes cumulative funding by retired pending principal.

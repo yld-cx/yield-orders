@@ -12,7 +12,7 @@ Yield Orders is an immutable, permissionless liquidity primitive that unifies tr
 
 **Design standard:** Simple Core. Powerful Lens. Smart SDK. Core owns financial state and invariant enforcement; Lens provides read-only discovery and previews; the SDK composes user-authorized operations. No external oracle, mandatory keeper, event indexer or trusted quote service. Owners can discover and settle their positions directly from onchain state. Financial settlement never enumerates providers or owner histories.
 
-**Unrestricted execution. Incremental settlement. Only executable liquidity.** No arbitrary fixed cell, fill, Rent-leg, candidate or batch caps. Explicit user limits, mathematical bounds and actual transaction resources apply. Every accepted position must have an independently executable settlement path; large positions may require multiple transactions. This is not a guarantee of transaction inclusion.
+**Incremental settlement.** Cell, fill, Rent-leg, candidate, ticket and ownership batch sizes are caller-selected within execution resources. Explicit user limits and mathematical bounds apply. Every accepted position must have an independently executable settlement path. Large positions may require multiple transactions.
 
 This specification defines economic outcomes, accounting, rights and invariants. [Ethereum](ethereum.md) and [Solana](solana.md) define chain-specific architectural requirements; [Product](product.md) defines user-facing behavior. Concrete interfaces, storage layout, commands and measured build results belong to the implementation and its documentation.
 
@@ -26,11 +26,11 @@ One Market per unordered token pair. Provide creates liquidity; Swap converts im
 
 | Action | Economic effect |
 | --- | --- |
-| Provide | Wallet tokens become Active liquidity. |
-| Swap | Available Asset moves to taker, net of taker fee; net Quote becomes opposite Active liquidity. |
+| Provide | Wallet tokens become Active liquidity with immutable Limit or Range intention. |
+| Swap | Available Asset moves to the taker after fees. Range Quote reinvests and Limit Quote becomes claimable principal. |
 | Rent | Available Asset moves to renter; full Quote locks. |
 | Repay | Asset and accrued Yield return; proportional locked Quote releases. |
-| Mature | Remaining locked Quote funds Exit first, then opposite Active liquidity, net of conversion fees. |
+| Mature | Remaining locked Quote funds FIFO Exit first, then Limit proceeds and opposite Range liquidity, net of conversion fees. |
 | Renew | Atomic Repay and new Rent of the selected amount; transfers net where valid. |
 | Exit | Active ownership burns; principal becomes funded credit and/or pending Exit. |
 | Withdraw | Funded principal transfers to an authorized recipient. |
@@ -60,14 +60,14 @@ A provider may Exit subject to the same-timestamp guard. Available principal is 
 | BPS | 10,000 |
 | UNIT / INDEX_SCALE | 10^36 |
 | SHARE_UNIT | 10^18 |
-| MAX_TOTAL_SHARES | 10^48 per cell |
+| MAX_TOTAL_SHARES | 10^48 Active shares per cell across all domains |
 | MAX_ACCOUNTING_AMOUNT | 10^30 raw units per token (EVM reference envelope) |
 
 The immutable Market identity derives from the two distinct, canonically ordered token identities. On EVM the Market ID is the hash of the ABI-encoded, address-sorted pair. Creation is permissionless, creates no inventory and does not initialize REF. It does not certify token compatibility. No global Market or token registry is required; a known pair can be looked up directly.
 
-Canonical price `p(t)=1.0001^t` is raw token1 per raw token0. A cell `[lower, upper]` has `upper=lower+PRICE_GRID`; bid `b=p(lower)`, ask `a=p(upper)`. Direction 0 delivers token0 at ask and receives token1. Direction 1 delivers token1 at reciprocal bid and receives token0. Prices are gross contractual conversion prices. Human display accounts for both decimals and inversion; it never governs arithmetic. Adjacent boundaries differ by approximately 1.005%. A Limit is one cell; Range is multi-cell ownership with the same reinvestment rules. There is no one-shot Limit or Regular/Linked flag.
+Canonical price `p(t)=1.0001^t` is raw token1 per raw token0. A cell `[lower, upper]` has `upper=lower+PRICE_GRID`; bid `b=p(lower)`, ask `a=p(upper)`. Direction 0 delivers token0 at ask and receives token1. Direction 1 delivers token1 at reciprocal bid and receives token0. Prices are gross contractual conversion prices. Human display accounts for both decimals and inversion. Adjacent boundaries differ by approximately 1.005%. The product normally places a Limit in one cell and a Range across multiple cells.
 
-**Only executable liquidity.** Every supported cell is mathematically executable for one raw unit in either direction under the Quote cap. Validate alignment, complete consecutive ranges and both boundaries. Reject rather than silently clamp invalid selections. Conversion proceeds stay in the same valid cell. Distant supply and sub-raw residuals remain valid; no arbitrary economic minimum deposit. Supported price does not guarantee current depth or admission headroom. Chain-specific narrower mathematical envelopes require parity review.
+**Only executable liquidity.** Every supported cell is mathematically executable for one raw unit in either direction under the Quote cap. Validate alignment, complete consecutive ranges and both boundaries. Reject invalid selections. Range proceeds reinvest in the same cell. Distant supply and sub-raw residuals remain valid. Supported price does not guarantee current depth or admission headroom. Chain-specific narrower mathematical envelopes require parity review.
 
 **Directional REF.** Store an initialized bit; zero is a valid tick. The first successful nonzero Swap fill initializes REF. Each subsequent actual fill updates it only in its trade direction:
 
@@ -82,15 +82,15 @@ Better-price execution on either side remains valid but cannot move REF against 
 
 # 3. Price Grid — shared cells and native Ranges
 
-Each initialized cell has one shared two-sided Active ownership supply. Providers allocate either or both tokens across one or more cells. A Range can span consecutive cells; separate transactions may build or change it incrementally. There is no separate Range identity in financial accounting, dynamic segment graph or transferable liquidity receipt. The SDK may choose deterministic allocation and residual placement; equal deposits need not mint equal shares across cells.
+Provide accepts an immutable `exit` intention. With `exit=true`, each converted portion of a Limit earns claimable principal in the opposite token. With `exit=false`, each converted portion of a Range reinvests in the opposite direction in its cell. Both intentions participate in Swap and Rent. A provider can own both in the same cell. To change the intention of provided principal, Exit the selected shares and provide again.
 
-Active Swap and maturity conversions reinvest net proceeds in the opposite direction in the same cell. The two fixed boundaries remain unchanged; repeated conversions do not consume a dynamic segment budget. A provider requests Exit to stop reinvesting the exited shares.
+Each cell has one two-sided Range domain and one Limit domain for each Asset direction. They share executable depth, Rent capacity and pricing, maturity aggregates and FIFO funding. Provide may allocate either or both tokens across consecutive cells. Two-token Limit deposits create independent directional positions. Separate transactions can build a Range incrementally at its fixed cell boundaries.
 
 The book discovers materialized Available inventory of at least one raw unit by direction, skipping empty cells. Best ask is the lowest executable ask; best bid is the highest executable bid. Synchronization and inventory changes update executable discovery. There is no REF cutoff on Swap and no Rent-capacity-dependent removal of Swap liquidity.
 
 **Cursorless lazy discovery.** Due but unsynchronized maturity is an economically final settlement, not yet executable opposite inventory. Synchronize a selected cell and revalidate the ordered materialized path before consuming it. No exact global projected book is promised. A permissionless caller may synchronize known relevant cells. A separate global maturity or Working discovery index is not required by v0.7. Unrelated unsynchronized cells do not block independently accepted settlement or claims.
 
-The finite grid bounds distinct candidates per traversal. Provide, Swap, Rent and claims have no additional arbitrary count caps. Atomic failure, including insufficient gas, reverts all changes; it is not implicit partial execution. Partial trades require explicit authorization. Repay, Renew, Exit and claims support independent smaller amounts or cell/ticket selections. SDK chooses actual transaction sizes.
+The finite grid bounds distinct candidates per traversal. Atomic failure, including insufficient gas, reverts all changes. Partial trades require explicit authorization. Repay, Renew, Exit and claims support independent smaller amounts or cell, ticket and ownership selections. The SDK chooses transaction sizes.
 
 ---
 
@@ -99,76 +99,71 @@ The finite grid bounds distinct candidates per traversal. Provide, Swap, Rent an
 For each cell and direction `k`, use X36 unless stated otherwise:
 
 ```text
-A[k]  = Available principal
-W[k]  = outstanding gross rented Asset principal (materialized)
-E[k]  = pending Exit principal, a subset of W[k]
+A[k]  = AL[k] + AR[k]           // Limit and Range Available
+W[k]  = E[k] + WL[k] + WR[k]    // gross Working (Asset out of custody)
 Wa[k] = W[k] - E[k]             // Active Working
-L[k]  = A[k] + Wa[k]            // Active principal backing cell shares
+L[k]  = A[k] + Wa[k]            // Active principal
 Q[k]  = locked Quote of rents delivering token k, raw token[1-k]
-S     = total integer cell shares, shared across both directions
-0 <= E[k] <= W[k]
-S == 0 || SHARE_UNIT <= S <= MAX_TOTAL_SHARES
 ```
 
-W describes Asset delivered outside custody; it is not a second balance. Q is locked physical token custody. Pending Exit is no longer Active. Funded Exit is a token liability, not share principal or executable liquidity. Rent does not mint shares. Provide and Exit alone mint/burn; Swap, Rent, Repay, Renew and maturity change inventory and funded gain sums. When S=0, both Active principal legs must be zero; pending/funded Exit and historical credits can remain. New Active generations begin at fresh gain checkpoints without erasing old liabilities.
-
-A provider holds `h` integer shares, with book principal `h*L[k]/S` in each direction. For actionable materialized principal views, match Exit rounding: `floor(A[k]*h/S)` Available plus `floor(Wa[k]*h/S)` Working, separately floored in X36. Return zero Active buckets at zero shares. Do not mix pending Exit into Active principal.
+`E` is pending FIFO Exit. Range balances can be derived as `AR=A-AL` and `WR=W-E-WL`. Each domain's shares represent its own Available and Active Working principal. Claims and locked Quote are outside these buckets. The sum of Active Range and both current Limit supplies is at most `MAX_TOTAL_SHARES` per cell. Every nonzero provider share balance is at least `SHARE_UNIT`.
 
 ## 4.1 Mint and burn
 
-Synchronize the relevant cell and provider before any ownership change. In consistent raw-equivalent units, with bid b and ask a:
+Synchronize the affected cell and checkpoint the selected ownership before changing shares. `D` is the deposited token amount in X36. With domain supply `S`, Range principal `R[k]=AR[k]+WR[k]`, bid `b` and ask `a`, mint using the applicable formula.
 
 ```text
-Deposit token0: h = floor(deposit0 * S / (L0 + L1/b))
-Deposit token1: h = floor(deposit1 * S / (L1 + L0*a))
+Range token0: floor(D * S / (R[0] + R[1]/b))
+Range token1: floor(D * S / (R[1] + R[0]*a))
+Limit: floor(D * S / (AL[k] + WL[k]))
 ```
 
-Round valuation denominators conservatively upward before flooring shares at the prescribed precision. The denominator uses the larger book value in the depositing denomination over the contractual band. This protects immediate rational book value, not every future conversion or market value. No extra premium/discount for Working, REF, or locked Quote valuation. Late entrants share future settlement and gain risks but not past funded Yield.
+Round the Range valuation denominator conservatively upward. For Range, mint token0 then token1, with the second mint using updated principal and supply. Each Limit direction has independent supply. Past funded Yield and converted proceeds have no share value. The first mint into an empty pool equals `depositRaw * SHARE_UNIT`. Each positive deposit must mint positive shares, meet its directional minimum and fit the aggregate Active share budget. Skip zero deposits with zero minimum. Partial burns must leave either zero shares or at least `SHARE_UNIT` in the provider balance.
 
-First positive deposit into an empty Active pool (`S=0`, `L0=L1=0`) mints `depositRaw * SHARE_UNIT`. Mint token0 then token1, skipping zero amounts; the second positive mint uses updated principal and supply. Require positive minted shares, enforce directional minimum shares and cap resulting supply. Nonempty zero-value pools cannot mint. Each provider balance H must satisfy `H==0 || H>=SHARE_UNIT`; every positive mint and partial burn preserves it. A full provider burn is allowed subject to ordinary Exit rules. An existing valid account can receive fewer than SHARE_UNIT additional shares. No forced dust burn or transfer of ownership to evade age.
-
-For a burn of `bShares`, compute independently for each direction:
+Apply each burn to its domain's balances, independently per represented direction. The same floors apply to materialized provider principal for the provider's full share balance.
 
 ```text
-immediate = floor(A * bShares / S)
-pending   = floor(Wa * bShares / S)
+immediate = floor(domainAvailable * burnedShares / domainSupply)
+pending   = floor(domainWorking * burnedShares / domainSupply)
 ```
 
-Full cell-supply burn allocates exact residuals. Partial rounding stays backed in Active. Transfer immediate principal to funded credit and pending principal to FIFO entitlement; burn shares, apply §5.2 Yield attribution. Exit must not pay Working as if it were cash. Exit of an account in the same timestamp as its applicable vesting reset is forbidden. Provide resets age; early Active Collect also resets age; fully vested Collect preserves it. The guard applies in every composition, including Flash and Multicall. It is not a complete MEV defense or an additional seven-day lock.
+A full domain-supply burn retires exact residuals. Partial rounding stays in the domain's principal. Available principal moves to funded credit and Working moves to shared FIFO Exit. Checkpoint Limit proceeds and apply §5.2 Yield attribution before burning. Manual Exit requires a timestamp later than the selected ownership's vesting reset, including in Flash and Multicall. Previously converted Limit proceeds remain claimable.
 
 ## 4.2 Position discovery
 
-Two ownership types: **Provide and Rent**. A Provide account is uniquely scoped by deployment, Market, canonical lower cell boundary and owner. A Rent has a deployment-local order ID. Exit is part of the original Provide account, not a third position type. A Range may group several accounts; it does not duplicate ownership.
+Provide references are scoped by deployment, Market, canonical lower cell boundary, owner, domain and generation. Domain 0 is Range with generation 0. Domains 1 and 2 are token0 and token1 Limit respectively, with generation IDs starting at 1 per cell and direction. A Rent has a deployment-local order ID. An Exit ticket records the original Provide reference. A product Range can group several references.
 
-Provide references, Rent IDs and provider-scoped FIFO ticket references must be enumerable through bounded onchain reads without event history. Maintain unique Provide references across repeated deposits, full Exit and re-entry; a successful Renew registers its replacement Rent ID. Failed actions must not create discovery records. Keep outstanding claims discoverable even after shares reach zero or a ticket becomes fully processed. Resolved references may remain in append-only history; current financial state, not list membership, determines active positions. No new position identity, global ID scan or mandatory historical balance ledger. Financial settlement never iterates these discovery lists. Events are optional history/analytics, not a prerequisite to find or recover current positions.
+Provide references, Rent IDs and provider-scoped FIFO ticket references must be enumerable through stable onchain pages without event history. Repeated deposits to the same ownership retain its reference. A successful Renew registers its replacement Rent ID. Failed actions roll back discovery records. Keep outstanding claims discoverable after Limit completion, zero shares or full ticket processing. Current financial state determines what can be recovered. Financial settlement never scans these discovery lists.
 
 ---
 
 # 5. ProductSum — principal, funded Yield and vesting
 
-Fixed shares track Active principal; conversion does not change supply. For funded Active Yield `yX36` in token k, maintain cumulative gain index G, owner checkpoint and fractional remainder:
+Each domain uses ProductSum for funded Yield. For a funded amount `yX36` in token `k` and domain supply `S`, add `floor(yX36 * INDEX_SCALE / S)` to its cumulative Yield index. A Limit generation has a separate Proceeds index in the opposite token. Apply the same rule to the net conversion Quote in X36.
 
 ```text
-G[k] += floor(yX36 * INDEX_SCALE / S)
-numerator = h * (G[k] - checkpoint[k]) + priorRemainder
-owedYieldX36 += floor(numerator / INDEX_SCALE)
+numerator = ownerShares * (index - checkpoint) + priorRemainder
+creditX36 += floor(numerator / INDEX_SCALE)
 remainder = numerator mod INDEX_SCALE
 ```
 
-Checkpoint before share changes. New ownership starts at current index; full provider Exit crystallizes old funded gains and clears its remainder. Reset cell index only at zero total shares, preserving funded credits. Zero shares cannot receive new Active gain. Use checked wide arithmetic and prove generation safety. Per funding event, unallocated index rounding is strictly less than `S/INDEX_SCALE` X36 units (less than 10^-24 raw units under the stated caps). This is not a lifetime bound. Fractional residuals remain backed; no double payment.
+Checkpoint applicable indices before minting or burning. New shares start at the current indices. A full manual provider burn crystallizes funded Yield and clears its Yield remainder while preserving Limit proceeds and their fractional remainder. Range resets the Yield indices when supply reaches zero. Limit indices freeze at generation completion. Principal proceeds are unconditional and can be claimed without burning shares.
 
-At minimum share supply and admitted event size, a gain increment is at most 10^84 (<2^280). Under the conservative lifetime envelope of fewer than 2^64 blocks and 2^64 funding events per block, cumulative index <2^408 and cumulative FIFO funding <2^348. Verify runtime assumptions; this is not infinite-history proof. A provider's reachable unclaimed numerator is bounded by backed funded reserve × INDEX_SCALE plus remainder, because shares stay constant between checkpoints. Do not multiply unrelated independent maxima to infer reachable entitlement. No per-Rent Yield headroom reservation is needed. No synthetic Yield on maturity.
+A Limit generation completes when `AL+WL=0`. In constant time, freeze its indices, mark completion, and exclude its supply from the Active budget. The next deposit in that direction increments the generation ID and starts with fresh indices and shares. Completed references retain funded Yield and proceeds even when old share balances remain visible.
+
+Per index event, unallocated rounding is strictly below `S/INDEX_SCALE` X36 units (less than 10^-24 raw units under the stated caps). The remainder stays backed along with owner fractions. At minimum share supply and the token-wide event bound of 10^66 X36, each Yield or Proceeds increment is at most 10^84 (<2^280). Under the deployment lifetime envelope of fewer than 2^64 blocks and 2^64 index or FIFO events per block, each cumulative index is below 2^408 and each cumulative FIFO stream below 2^348. Verify the runtime block and event assumptions when adopting the envelope. A provider keeps its shares constant between checkpoints. Its index delta times shares is bounded by the backing for its accrued amounts times INDEX_SCALE. Adding a remainder below INDEX_SCALE keeps the numerator below 2^340 at the reference cap, including for completed generations. Any payout calculation sums disjoint backed reserves. Cumulative crystallized completed Yield plus remaining owed is bounded by that ownership's frozen entitlement.
 
 ## 5.1 Seven-day linear vesting
 
-Yield is funded only by actual Repay/Renew. One provider-cell timestamp applies to both token legs. Owed Yield, unconditional vested credit, checkpoints and remainders remain per token.
+Yield is funded only by actual Repay or Renew. Range uses one ownership timestamp across both tokens, and each Limit ownership has its own timestamp.
 
 ```text
 age = min(now - providerTimestamp, TERM)
-eligibleYieldX36 = vestedCreditX36 + floor(owedYieldX36 * age / TERM)
+activeEligible = floor(owedYieldX36 * age / TERM)
+completedEligible = floor((owedYieldX36 + crystallizedYieldX36) * age / TERM) - crystallizedYieldX36
 ```
 
-Use exact seconds. Provide always resets age. A successful Collect explicitly selecting Active Yield resets age if shares are nonzero and pre-Collect age < TERM, even if payout is zero. At full vesting, Collect preserves age, including zero payout. Withdraw or Collect without Active selection cannot reset age or debit owed Active Yield. Exit preserves remaining Active age; new tickets freeze age. No other economic action changes it. Previously vested credits never re-vest. No per-Rent snapshots or daily ownership buckets. An early Active Collect followed by same-timestamp Exit must fail; Exit first or wait for a later timestamp. Principal is independent of vesting.
+Provide resets the selected ownership age. An early Collect explicitly selecting Active Yield resets that ownership's age if it has shares, including at zero payout. Fully vested Collect and principal-only Withdraw preserve age. Manual Exit preserves the remaining ownership age and freezes the age assigned to new tickets. Natural completion freezes the indices and preserves the timestamp and unclaimed funded Yield. Collect moves newly eligible completed Yield into pooled vested credit without resetting age. Cumulative crystallized Yield includes both credit still held in the pool and credit already paid. Principal is independent of vesting.
 
 ## 5.2 Exit and forfeiture — Active and FIFO Yield
 
@@ -197,7 +192,11 @@ Advance cumulative processed totals. Crystallize newVested into unconditional pr
 
 ## 5.3 Collect
 
-Synchronize the selected cell and process selected local tickets into provider credits; checkpoint Active Yield if selected. For each selected token, use pre-reset age and sum the selected eligible credit types. Floor combined X36 to whole raw units once. Debit unconditional vested credit first (when collecting Yield), eligible Active owed next (when selected), then funded principal (when selected). Keep all fractional residuals backed. Unselected tokens and credit types are not debited; ticket processing may crystallize both tokens regardless of payout selection. Apply any Active reset once after both token legs, using the pre-reset age. Withdraw selects principal independently of Yield; no fee on claims. Reinvestment is a new Provide, not hidden reinvestment of funded Yield.
+Synchronize the cell and process selected local tickets into pooled owner-cell credits. Checkpoint selected Limit proceeds when claiming principal and pool their X36 credits and fractional carry by token. Validate each selected reference against the actual owner and cell. Ownership references must be strictly ordered by ascending domain, then ascending generation within each domain. Validate adjacent references to reject duplicates and out-of-order input. Ownership and ticket selections are caller-sized and may be empty.
+
+When Collect selects ownership Yield, checkpoint the selected ownerships. For each selected token, move eligible completed Limit Yield from owed Yield into vested credit and advance the cumulative crystallized amount by the same X36 value, including on zero-payout transactions. The position no longer contributes that amount to eligible ownership Yield.
+
+For each selected token, floor the combined selected credits to raw units once. Debit pooled vested Yield first, eligible Active ownership Yield next, and funded principal last. Consume Active Yield in reference order using the pre-reset age. Ticket processing and Limit proceeds checkpointing can accrue pooled balances regardless of token mask. Empty ownership and ticket selections can pay existing pooled credits. Withdraw selects principal independently of ownership Yield. Claims carry no fee.
 
 ---
 
@@ -205,7 +204,7 @@ Synchronize the selected cell and process selected local tickets into provider c
 
 Each Rent records exact start and end (`end=start+TERM`); all legs share the term. TIME_GRID is a rate/indexing unit, not a rounding rule. At `now>=end` the Rent is non-live, its remaining Quote is committed to maker settlement and no renter repayment or Quote-unlock right remains. No grace period, daily maturity bucket, inherited maturity or manual Close.
 
-Aggregate exact raw Asset and Quote by cell, direction and absolute maturity second. Rent adds, live Repay subtracts exact residual amounts, Renew settles the old amount and adds the new term. No third Yield sum. The time index supports bounded point updates and due-prefix queries independent of order count and distinct timestamps; EVM reference uses two tagged reusable TERM-length epochs (see [Ethereum specification](ethereum.md)). Synchronize due aggregate deltas in both directions before any affected principal/ownership mutation. Processed prefixes are aggregate checkpoints, not individual order cursors; only future live points can be edited. A dormant cell can settle without scanning old orders, owners or unrelated cells. No keeper dependency.
+Aggregate exact raw Asset and Quote by cell, direction and absolute maturity second. One leg and one maturity update per filled cell cover all ownership domains. Domain weights are determined at settlement from current Working balances. Rent adds, live Repay subtracts exact residual amounts, Renew settles the old amount and adds the new term. No third Yield sum. The time index supports bounded point updates and due-prefix queries independent of order count and distinct timestamps; EVM reference uses two tagged reusable TERM-length epochs (see [Ethereum specification](ethereum.md)). Synchronize due aggregate deltas in both directions before any affected principal/ownership mutation. Processed prefixes are aggregate checkpoints, not individual order cursors; only future live points can be edited. A dormant cell can settle without scanning old orders, owners or unrelated cells. No keeper dependency.
 
 At sync all due amounts in one direction form one aggregate settlement event. Allocate combined exact gross Quote by principal under §9; different sync partitions may produce different raw fee floors or FIFO payout composition. Preserve exact per-order Quote recovery before expiry. Order records may remain after expiry; historical unpaid balances are not live rights. Materialize opposite inventory and maker credits lazily, without resurrecting expired orders. The economic maturity is exact even when storage remains unsynchronized.
 
@@ -225,7 +224,7 @@ Q[k] += q
 
 Active principal A+Wa is unchanged. Record the original cell, principal, locked Quote and fixed full-term Yield for each leg, plus exact term and owner. Quote is transferred in and physically locked. All accepted fills and transfers are atomic; the new locked Quote cannot fund the same Rent. No provider-to-renter mapping.
 
-Swap immediately reduces Available by gross Asset, delivers net Asset, and credits opposite Available by net Quote. Preserve shares; fees enter surplus. Traverse global best materialized ask ascending or bid descending, even on the opposite side of REF. If a better price is outside the authorized interval, reject instead of skipping; stop at the worst permitted boundary. Synchronize selected cells and revalidate ordering. Exact-output mode delivers exactly requested net Asset and cannot be partial; the completing fill uses the minimum gross amount delivering that net residual. Consume an intermediate fully used better-priced cell even when the last unit lies on a fee-floor plateau. Exact-input full mode spends the requested input; partial mode is explicit with minimum net output, no pulling unused Quote. Enforce max Quote in all cases. Dust can affect cost/price bounds, but creates no arbitrary fixed-fill barrier.
+For a Swap fill of gross Asset `x` X36 and gross Quote `q` X36, allocate `xL=floor(x*AL/A)` to Limit and `xR=x-xL` to Range. Split gross Quote as `qL=floor(q*xL/x)` and `qR=q-qL` before applying each domain’s conversion fee. Limit net Quote increases its Proceeds index. Range net Quote increases opposite Available. Debit the exact source allocations and compute the taker fee once per fill. Fees enter surplus. Full-depth X36 consumption retires both Available balances exactly. Traverse global best materialized ask ascending or bid descending, even on the opposite side of REF. If a better price is outside the authorized interval, reject instead of skipping; stop at the worst permitted boundary. Synchronize selected cells and revalidate ordering. Exact-output mode delivers exactly requested net Asset and cannot be partial; the completing fill uses the minimum gross amount delivering that net residual. Consume an intermediate fully used better-priced cell even when the last unit lies on a fee-floor plateau. Exact-input full mode spends the requested input; partial mode is explicit with minimum net output, no pulling unused Quote. Enforce max Quote in all cases. Dust can affect cost/price bounds, but creates no arbitrary fixed-fill barrier.
 
 ## 7.1 Direct Rent execution — distance-based capacity and inward traversal
 
@@ -248,7 +247,7 @@ capacityX36 = min(A, max(0, workingLimit - Wa))
 capacityRaw = floor(capacityX36 / UNIT)
 ```
 
-At zero/wrong-side distance capacity is zero. At 1 GRID maximum Active Working is 10% of L; at 2 GRID 20%; at 5 GRID 50%; at 10 GRID or beyond 100%. For A=900, Wa=100, at 2 GRID capacity=100, not 180 or 200. No mixing token denominations, Exit or locked Quote. A new Rent preserves L; splitting cannot bypass capacity at unchanged state. REF movement, Swap or Exit may leave Wa above current limit; this only blocks new Rent. Never recall, reprice, shorten or liquidate an existing Rent. Both Limit and Range participate; no per-position toggle or special pool. Capacity protects some nearby inventory, not guaranteed future Swap depth.
+At zero/wrong-side distance capacity is zero. At 1 GRID maximum Active Working is 10% of L; at 2 GRID 20%; at 5 GRID 50%; at 10 GRID or beyond 100%. For A=900, Wa=100, at 2 GRID capacity=100, not 180 or 200. No mixing token denominations, Exit or locked Quote. A new Rent preserves L; splitting cannot bypass capacity at unchanged state. REF movement, Swap or Exit may leave Wa above current limit; this only blocks new Rent. Never recall, reprice, shorten or liquidate an existing Rent. Allocate each Rent fill `x` as `xL=floor(x*AL/A)` and `xR=x-xL`. Move the allocated amounts from Available to Working without changing total Active principal. Use one aggregate leg per cell and calculate full-term Yield once from aggregate utilization and capacity. Capacity protects some nearby inventory, not guaranteed future Swap depth.
 
 Renew uses these ordinary rules after actual old settlement, not grandfathered capacity. All existing settlement rights are independent of REF and capacity.
 
@@ -292,27 +291,33 @@ T stays constant during that leg. Compute intervals sequentially with each actua
 
 # 9. Settlement — direct locked Quote, Exit first
 
-For each cell/direction settlement extinguishing x X36 principal, let a be returned Asset (Repay, otherwise zero), q gross Quote allocated to providers (maturity, otherwise zero), g net funded Asset Yield (Repay/Renew, otherwise zero). All are nonnegative; x>0.
+For each cell and direction, settle principal `x>0` in X36 using balances before the settlement.
 
 ```text
-e = min(E, x)
-exitAsset = floor(a * e / x)
-exitQuote = floor(q * e / x)
-exitYield = floor(g * e / x)
-activeAsset = a - exitAsset
-activeQuote = q - exitQuote
-activeYield = g - exitYield
-W -= x
-E -= e
+xE = min(E, x)
+xA = x - xE
+xL = xA == 0 ? 0 : floor(xA * WL / (WL + WR))
+xR = xA - xL
 ```
 
-Split gross Quote before fees. Charge each domain's conversion fee on its own actual allocation per §14. Residual stays Active; when e=x all proceeds are Exit. Fund FIFO principal and Yield; Active returned Asset becomes source Available, net Active Quote opposite Available, and Active Yield updates ProductSum. Decrement raw locked Quote by exact gross release on Repay or maturity; Repay returns it to renter with no conversion fee. Maturity pays no unpaid Yield and no renter residual. Preserve E<=W and share/custody equations. Settlement at one cell never depends on another cell's Rents.
+Split gross maturity Quote or net funded repayment Yield `v` as follows.
+
+```text
+vE = floor(v * xE / x)
+vA = v - vE
+vL = xA == 0 ? 0 : floor(vA * xL / xA)
+vR = vA - vL
+```
+
+Use full-precision multiplication and division. On Repay, retire `xE` into FIFO principal credit and return `xL` and `xR` to their source Available balances. Fund frozen ticket Yield and the two Active Yield indices from the corresponding net Yield allocations. Release exact gross locked Quote to the renter. At maturity, charge conversion fees on the three gross Quote allocations, fund FIFO Quote principal, credit the Limit Proceeds index and reinvest Range net Quote. No Yield is newly funded at maturity.
+
+Decrement gross Working by `x`, pending by `xE`, Limit Working by `xL` and locked Quote by the exact gross release. Working is pooled across Rents and settlement uses current ownership balances. The deterministic remainders preserve conservation without tracking ownership in each Rent leg.
 
 ---
 
 # 10. Exit — FIFO principal funding, no global flag
 
-Pending Exit receives settlement first by principal units, not by iterating individual owners or tickets. This prevents later requests from diluting earlier deadlines. Each cell/direction has monotonic cumulative X36 coordinates issued I and funded F, with E=I-F. A positive new pending amount w reserves `[I,I+w)` then advances I. Each ticket retains owner, Market/cell/direction, interval, processed coordinate initialized to start, exact request+TERM deadline, frozen age and cumulative processed vested/forfeited Yield. Immediate Available credit needs no ticket; one burn creates at most one per direction. Repeated partial burns can create new intervals; they must not jump older unrelated requests. Tickets are internal records of the original Provide account.
+Limit and Range Exit requests share chronological priority in each direction. Funding advances by principal units without iterating owners or tickets. This prevents later requests from diluting earlier deadlines. Each cell/direction has monotonic cumulative X36 coordinates issued I and funded F, with E=I-F. A positive new pending amount w reserves `[I,I+w)` then advances I. Each ticket retains owner, Market/cell/direction, original domain and generation, interval, processed coordinate initialized to start, exact request+TERM deadline, frozen age and cumulative processed vested/forfeited Yield. Immediate Available credit needs no ticket; one burn creates at most one per direction. Repeated partial burns can create new intervals; they must not jump older unrelated requests. Tickets are internal records of the original Provide account.
 
 When settlement funds e>0, append one record covering `[l,r)` where l=F and r=F+e, with cumulative net Asset principal, Quote and Yield endpoints. Advance F. Funding cost is independent of ticket count, owner count and ledger length (apart from ordinary cell accounting). A claimant never needs another claimant to process a ticket first. No per-owner cash history or duplicate ledger.
 
@@ -360,7 +365,7 @@ grossYield = Gnew - Gcharged
 Gcharged = Gnew
 ```
 
-Elapsed is exact seconds, not daily buckets. Repay allowed only before end. Splits at equal elapsed time preserve cumulative gross Yield per leg; later increments may be zero. No refund of prior funded Yield. For one action, total gross Yield across touched legs determines fee `floor(totalGrossYield/100)`. Allocate fee over legs by differences of cumulative proportional floors; net each leg by its share without charging more than gross. Fee is per-action, not cumulative lifetime; split actions can change fee-floor results. Validate caller max accrued Yield and exact transfer. Only actual net funded Yield creates gains; maturity extinguishes remaining principal with no unpaid Yield obligation. Renew uses same billing of the selected old amount.
+Elapsed is exact seconds, not daily buckets. Repay allowed only before end. Splits at equal elapsed time preserve cumulative gross Yield per leg; later increments may be zero. No refund of prior funded Yield. For one action, total gross Yield across touched legs determines fee `floor(totalGrossYield/100)`. Allocate fee over legs by differences of cumulative proportional floors; net each leg by its share without charging more than gross. Fee is per-action, not cumulative lifetime; split actions can change fee-floor results. Validate caller max accrued Yield and exact transfer. Each leg allocates actual net funded Yield to pending Exit, Limit and Range under §9; maturity extinguishes remaining principal with no unpaid Yield obligation. Renew uses same billing of the selected old amount.
 
 ---
 
@@ -378,14 +383,15 @@ For each token, across all Markets, use disjoint X36 physical liability buckets:
 
 ```text
 L = Available + LockedQuote + funded Active Yield
-    + funded Exit principal and Yield + other distinct backed residual credits
+    + funded Exit principal and Yield + Limit proceeds
+    + other distinct backed residual credits
 B = actual token balance * UNIT
 outside Flash: B = L + surplus, surplus >= 0
 ```
 
 Working, shares, pending E, time sums, coordinates, checkpoints and discovery references describe rights, not additional custody. Unconditional credit belongs to one bucket only. Unprocessed net-funded Exit Yield remains backed until forfeiture is processed. Fees, forfeitures and donations are surplus; donations never mint shares. Fractions stay backed and cannot also be surplus. No aggregate liability flooring before backing check.
 
-The reference token-wide numeric admission bound is `L + 2*grossWorkingX36 <= MAX_ACCOUNTING_AMOUNT*UNIT`. Every live raw Asset unit may return at most one principal and one incremental gross Yield unit (F0<=A0). Settlement consumes reserved headroom; expiry reallocates already locked Quote. Existing Repay, expiry, Exit and claims must not require new admission. Check all arithmetic and bounds before accepting new obligations, including lifetime counters, exposure, prices, products, fees, share and gain envelopes. No settlement-time overflow as a rejection path for accepted rights. Compare hypothetical raw admission increases to remaining scaled headroom divided by UNIT before multiplying, so oversized previews fail admission rather than overflow. Distinguish user limits from numeric admission.
+The reference token-wide numeric admission bound is `L + 2*grossWorkingX36 <= MAX_ACCOUNTING_AMOUNT*UNIT`. Every live raw Asset unit may return at most one principal and one incremental gross Yield unit (F0<=A0). Settlement consumes reserved headroom; expiry reallocates already locked Quote. Existing Repay, expiry, Exit and claims must not require new admission. Check all arithmetic and bounds before accepting new obligations, including lifetime counters, exposure, prices, products, fees, share and gain envelopes. No settlement-time overflow as a rejection path for accepted rights. For Rent previews, compare hypothetical raw increases to remaining scaled headroom divided by UNIT before multiplying. For Swap, the admitted gross Quote bound permits scaling and allocation in X36. Distinguish user limits from numeric admission.
 
 Token-local backing and observable exact transfer checks apply to tokens transferred or newly exposed. Internal reclassification conserves or reduces liabilities and need not query tokens. Support independent healthy-token claims, even when the other token fails. A selected two-token payout reverts atomically on failure. Incompatible, malicious, rebasing or privileged tokens can impair affected positions; exact checks cannot guarantee arbitrary token behavior. The guarantee assumes truthful balances and no uncontrolled external debits of conforming-token custody. No cross-token surplus or unauthorized claim, admin rescue or sweep of liabilities. Flash is the sole temporary credit exception (§15.1).
 
@@ -396,20 +402,21 @@ Token-local backing and observable exact transfer checks apply to tokens transfe
 | Operation | Fee | Basis |
 | --- | ---: | --- |
 | Swap taker | 0.1% (10 bps) | Gross Asset per fill |
-| Active conversion | 0.01% (1 bp) | Gross Quote allocated to Active per Swap fill or aggregate maturity |
+| Limit conversion | 0.1% (10 bps) | Gross Quote allocated to Limit per Swap fill or aggregate maturity |
+| Range conversion | 0.01% (1 bp) | Gross Quote allocated to Range per Swap fill or aggregate maturity |
 | Exit conversion at maturity | 0.1% (10 bps) | Gross Quote allocated to Exit per aggregate maturity |
 | Yield (Repay/Renew) | 1% (100 bps) | Actually funded gross Asset Yield per action, deducted from maker proceeds |
 | Flash | 0.01% (1 bp) | Accessed raw token amount |
 | Rent, Provide, Exit, Withdraw, Collect, sync, fund | 0 | No protocol fee |
 | Renew | 0 additional | Ordinary funded Yield fee only |
 
-Whole-raw-unit floors, no minimum fee. Swap taker fee `floor(grossAssetRaw/1000)`; Active conversion `floor(grossQuoteRaw/10000)`. Maturity first splits gross X36 Quote under §9; each domain feeRaw is `floor(domainGrossQuoteX36/(UNIT*divisor))`, divisor 10000 Active or 1000 Exit. Deduct raw fee × UNIT from its domain. No fee per owner/ticket or second conversion fee at claim. Yield fee as §11; Flash fee `floor(amountRaw/10000)`. No fee on returned principal or unlocked renter Quote. Partitioning can change raw fees and rounding. All fees and forfeitures go to surplus; Active net conversion principal reinvests. Permissionless fee collection transfers only backed whole-raw surplus to immutable fee destination, never during Flash; no mutable fee rates, treasury or rescue authority. Gas and external costs separate.
+Fees round down in raw units. Swap taker fee is `floor(grossAssetRaw/1000)` once per fill. Each conversion domain pays `floor(domainGrossQuoteX36 * feeBps / (UNIT * BPS))` on its gross allocation. Deduct that raw fee times UNIT. Funded Yield fees follow §11. Flash fee is `floor(amountRaw/10000)`. Principal claims and released renter Quote carry no additional fee. Partitioning can change fee floors. Fees and explicit forfeitures accrue to surplus. Fee collection transfers backed whole-raw surplus to the immutable destination outside Flash.
 
-At one GRID, Active maker completed round-trip factor `1.0001^100*(1-0.0001)^2` is approximately +0.9848% in starting token before rounding/costs. It is contractual spread, not guaranteed profit. Rent maturity conversion fee is protocol revenue, not maker compensation.
+At one GRID, Range maker completed round-trip factor `1.0001^100*(1-0.0001)^2` is approximately +0.9848% in starting token before rounding/costs. It is contractual spread, not guaranteed profit. Rent maturity conversion fee is protocol revenue, not maker compensation.
 
 ## 14.1 Economic validation — release gate (open)
 
-Maker-selected Limit and Range are intended products. Rent can use waiting liquidity and generate Yield, but can block trades or alter conversion outcomes. For one Asset and contractual Quote K, a rational renter able to source Asset repays at last opportunity when `(1+y_t)*S_t < K`, ignoring other costs. Fully vested maker receives `(1+0.99*y_t)*S_t` on Repay or `(1-f_m)*K` at maturity, ignoring rounding (`f_m` 0.0001 Active, 0.001 Exit). Early Repay is possible. Locked Quote is recoverable on Repay, not guaranteed compensation. Comparison to immediate Swap at distant K is conditional on actual executable depth.
+Maker-selected Limit and Range are intended products. Rent can use waiting liquidity and generate Yield, but can block trades or alter conversion outcomes. For one Asset and contractual Quote K, a rational renter able to source Asset repays at last opportunity when `(1+y_t)*S_t < K`, ignoring other costs. Fully vested maker receives `(1+0.99*y_t)*S_t` on Repay or `(1-f_m)*K` at maturity, ignoring rounding (`f_m` 0.0001 Range, 0.001 Limit or Exit). Early Repay is possible. Locked Quote is recoverable on Repay, not guaranteed compensation. Comparison to immediate Swap at distant K is conditional on actual executable depth.
 
 Open evidence: same-price fee-free Rent vs Swap, intentional maturity, blocked grid fills, thin/one-sided or stale REF, temporary capital depressing global utilization, selective sync, JIT Yield dilution, late entry sharing Working conversion, repeated capacity changes and Renew failures. In an ordinary two-sided cell with REF at bid, same-cell ask is one GRID away and may be both best Swap and Rent-eligible (10% Working target); no manipulation is needed. Directional REF and vesting do not eliminate these economic effects. No upfront premium, weighted utilization or other new economic policy is authorized.
 
@@ -419,7 +426,7 @@ Before release predeclare representative pairs, price paths, volatility, demand,
 
 # 15. Execution, interfaces and periphery
 
-**Synchronize · Calculate · Aggregate · Validate · Execute · Account.** Equivalent safe sequencing is acceptable. All actions enforce authenticated ownership, exact transfers, input/output bounds, deadlines, price and maturity rules, and atomic rollback. No arbitrary callbacks in ordinary financial operations. Action guards cover all mutating operations, including sync, withdrawal and surplus collection. Composition must not bypass validation. No trust in intermediate state as final. Owner can direct payouts to an authorized recipient; a cell-designated Exit recipient can only Withdraw to itself, never Collect on behalf of owner. Claims select token0, token1 or both, and explicit local ticket references. Unselected minimums must be zero. Permissionless sync cannot redirect funds. Partial Repay retains ID, Renew creates a new one. Events may describe actual actions and aggregate maturities, not authoritative ownership discovery.
+**Synchronize · Calculate · Aggregate · Validate · Execute · Account.** Equivalent safe sequencing is acceptable. All actions enforce authenticated ownership, exact transfers, input/output bounds, deadlines, price and maturity rules, and atomic rollback. No arbitrary callbacks in ordinary financial operations. Action guards cover all mutating operations, including sync, withdrawal and surplus collection. Composition must not bypass validation. No trust in intermediate state as final. Owner can direct payouts to an authorized recipient; a cell-designated Exit recipient can only Withdraw to itself, never Collect on behalf of owner. Claims select token0, token1 or both, and explicit local ticket and ownership references. Unselected minimums must be zero. Permissionless sync cannot redirect funds. Partial Repay retains ID, Renew creates a new one. Events may describe actual actions and aggregate maturities, not authoritative ownership discovery.
 
 ## 15.1 Native Flash — physical custody
 
@@ -439,7 +446,7 @@ Core is the canonical protocol-facing spender. Fund is an authenticated caller-t
 
 ## 15.3 YieldLens — authoritative read helpers
 
-Lens is read-only and optional, with no custody or settlement dependency. Expose Market and materialized book/cell state, local Rent capacity and due flags, bounded Range/provider and owner-reference reads, exact materialized Available/Working/Exit principal, funded and eligible Yield, ticket deltas, constant-size order header and paginated legs. Expose token-wide accounting headroom and read previews. Book continuation and owner-page semantics must be explicit; no mandatory full history aggregation. Read at a common state/block where appropriate. Separate materialized versus projected values, requested trade limits and accounting admission (Unknown/Pass/Fail). Due settlement can make a preview unknown or differ from execution. Simulate the intended actual action at the actual owner before signing. No guarantee of execution, token behavior or gas fit. Direct Core recovery remains available without Lens or indexer.
+Lens is read-only and optional, with no custody or settlement dependency. Expose Market and materialized book/cell state, local Rent capacity and due flags, bounded Range/provider and owner-reference reads, exact materialized Available/Working/Exit principal, generation state, Limit proceeds, funded and eligible Yield, selected claim previews, ticket deltas, constant-size order header and paginated legs. Expose token-wide accounting headroom and read previews. Book continuation and owner-page semantics must be explicit; no mandatory full history aggregation. Read at a common state/block where appropriate. Separate materialized versus projected values, requested trade limits and accounting admission (Unknown/Pass/Fail). Due settlement can make a preview unknown or differ from execution. Simulate the intended actual action at the actual owner before signing. No guarantee of execution, token behavior or gas fit. Direct Core recovery remains available without Lens or indexer.
 
 ## 15.4 YieldFlash — authorized strategy execution
 
@@ -447,7 +454,7 @@ Generic strategy execution and Lens are the only protocol periphery roles. No de
 
 ## 15.5 Product compositions
 
-Limit and Range use identical provider-cell rights. Rerange exits selected old cells, claims actual funded balances and provides new liquidity with explicit authorization; pending Exit remains associated with original accounts. Multiply composes authorized funding, Flash, Rent/Repay and external execution; no fixed leverage or liquidation trigger in Core. Resolver is optional profitable atomic price-difference execution infrastructure. Neither changes financial rules or is needed for direct operations. Product-level account isolation and discovery are product/SDK requirements.
+Limit converts at the selected price with withdrawable proceeds and rental Yield while waiting. Range reinvests conversions within each selected cell for grid trading and rental Yield. Rerange exits selected old cells, claims actual funded balances and provides new liquidity with explicit authorization; pending Exit remains associated with original accounts. Multiply composes authorized funding, Flash, Rent/Repay and external execution; no fixed leverage or liquidation trigger in Core. Resolver is optional profitable atomic price-difference execution infrastructure. Neither changes financial rules or is needed for direct operations. Product-level account isolation and discovery are product/SDK requirements.
 
 ---
 
@@ -465,7 +472,7 @@ Verify Fund and composed actions spend only authenticated balances, exact Flash 
 
 ## 16.3 Topology and indexer independence
 
-Verify native Range and direct wallet/account settlement, optional Lens/strategy execution, version isolation. With event indexing and centralized execution disabled, discover known token-pair Markets, enumerate Provide and Rent positions and local tickets, recover zero-share claims and execute every supported workflow. Discovery uniqueness, stable pagination, failed actions and Renew replacement IDs must be tested. Managed account discovery must be independently demonstrated for enabled product routes.
+Verify native Limit and Range and direct wallet/account settlement, optional Lens/strategy execution, version isolation. With event indexing and centralized execution disabled, discover known token-pair Markets, enumerate Provide and Rent positions and local tickets, recover zero-share claims and execute every supported workflow. Discovery uniqueness, stable pagination, failed actions and Renew replacement IDs must be tested. Managed account discovery must be independently demonstrated for enabled product routes.
 
 ## 16.4 Authorized strategy accounts
 
@@ -473,8 +480,21 @@ Verify pinned account infrastructure, owners/threshold/module and guard rules, c
 
 ## 16.5 Fees, price priority and numeric accounting
 
-Verify per-fill taker/Active fee, aggregate maturity domain fees, action-level Yield fees and partition sensitivity; exact-output fee plateaus including depths 999/1000/1001, both directions, opposite-side REF price improvement, bounds and wrong-direction dust PoCs; first/zero REF, extreme ticks and next invalid boundary, dust and opposite conversion. Verify capacity curve at 0/1/2/5/10+ GRID, inward order, no new Rent above changed capacity, actual integral ceiling and cumulative exposure/Quote conservation. Validate separate principal floors and materialized vs simulated claims, admission vs requested limits and extreme hypothetical preview overflow. Prove share, time, FIFO and backing envelopes.
+Verify per-fill taker and Limit/Range conversion fees, aggregate maturity domain fees, action-level Yield fees and partition sensitivity; exact-output fee plateaus including depths 999/1000/1001, both directions, opposite-side REF price improvement, bounds and wrong-direction dust PoCs; first/zero REF, extreme ticks and next invalid boundary, dust and opposite conversion. Verify capacity curve at 0/1/2/5/10+ GRID, inward order, no new Rent above changed capacity, actual integral ceiling and cumulative exposure/Quote conservation. Validate separate principal floors and materialized vs simulated claims, admission vs requested limits and extreme hypothetical preview overflow. Prove share, time, FIFO and backing envelopes.
 
-## 16.6 Execution resources and release evidence
+## 16.6 Limit and Range accounting
+
+| Invariant | Required evidence |
+| --- | --- |
+| L01–L02 | Limit conversions credit claimable principal. Claims leave unconverted principal and active shares intact. |
+| L03–L04 | Completed shares are isolated from later generations. New shares receive no past proceeds or Yield. |
+| L05–L07 | Range reinvests. Ownership balances sum to aggregate balances. Settlement conserves principal, Quote and funded Yield across domains. |
+| L08–L09 | Both ownership modes share FIFO priority, Rent capacity and utilization. |
+| L10–L11 | Custody backs every credit and residual. Natural completion preserves earned Yield and cumulative vesting. |
+| L12 | Execution never scans providers or historical generations. |
+
+Test partial conversion and continued Rent, full conversion and re-entry, delegated principal-only claims, both Asset directions, late mint checkpoints and overlapping FIFO Exits in mixed ownership. Verify independent stateful accounting and wide proceeds indices under admitted amounts.
+
+## 16.7 Execution resources and release evidence
 
 Benchmark common and worst reachable Provide/Swap/Rent batches (including 1/4/8/16/64 cells where supported), sparse/dense traversal, first/repeated discovery registration, equal-size pages at early/late offsets, one-leg Repay/Renew after long history, long FIFO search, due maturities and Flash. Demonstrate settlement with one cell/ticket/partial leg within target transaction limits. Do not impose obsolete arbitrary count caps or alter compiler settings to hide regressions. Run current contract, ABI, SDK/product, agent/infra and deployment verification. Rerun audit PoCs, record remaining issues and explicitly approve §14.1 before irreversible deployment. Actual commands and measurements belong to implementation evidence, not this normative specification.

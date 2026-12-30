@@ -8,9 +8,15 @@ error InsufficientLiquidity();
 error InvalidState();
 error UnsupportedToken();
 
+struct OwnershipRef {
+    uint8 domain;
+    uint256 generation;
+}
+
 struct ProviderRef {
     bytes32 market;
     int24 lower;
+    OwnershipRef ownership;
 }
 
 struct MarketData {
@@ -92,6 +98,9 @@ struct Fill {
     uint256 asset;
     uint256 quote;
     uint256 yieldAmount;
+    uint256 limitAssetX36;
+    uint256 limitProceedsX36;
+    uint256 rangeProceedsX36;
 }
 
 struct TradeResult {

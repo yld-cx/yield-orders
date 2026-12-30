@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { encodeFunctionData, maxUint256 } from "viem";
-import { deadlines, exactOutput, fixture, rentLimits, SHARE, TERM, U } from "./fixture.js";
+import { rangeRef, deadlines, exactOutput, fixture, rentLimits, SHARE, TERM, U } from "./fixture.js";
 
 const zero = [0n, 0n] as const;
 const ceil = (a: bigint, b: bigint) => (a + b - 1n) / b;
@@ -142,9 +142,9 @@ describe("Yield Orders v0.7", () => {
     await f.provide(f.bob.account, 900, 20_000n);
     await f.core.write.rent([f.market, 0, 20_000n, rentLimits(1000), deadlines], { account: f.renter.account });
     const order = await f.core.read.orderState([1n]);
-    await f.core.write.exit([f.market, 900, 20_000n * SHARE, zero, deadlines], { account: f.alice.account });
+    await f.core.write.exit([f.market, 900, rangeRef, 20_000n * SHARE, zero, deadlines], { account: f.alice.account });
     await f.core.write.withdraw(
-      [f.market, 900, f.alice.account.address, [], f.alice.account.address, 3, [10_000n, 0n]],
+      [f.market, 900, f.alice.account.address, [], [], f.alice.account.address, 3, [10_000n, 0n]],
       {
         account: f.alice.account,
       },
@@ -159,7 +159,7 @@ describe("Yield Orders v0.7", () => {
     const expectedExit = quoteX36 - (quoteX36 / (1000n * U)) * U;
     const expectedActive = quoteX36 - (quoteX36 / (10_000n * U)) * U;
     await f.core.write.withdraw(
-      [f.market, 900, f.alice.account.address, [1n], f.alice.account.address, 3, [0n, expectedExit / U]],
+      [f.market, 900, f.alice.account.address, [1n], [], f.alice.account.address, 3, [0n, expectedExit / U]],
       {
         account: f.alice.account,
       },
@@ -175,11 +175,13 @@ describe("Yield Orders v0.7", () => {
     const f = await fixture();
     await f.seedRef();
     await f.provide(f.alice.account, 900, 4_000_000n);
-    const position = await f.core.read.providerState([f.market, 900, f.alice.account.address]);
+    const position = await f.core.read.providerState([f.market, 900, f.alice.account.address, rangeRef]);
     await f.core.write.rent([f.market, 0, 4_000_000n, rentLimits(1000), deadlines], { account: f.renter.account });
     const order = await f.core.read.orderState([1n]);
-    await f.networkHelpers.time.setNextBlockTimestamp(position.timestamp + TERM / 7n);
-    await f.core.write.exit([f.market, 900, position.shares, zero, deadlines], { account: f.alice.account });
+    await f.networkHelpers.time.setNextBlockTimestamp(position.account.timestamp + TERM / 7n);
+    await f.core.write.exit([f.market, 900, rangeRef, position.account.shares, zero, deadlines], {
+      account: f.alice.account,
+    });
     const ticket = await f.core.read.ticketState([1n]);
     assert.equal(ticket.age, TERM / 7n);
     const [leg] = await f.core.read.orderLegs([1n, 0n, 1n]);
@@ -201,7 +203,7 @@ describe("Yield Orders v0.7", () => {
       charged = cumulative;
       fundedYield += (yieldAmount - yieldAmount / 100n) * U;
       await f.core.write.withdraw(
-        [f.market, 900, f.alice.account.address, [1n], f.alice.account.address, 3, [amount, 0n]],
+        [f.market, 900, f.alice.account.address, [1n], [], f.alice.account.address, 3, [amount, 0n]],
         {
           account: f.alice.account,
         },
@@ -211,7 +213,7 @@ describe("Yield Orders v0.7", () => {
     const after = await f.core.read.ticketState([1n]);
     assert.equal(after.vestedProcessed, fundedYield / 7n);
     assert.equal(after.forfeitedProcessed, fundedYield - fundedYield / 7n);
-    const provider = await f.core.read.providerState([f.market, 900, f.alice.account.address]);
+    const provider = await f.core.read.creditState([f.market, 900, f.alice.account.address]);
     assert.equal(provider.vested[0], fundedYield / 7n);
     await f.backing();
   });
@@ -221,28 +223,30 @@ describe("Yield Orders v0.7", () => {
     const provide = encodeFunctionData({
       abi: f.core.abi,
       functionName: "provide",
-      args: [f.market, 0, [{ amount0: 2n, amount1: 0n, minShares: [1n, 0n] }], deadlines],
+      args: [f.market, 0, [{ amount0: 2n, amount1: 0n, minShares: [1n, 0n] }], false, deadlines],
     });
     const exit = encodeFunctionData({
       abi: f.core.abi,
       functionName: "exit",
-      args: [f.market, 0, 2n * SHARE, zero, deadlines],
+      args: [f.market, 0, rangeRef, 2n * SHARE, zero, deadlines],
     });
     await assert.rejects(f.core.write.multicall([[provide, exit]], { account: f.alice.account }));
     assert.equal((await f.core.read.cellState([f.market, 0])).shares, 0n);
     await f.provide(f.alice.account, 0, 2n);
-    await assert.rejects(f.core.write.exit([f.market, 0, SHARE + 1n, zero, deadlines], { account: f.alice.account }));
+    await assert.rejects(
+      f.core.write.exit([f.market, 0, rangeRef, SHARE + 1n, zero, deadlines], { account: f.alice.account }),
+    );
     const collect = encodeFunctionData({
       abi: f.core.abi,
       functionName: "collect",
-      args: [f.market, 0, [], true, false, f.alice.account.address, 3, zero],
+      args: [f.market, 0, [], [rangeRef], true, false, f.alice.account.address, 3, zero],
     });
     await assert.rejects(f.core.write.multicall([[collect, exit]], { account: f.alice.account }));
     await f.networkHelpers.time.increase(TERM);
     await f.core.write.multicall([[collect, exit]], { account: f.alice.account });
     await f.provide(f.bob.account, 0, 5n);
     assert.equal((await f.core.read.cellState([f.market, 0])).shares, 5n * SHARE);
-    await f.core.write.withdraw([f.market, 0, f.alice.account.address, [], f.alice.account.address, 3, [2n, 0n]], {
+    await f.core.write.withdraw([f.market, 0, f.alice.account.address, [], [], f.alice.account.address, 3, [2n, 0n]], {
       account: f.alice.account,
     });
     await f.backing();
@@ -254,7 +258,7 @@ describe("Yield Orders v0.7", () => {
     await f.provide(f.alice.account, 900, 1_000n);
     await f.core.write.rent([f.market, 0, 1_000n, rentLimits(1000), deadlines], { account: f.renter.account });
     const first = await f.core.read.orderState([1n]);
-    await f.core.write.exit([f.market, 900, 1_000n * SHARE, zero, deadlines], { account: f.alice.account });
+    await f.core.write.exit([f.market, 900, rangeRef, 1_000n * SHARE, zero, deadlines], { account: f.alice.account });
     await assert.rejects(
       f.core.write.renew([1n, 1_000n, rentLimits(1000), 0n, 10n, deadlines], { account: f.renter.account }),
     );
@@ -276,7 +280,7 @@ describe("Yield Orders v0.7", () => {
     const [newLeg] = await f.core.read.orderLegs([2n, 0n, 1n]);
     assert.equal(newLeg.cell, oldLeg.cell + 1);
     await f.core.write.withdraw(
-      [f.market, 900, f.alice.account.address, [1n], f.alice.account.address, 3, [1_000n, 0n]],
+      [f.market, 900, f.alice.account.address, [1n], [], f.alice.account.address, 3, [1_000n, 0n]],
       {
         account: f.alice.account,
       },
@@ -300,9 +304,9 @@ describe("Yield Orders v0.7", () => {
     assert.ok(cell.index[1].hi > 0n);
     const [leg] = await f.core.read.orderLegs([1n, 0n, 1n]);
     const payment = ceil(leg.fullYield * 6n, 7n);
-    const view = await f.lens.read.provider([f.market, lower, f.alice.account.address]);
+    const view = await f.lens.read.provider([f.market, lower, f.alice.account.address, rangeRef]);
     assert.equal(view.fundedYieldX36[1], (payment - payment / 100n) * U);
-    await f.core.write.exit([f.market, lower, SHARE, zero, deadlines], { account: f.alice.account });
+    await f.core.write.exit([f.market, lower, rangeRef, SHARE, zero, deadlines], { account: f.alice.account });
     assert.equal((await f.core.read.cellState([f.market, lower])).index[1].hi, 0n);
     await f.backing();
   });
@@ -313,23 +317,26 @@ describe("Yield Orders v0.7", () => {
     await f.provide(f.alice.account, 900, 1000n);
     await f.core.write.rent([f.market, 0, 1000n, rentLimits(1000), deadlines], { account: f.renter.account });
     const first = await f.core.read.orderState([1n]);
-    await f.core.write.exit([f.market, 900, 1000n * SHARE, zero, deadlines], { account: f.alice.account });
+    await f.core.write.exit([f.market, 900, rangeRef, 1000n * SHARE, zero, deadlines], { account: f.alice.account });
     await f.networkHelpers.time.increase((4n * TERM) / 7n);
     await f.provide(f.bob.account, 900, 1000n);
     await f.core.write.rent([f.market, 0, 1000n, rentLimits(1000), deadlines], { account: f.renter.account });
     const second = await f.core.read.orderState([2n]);
-    await f.core.write.exit([f.market, 900, 1000n * SHARE, zero, deadlines], { account: f.bob.account });
+    await f.core.write.exit([f.market, 900, rangeRef, 1000n * SHARE, zero, deadlines], { account: f.bob.account });
     await f.networkHelpers.time.increaseTo(first.end);
     await f.core.write.sync([f.market, 900]);
     const a = await f.lens.read.materializedExit([1n]);
     const b = await f.lens.read.materializedExit([2n]);
     assert.equal(a.fundedThrough.lo, 1000n * U);
     assert.equal(b.quotePrincipalX36, 0n);
-    await f.core.write.withdraw([f.market, 900, f.alice.account.address, [1n], f.alice.account.address, 3, [0n, 1n]], {
-      account: f.alice.account,
-    });
+    await f.core.write.withdraw(
+      [f.market, 900, f.alice.account.address, [1n], [], f.alice.account.address, 3, [0n, 1n]],
+      {
+        account: f.alice.account,
+      },
+    );
     await f.networkHelpers.time.increaseTo(second.end);
-    await f.core.write.withdraw([f.market, 900, f.bob.account.address, [2n], f.bob.account.address, 3, [0n, 1n]], {
+    await f.core.write.withdraw([f.market, 900, f.bob.account.address, [2n], [], f.bob.account.address, 3, [0n, 1n]], {
       account: f.bob.account,
     });
     assert.equal((await f.core.read.ticketState([2n])).processed.lo, 2000n * U);

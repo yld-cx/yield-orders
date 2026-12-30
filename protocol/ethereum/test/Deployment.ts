@@ -43,6 +43,7 @@ it("reuses the deployer-independent vanity salt and resolves independent targets
   assert.deepEqual(
     lens.map(({ name, dependencyOnly }) => [name, dependencyOnly]),
     [
+      ["ProductSum", true],
       ["YieldEngine", true],
       ["YieldOrders", true],
       ["YieldLens", false],
@@ -50,8 +51,9 @@ it("reuses the deployer-independent vanity salt and resolves independent targets
   );
   assert.deepEqual(
     (await addressPlan(manifest, "YieldOrders")).map(({ name }) => name),
-    ["YieldEngine", "YieldOrders"],
+    ["ProductSum", "YieldEngine", "YieldOrders"],
   );
+  assertPins(manifest, await buildPlan(manifest));
   await assert.rejects(buildPlan({ ...manifest, feeTo: null }), /feeTo/);
 });
 
@@ -126,7 +128,8 @@ it("deploys and recovers the linked CREATE3 suite from different signers", async
   }
 
   const manifest = await readManifest();
-  manifest.feeTo = f.treasury.account.address;
+  const feeTo = manifest.feeTo;
+  assert.ok(feeTo);
   for (const record of [...Object.values(manifest.libraries), ...Object.values(manifest.contracts)]) {
     delete record.initCodeHash;
     delete record.runtimeCodeHash;
@@ -134,7 +137,7 @@ it("deploys and recovers the linked CREATE3 suite from different signers", async
   }
   const plan = await buildPlan(manifest);
   const names = plan.contracts.map(({ name }) => name);
-  assert.deepEqual(names, ["YieldEngine", "YieldOrders", "YieldLens", "YieldFlash"]);
+  assert.deepEqual(names, ["ProductSum", "YieldEngine", "YieldOrders", "YieldLens", "YieldFlash"]);
   const singleLens = await buildPlan(manifest, "YieldLens");
   assert.deepEqual([...singleLens.selected], ["YieldLens"]);
   assert.throws(() => pinPlan(manifest, singleLens), /manifest pin/);
@@ -174,7 +177,7 @@ it("deploys and recovers the linked CREATE3 suite from different signers", async
   assertPins(manifest, plan);
   const corePin = manifest.contracts.YieldOrders;
   const core = await f.viem.getContractAt("YieldOrders", corePin.address!);
-  assert.equal(await core.read.FEE_TO(), getAddress(f.treasury.account.address));
+  assert.equal(await core.read.FEE_TO(), getAddress(feeTo));
   const peripheryAbi = parseAbi(["function CORE() view returns (address)"]);
   for (const name of ["YieldLens", "YieldFlash"] as const) {
     const boundCore = await client.readContract({

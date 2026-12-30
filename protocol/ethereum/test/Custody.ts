@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { BaseError, ContractFunctionRevertedError, encodeFunctionData, maxUint256, zeroAddress } from "viem";
-import { deadlines, fixture, marketId, rentLimits, tokenDirection, U } from "./fixture.js";
+import { rangeRef, deadlines, fixture, marketId, rentLimits, tokenDirection, U } from "./fixture.js";
 
 it("borrows locked Quote only through Flash and requires distinct exact repayment", async () => {
   const f = await fixture();
@@ -86,7 +86,13 @@ it("requires exact funding to Core to cover any backing shortfall", async () => 
   await token.write.mint([account.address, 20n]);
   await token.write.approve([f.core.address, 20n], { account });
   await f.core.write.provide(
-    [market, 0, [{ amount0: dir === 0 ? 10n : 0n, amount1: dir === 1 ? 10n : 0n, minShares: [0n, 0n] }], deadlines],
+    [
+      market,
+      0,
+      [{ amount0: dir === 0 ? 10n : 0n, amount1: dir === 1 ? 10n : 0n, minShares: [0n, 0n] }],
+      false,
+      deadlines,
+    ],
     { account },
   );
   await token.write.reduceBalance([f.core.address, 2n]);
@@ -105,11 +111,13 @@ it("preserves scoped Exit recipient authorization through full withdrawal and re
   const recipient = f.bob.account;
   await f.provide(owner, 900, 2n, 2n);
   await f.core.write.setExitRecipient([f.market, 900, recipient.address], { account: owner });
-  const provider = () => f.core.read.providerState([f.market, 900, owner.address]);
+  const provider = () => f.core.read.providerState([f.market, 900, owner.address, rangeRef]);
   const exitAll = async () => {
-    const { shares } = await provider();
-    await f.core.write.exit([f.market, 900, shares, [0n, 0n], deadlines], { account: owner });
-    assert.equal((await provider()).shares, 0n);
+    const {
+      account: { shares },
+    } = await provider();
+    await f.core.write.exit([f.market, 900, rangeRef, shares, [0n, 0n], deadlines], { account: owner });
+    assert.equal((await provider()).account.shares, 0n);
   };
   await exitAll();
   const simulate = (
@@ -122,7 +130,7 @@ it("preserves scoped Exit recipient authorization through full withdrawal and re
       address: f.core.address,
       abi: f.core.abi,
       functionName: "withdraw",
-      args: [f.market, 900, owner.address, [], to, mask, minimum],
+      args: [f.market, 900, owner.address, [], [], to, mask, minimum],
       account,
     });
   const unauthorized = (error: unknown) =>
@@ -136,14 +144,17 @@ it("preserves scoped Exit recipient authorization through full withdrawal and re
   const first = await simulate(recipient, recipient.address, 3, [2n, 2n]);
   assert.deepEqual(first.result, [2n, 2n]);
   await f.bob.writeContract(first.request);
-  assert.deepEqual((await provider()).principal, [0n, 0n]);
-  assert.equal((await provider()).exitRecipient.toLowerCase(), recipient.address.toLowerCase());
+  assert.deepEqual((await f.core.read.creditState([f.market, 900, owner.address])).principal, [0n, 0n]);
+  assert.equal(
+    (await f.core.read.creditState([f.market, 900, owner.address])).exitRecipient.toLowerCase(),
+    recipient.address.toLowerCase(),
+  );
 
   await f.provide(owner, 900, 2n, 2n);
   await exitAll();
   assert.deepEqual((await simulate(recipient, recipient.address, 3, [2n, 2n])).result, [2n, 2n]);
   await f.core.write.setExitRecipient([f.market, 900, zeroAddress], { account: owner });
-  assert.equal((await provider()).exitRecipient, zeroAddress);
+  assert.equal((await f.core.read.creditState([f.market, 900, owner.address])).exitRecipient, zeroAddress);
   for (const [mask, minimum] of [
     [1, [2n, 0n]],
     [2, [0n, 2n]],

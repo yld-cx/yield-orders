@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { encodeFunctionData, parseEventLogs, zeroHash } from "viem";
-import { deadlines, exactOutput, fixture, marketId, rentLimits, SHARE, U } from "./fixture.js";
+import { rangeRef, deadlines, exactOutput, fixture, marketId, rentLimits, SHARE, U } from "../fixture.js";
 
 it("enumerates only successful owner-cell mints in stable, bounded pages", async () => {
   const f = await fixture();
@@ -16,7 +16,7 @@ it("enumerates only successful owner-cell mints in stable, bounded pages", async
   ] as const;
   const refs = (offset: bigint, limit: bigint) => f.core.read.getProvidePositions([alice.address, offset, limit]);
   assert.deepEqual(await refs(0n, deadlines), []);
-  await f.core.write.provide([f.market, 0, deposits, deadlines], { account: alice });
+  await f.core.write.provide([f.market, 0, deposits, false, deadlines], { account: alice });
   await f.provide(alice, 0, 3n);
   await f.provide(bob, 0, 100n);
   const sameToken = f.token0.address.toLowerCase() < token.address.toLowerCase() ? 0 : 1;
@@ -31,27 +31,31 @@ it("enumerates only successful owner-cell mints in stable, bounded pages", async
           minShares: [0n, 0n],
         },
       ],
+      false,
       deadlines,
     ],
     { account: alice },
   );
-  const shares = (await f.core.read.providerState([f.market, 0, alice.address])).shares;
-  await f.core.write.exit([f.market, 0, shares, [0n, 0n], deadlines], { account: alice });
-  assert.equal((await f.core.read.providerState([f.market, 0, alice.address])).shares, 0n);
+  const shares = (await f.core.read.providerState([f.market, 0, alice.address, rangeRef])).account.shares;
+  await f.core.write.exit([f.market, 0, rangeRef, shares, [0n, 0n], deadlines], { account: alice });
+  assert.equal((await f.core.read.providerState([f.market, 0, alice.address, rangeRef])).account.shares, 0n);
   assert.deepEqual(await f.core.read.getExitTickets([alice.address, f.market, 0, 0n, deadlines]), []);
   await f.provide(alice, 0, 2n);
   await f.token0.write.approve([f.core.address, 0n], { account: alice });
   await assert.rejects(f.provide(alice, 200, 1n));
   await assert.rejects(
-    f.core.write.provide([f.market, 300, [{ amount0: 1n, amount1: 0n, minShares: [2n * SHARE, 0n] }], deadlines], {
-      account: alice,
-    }),
+    f.core.write.provide(
+      [f.market, 300, [{ amount0: 1n, amount1: 0n, minShares: [2n * SHARE, 0n] }], false, deadlines],
+      {
+        account: alice,
+      },
+    ),
   );
   assert.deepEqual(await refs(0n, 2n), [
-    { market: f.market, lower: 0 },
-    { market: f.market, lower: 100 },
+    { market: f.market, lower: 0, ownership: rangeRef },
+    { market: f.market, lower: 100, ownership: rangeRef },
   ]);
-  assert.deepEqual(await refs(2n, deadlines), [{ market: other, lower: 0 }]);
+  assert.deepEqual(await refs(2n, deadlines), [{ market: other, lower: 0, ownership: rangeRef }]);
   for (const [offset, limit] of [
     [0n, 0n],
     [3n, deadlines],
@@ -59,7 +63,7 @@ it("enumerates only successful owner-cell mints in stable, bounded pages", async
   ])
     assert.deepEqual(await refs(offset, limit), []);
   assert.deepEqual(await f.core.read.getProvidePositions([bob.address, 0n, deadlines]), [
-    { market: f.market, lower: 0 },
+    { market: f.market, lower: 0, ownership: rangeRef },
   ]);
   await assert.rejects(f.core.read.getExitTickets([alice.address, f.market, 1, 0n, 0n]));
   await assert.rejects(f.core.read.getExitTickets([alice.address, zeroHash, 0, 0n, deadlines]), /InvalidInput/);
@@ -148,9 +152,11 @@ it("recovers rental and claim rights through fixed-block Core and Lens reads", a
   assert.deepEqual(await f.core.read.getRentPositions([renter.address, deadlines, deadlines]), []);
   assert.deepEqual(await f.core.read.getRentPositions([alice.address, 0n, deadlines]), []);
 
-  const { shares } = await f.core.read.providerState([f.market, 1000, alice.address]);
+  const {
+    account: { shares },
+  } = await f.core.read.providerState([f.market, 1000, alice.address, rangeRef]);
   for (const burn of [shares / 2n, shares - shares / 2n])
-    await f.core.write.exit([f.market, 1000, burn, [0n, 0n], deadlines], { account: alice });
+    await f.core.write.exit([f.market, 1000, rangeRef, burn, [0n, 0n], deadlines], { account: alice });
   assert.deepEqual(await f.core.read.getExitTickets([alice.address, f.market, 1000, 0n, deadlines]), [1n, 2n]);
   assert.deepEqual(await f.core.read.getExitTickets([alice.address, f.market, 900, 0n, deadlines]), []);
   assert.deepEqual(await f.core.read.getExitTickets([renter.address, f.market, 1000, 0n, deadlines]), []);
@@ -160,7 +166,7 @@ it("recovers rental and claim rights through fixed-block Core and Lens reads", a
   await assert.rejects(f.core.simulate.repay([1n, 1n, deadlines, deadlines], { account: renter.address }));
   assert.equal((await f.core.read.orderState([1n])).redeemableQuote, 0n);
   assert.ok((await f.core.read.orderState([1n])).remainingQuote > 0n);
-  const initial = await f.lens.read.provider([f.market, 1000, alice.address]);
+  const initial = await f.lens.read.provider([f.market, 1000, alice.address, rangeRef]);
   assert.equal(initial.account.shares, 0n);
   assert.equal(initial.cellHasDueMaturities, true);
 
@@ -169,7 +175,7 @@ it("recovers rental and claim rights through fixed-block Core and Lens reads", a
   const [ref] = await f.core.read.getProvidePositions([alice.address, 1n, 1n], { blockNumber });
   const [ticketId] = await f.core.read.getExitTickets([alice.address, ref.market, ref.lower, 0n, 1n], { blockNumber });
   const estimate = await f.lens.read.materializedExit([ticketId], { blockNumber });
-  const args = [ref.market, ref.lower, alice.address, [ticketId], alice.address, 2, [0n, 0n]] as const;
+  const args = [ref.market, ref.lower, alice.address, [ticketId], [], alice.address, 2, [0n, 0n]] as const;
   const withdraw = await f.core.simulate.withdraw(args, { account: alice.address, blockNumber });
   assert.ok(withdraw.result[1] > estimate.quotePrincipalX36 / U);
   await f.alice.writeContract(withdraw.request);
@@ -190,10 +196,10 @@ it("uses separate floors for Available and Working, including selected burn shar
   // Ten-percent capacity at the first positive tick must cover at least one unit.
   await f.provide(f.bob.account, 0, 7n);
   await f.core.write.rent([f.market, 0, 1n, rentLimits(100), deadlines], { account: f.renter.account });
-  const account = await f.lens.read.provider([f.market, 0, alice.address]);
+  const account = await f.lens.read.provider([f.market, 0, alice.address, rangeRef]);
   const cell = await f.core.read.cellState([f.market, 0]);
   const { shares } = account.account;
-  const [available, working] = await f.lens.read.previewExitPrincipal([f.market, 0, alice.address, shares]);
+  const [available, working] = await f.lens.read.previewExitPrincipal([f.market, 0, alice.address, rangeRef, shares]);
   assert.equal(available[0], (cell.available[0] * shares) / cell.shares);
   assert.equal(working[0], ((cell.working[0] - cell.pending[0]) * shares) / cell.shares);
   assert.equal(account.principalX36[0], available[0] + working[0]);
@@ -203,32 +209,37 @@ it("uses separate floors for Available and Working, including selected burn shar
     f.market,
     0,
     alice.address,
+    rangeRef,
     selected,
   ]);
   const { result: tickets } = await f.publicClient.simulateContract({
     address: f.core.address,
     abi: f.core.abi,
     functionName: "exit",
-    args: [f.market, 0, selected, selectedAvailable, deadlines],
+    args: [f.market, 0, rangeRef, selected, selectedAvailable, deadlines],
     account: alice,
   });
-  const hash = await f.core.write.exit([f.market, 0, selected, selectedAvailable, deadlines], { account: alice });
+  const hash = await f.core.write.exit([f.market, 0, rangeRef, selected, selectedAvailable, deadlines], {
+    account: alice,
+  });
   const receipt = await f.publicClient.waitForTransactionReceipt({ hash });
   const [event] = parseEventLogs({ abi: f.core.abi, eventName: "ExitRequested", logs: receipt.logs });
   assert.equal(event.args.ticket, tickets[0]);
   assert.equal(event.args.pendingX36, selectedWorking[0]);
-  assert.equal((await f.core.read.providerState([f.market, 0, alice.address])).principal[0], selectedAvailable[0]);
-  const empty = await f.lens.read.provider([f.market, 0, f.stranger.account.address]);
+  assert.equal((await f.core.read.creditState([f.market, 0, alice.address])).principal[0], selectedAvailable[0]);
+  const empty = await f.lens.read.provider([f.market, 0, f.stranger.account.address, rangeRef]);
   assert.deepEqual(empty.principalX36, [0n, 0n]);
 
-  await f.core.write.exit([f.market, 0, shares - selected, [0n, 0n], deadlines], { account: alice });
-  const claim = [f.market, 0, alice.address, [], alice.address, 1, [0n, 0n]] as const;
+  await f.core.write.exit([f.market, 0, rangeRef, shares - selected, [0n, 0n], deadlines], { account: alice });
+  const claim = [f.market, 0, alice.address, [], [], alice.address, 1, [0n, 0n]] as const;
   await f.core.write.withdraw(claim, { account: alice });
-  const fractional = await f.core.read.providerState([f.market, 0, alice.address]);
-  assert.equal(fractional.shares, 0n);
+  const fractional = await f.core.read.creditState([f.market, 0, alice.address]);
+  assert.equal((await f.core.read.providerState([f.market, 0, alice.address, rangeRef])).account.shares, 0n);
   assert.ok(fractional.principal[0] > 0n && fractional.principal[0] < U);
   assert.deepEqual((await f.core.simulate.withdraw(claim, { account: alice.address })).result, [0n, 0n]);
-  assert.deepEqual(await f.core.read.getProvidePositions([alice.address, 0n, 1n]), [{ market: f.market, lower: 0 }]);
+  assert.deepEqual(await f.core.read.getProvidePositions([alice.address, 0n, 1n]), [
+    { market: f.market, lower: 0, ownership: rangeRef },
+  ]);
   await f.backing();
 });
 
@@ -244,14 +255,14 @@ it("associates both FIFO directions with one owner-cell and preserves crystalliz
   await f.core.write.swap([f.market, 0, 1n, exactOutput(), deadlines], { account: renter });
   await f.core.write.rent([f.market, 1, 1000n, rentLimits(900), deadlines], { account: renter });
 
-  const position = await f.lens.read.provider([f.market, 900, alice.address]);
+  const position = await f.lens.read.provider([f.market, 900, alice.address, rangeRef]);
   const cell = await f.core.read.cellState([f.market, 900]);
   assert.equal(position.account.shares, cell.shares);
   assert.deepEqual(position.availablePrincipalX36, cell.available);
   assert.deepEqual(position.workingPrincipalX36, cell.working);
-  await f.core.write.exit([f.market, 900, cell.shares, [0n, 0n], deadlines], { account: alice });
+  await f.core.write.exit([f.market, 900, rangeRef, cell.shares, [0n, 0n], deadlines], { account: alice });
   assert.deepEqual(await f.core.read.getProvidePositions([alice.address, 0n, deadlines]), [
-    { market: f.market, lower: 900 },
+    { market: f.market, lower: 900, ownership: rangeRef },
   ]);
   assert.deepEqual(await f.core.read.getExitTickets([alice.address, f.market, 900, 0n, deadlines]), [1n, 2n]);
   assert.deepEqual(await f.core.read.getExitTickets([alice.address, f.market, 900, 1n, 1n]), [2n]);
@@ -264,16 +275,16 @@ it("associates both FIFO directions with one owner-cell and preserves crystalliz
   const partial = await f.lens.read.materializedExit([1n]);
   assert.equal(partial.assetPrincipalX36, 500n * U);
   assert.notDeepEqual(partial.fundedThrough, partial.ticket.end);
-  await f.core.write.withdraw([f.market, 900, alice.address, [1n], alice.address, 2, [0n, 0n]], { account: alice });
+  await f.core.write.withdraw([f.market, 900, alice.address, [1n], [], alice.address, 2, [0n, 0n]], { account: alice });
   const processed = await f.lens.read.materializedExit([1n]);
   assert.deepEqual(processed.ticket.processed, partial.fundedThrough);
   assert.equal(processed.assetPrincipalX36, 0n);
-  assert.equal((await f.core.read.providerState([f.market, 900, alice.address])).principal[0], 500n * U);
+  assert.equal((await f.core.read.creditState([f.market, 900, alice.address])).principal[0], 500n * U);
 
-  const emptyTicketClaim = [f.market, 900, alice.address, [], alice.address, 1, [500n, 0n]] as const;
+  const emptyTicketClaim = [f.market, 900, alice.address, [], [], alice.address, 1, [500n, 0n]] as const;
   assert.deepEqual((await f.core.simulate.withdraw(emptyTicketClaim, { account: alice.address })).result, [500n, 0n]);
   await f.core.write.withdraw(emptyTicketClaim, { account: alice });
-  assert.equal((await f.core.read.providerState([f.market, 900, alice.address])).principal[0], 0n);
+  assert.equal((await f.core.read.creditState([f.market, 900, alice.address])).principal[0], 0n);
   assert.deepEqual(await f.core.read.getExitTickets([alice.address, f.market, 900, 0n, deadlines]), [1n, 2n]);
   await f.backing();
 });
@@ -329,7 +340,7 @@ it("reads bounded Provide slices at either end of a long owner history", async (
     minShares: [1n, 0n] as const,
   }));
   for (let lower = 0; lower < 25_600; lower += 6400)
-    await f.core.write.provide([f.market, lower, allocations, deadlines], { account });
+    await f.core.write.provide([f.market, lower, allocations, false, deadlines], { account });
   const estimate = (offset: bigint) =>
     f.publicClient.estimateGas({
       to: f.core.address,
@@ -363,7 +374,7 @@ it("rolls back callback discovery when Flash repayment fails and preserves it on
   const action = encodeFunctionData({
     abi: f.core.abi,
     functionName: "provide",
-    args: [f.market, 200, [{ amount0: deposit, amount1: 0n, minShares: [1n, 0n] }], deadlines],
+    args: [f.market, 200, [{ amount0: deposit, amount1: 0n, minShares: [1n, 0n] }], false, deadlines],
   });
   // An exact Flash allowance can be used by Provide, leaving insufficient allowance for repayment.
   await assert.rejects(loan.write.borrow([f.token0.address, amount, true, [action]]));
@@ -373,7 +384,7 @@ it("rolls back callback discovery when Flash repayment fails and preserves it on
   await loan.write.borrow([f.token0.address, amount, false, [action]]);
   assert.equal(await loan.read.sawLoan(), true);
   assert.deepEqual(await f.core.read.getProvidePositions([loan.address, 0n, deadlines]), [
-    { market: f.market, lower: 200 },
+    { market: f.market, lower: 200, ownership: rangeRef },
   ]);
   await f.backing();
 });

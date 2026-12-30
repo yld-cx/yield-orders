@@ -5,6 +5,7 @@ import { encodeAbiParameters, getAddress, keccak256, maxUint256, type Address } 
 export const U = 10n ** 36n;
 export const SHARE = 10n ** 18n;
 export const TERM = 604800n;
+export const rangeRef = { domain: 0, generation: 0n } as const;
 export const bounds = { minTick: -690800, maxTick: 690800 };
 export const deadlines = maxUint256;
 export const rentLimits = (target: number, overrides = {}) => ({
@@ -63,12 +64,13 @@ export async function fixture() {
     }
   }
 
-  function provide(account: typeof owner.account, lower: number, amount0: bigint, amount1 = 0n) {
+  function provide(account: typeof owner.account, lower: number, amount0: bigint, amount1 = 0n, exit = false) {
     return core.write.provide(
       [
         market,
         lower,
         [{ amount0, amount1, minShares: [amount0 === 0n ? 0n : 1n, amount1 === 0n ? 0n : 1n] }],
+        exit,
         deadlines,
       ],
       { account },

@@ -15,6 +15,7 @@ uint256 constant MIN_YIELD_BPS = 1;
 uint256 constant MAX_YIELD_BPS = 100;
 uint256 constant SWAP_FEE_BPS = 10;
 uint256 constant ACTIVE_FEE_BPS = 1;
+uint256 constant LIMIT_FEE_BPS = 10;
 uint256 constant EXIT_FEE_BPS = 10;
 uint256 constant YIELD_FEE_BPS = 100;
 uint256 constant FLASH_FEE_BPS = 1;

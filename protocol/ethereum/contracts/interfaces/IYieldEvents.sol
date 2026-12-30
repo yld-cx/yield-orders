@@ -4,15 +4,33 @@ pragma solidity ^0.8.38;
 interface IYieldEvents {
     event RentTraversal(bytes32 indexed market, uint8 indexed direction, uint256 inspected, uint256 fills);
     event MarketCreated(bytes32 indexed market, address indexed token0, address indexed token1);
-    event RangeProvided(
+    event Provided(
         bytes32 indexed market,
         address indexed owner,
         int24 lower,
+        bool exit,
         uint256 cells,
         uint256 token0,
         uint256 token1
     );
-    event SharesChanged(bytes32 indexed market, address indexed owner, int24 indexed lower, uint256 shares);
+    event SharesChanged(
+        bytes32 indexed market,
+        address indexed owner,
+        int24 indexed lower,
+        uint8 domain,
+        uint256 generation,
+        uint256 shares
+    );
+    event LimitCompleted(bytes32 indexed market, int24 indexed lower, uint8 indexed direction, uint256 generation);
+    event Converted(
+        bytes32 indexed market,
+        int24 indexed lower,
+        uint8 indexed direction,
+        uint256 generation,
+        uint256 limitAssetX36,
+        uint256 limitProceedsX36,
+        uint256 rangeProceedsX36
+    );
     event Swapped(
         bytes32 indexed market,
         address indexed taker,
@@ -41,7 +59,9 @@ interface IYieldEvents {
         int24 lower,
         uint8 direction,
         uint64 deadline,
-        uint256 pendingX36
+        uint256 pendingX36,
+        uint8 domain,
+        uint256 generation
     );
     event ExitFunded(
         bytes32 indexed market,

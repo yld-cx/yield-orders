@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { encodeFunctionData, parseEventLogs, type Hash } from "viem";
 import { describe, it } from "node:test";
-import { deadlines, exactOutput, fixture, rentLimits, SHARE, U } from "./fixture.js";
+import { rangeRef, deadlines, exactOutput, fixture, rentLimits, SHARE, U } from "../fixture.js";
 
 describe("Settlement gas paths", () => {
   it("measures repeated Provide and Exit with zero, one and two tickets", async () => {
@@ -21,6 +21,7 @@ describe("Settlement gas paths", () => {
           amount1: 0n,
           minShares: [1n, 0n] as const,
         })),
+        false,
         deadlines,
       ] as const;
       const provide = () => f.core.write.provide(args, { account: alice });
@@ -45,8 +46,10 @@ describe("Settlement gas paths", () => {
       [1000, 1],
       [900, 2],
     ]) {
-      const { shares } = await f.core.read.providerState([f.market, lower, alice.address]);
-      const args = [f.market, lower, shares, [0n, 0n], deadlines] as const;
+      const {
+        account: { shares },
+      } = await f.core.read.providerState([f.market, lower, alice.address, rangeRef]);
+      const args = [f.market, lower, rangeRef, shares, [0n, 0n], deadlines] as const;
       const { result } = await f.core.simulate.exit(args, { account: alice.address });
       assert.equal(result.filter((id) => id !== 0n).length, count);
       await measure(`Exit with ${count} ticket(s)`, f.core.write.exit(args, { account: alice }));
@@ -67,6 +70,7 @@ describe("Settlement gas paths", () => {
             amount1: 0n,
             minShares: [1n, 0n],
           })),
+          false,
           deadlines,
         ],
         { account: f.alice.account },
@@ -101,6 +105,7 @@ describe("Settlement gas paths", () => {
           amount1: 0n,
           minShares: [1n, 0n],
         })),
+        false,
         deadlines,
       ],
       { account: f.alice.account },
@@ -152,21 +157,24 @@ describe("Settlement gas paths", () => {
     await f.provide(f.alice.account, 1100, 10_000n, 10_000n);
     const [alice, bob] = [f.alice.account, f.bob.account];
     await f.provide(bob, 1200, 5000n, 5000n);
-    const shares = (await f.core.read.providerState([f.market, 1100, alice.address])).shares;
-    await measure("Exit", f.core.write.exit([f.market, 1100, shares, [0n, 0n], deadlines], { account: alice }));
+    const shares = (await f.core.read.providerState([f.market, 1100, alice.address, rangeRef])).account.shares;
+    await measure(
+      "Exit",
+      f.core.write.exit([f.market, 1100, rangeRef, shares, [0n, 0n], deadlines], { account: alice }),
+    );
     await measure(
       "Selected-token Withdraw",
-      f.core.write.withdraw([f.market, 1100, alice.address, [], alice.address, 1, [1n, 0n]], { account: alice }),
+      f.core.write.withdraw([f.market, 1100, alice.address, [], [], alice.address, 1, [1n, 0n]], { account: alice }),
     );
     await measure(
       "Both-token Collect",
-      f.core.write.collect([f.market, 1200, [], true, false, bob.address, 3, [0n, 0n]], { account: bob }),
+      f.core.write.collect([f.market, 1200, [], [rangeRef], true, false, bob.address, 3, [0n, 0n]], { account: bob }),
     );
-    const state = await f.core.read.providerState([f.market, 1200, bob.address]);
-    await f.core.write.exit([f.market, 1200, state.shares, [0n, 0n], deadlines], { account: bob });
+    const state = await f.core.read.providerState([f.market, 1200, bob.address, rangeRef]);
+    await f.core.write.exit([f.market, 1200, rangeRef, state.account.shares, [0n, 0n], deadlines], { account: bob });
     await measure(
       "Both-token Withdraw",
-      f.core.write.withdraw([f.market, 1200, bob.address, [], bob.address, 3, [1n, 1n]], { account: bob }),
+      f.core.write.withdraw([f.market, 1200, bob.address, [], [], bob.address, 3, [1n, 1n]], { account: bob }),
     );
     await f.backing();
   });
@@ -178,8 +186,8 @@ describe("Settlement gas paths", () => {
     await f.provide(f.bob.account, 900, 2700n);
     await f.core.write.rent([f.market, 0, 3500n, rentLimits(1000), deadlines], { account: f.renter.account });
     const order = await f.core.read.orderState([1n]);
-    await f.core.write.exit([f.market, 900, 800n * SHARE, [0n, 0n], deadlines], { account: f.alice.account });
-    await f.core.write.exit([f.market, 900, 2700n * SHARE, [0n, 0n], deadlines], { account: f.bob.account });
+    await f.core.write.exit([f.market, 900, rangeRef, 800n * SHARE, [0n, 0n], deadlines], { account: f.alice.account });
+    await f.core.write.exit([f.market, 900, rangeRef, 2700n * SHARE, [0n, 0n], deadlines], { account: f.bob.account });
     const repay = encodeFunctionData({ abi: f.core.abi, functionName: "repay", args: [1n, 1n, 10n, deadlines] });
     let measured = 0n;
     for (let i = 0; i < 64; ++i) {
@@ -190,7 +198,7 @@ describe("Settlement gas paths", () => {
     assert.equal(await f.core.read.fundingCount([f.market, 900, 0]), 1024n);
     await f.networkHelpers.time.increaseTo(order.end);
     const tx = await f.core.write.withdraw(
-      [f.market, 900, f.bob.account.address, [2n], f.bob.account.address, 3, [224n, 1n]],
+      [f.market, 900, f.bob.account.address, [2n], [], f.bob.account.address, 3, [224n, 1n]],
       { account: f.bob.account },
     );
     const receipt = await f.publicClient.waitForTransactionReceipt({ hash: tx });

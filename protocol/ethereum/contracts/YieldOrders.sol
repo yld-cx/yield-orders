@@ -12,7 +12,7 @@ import {IYieldOrdersFlashCallback} from "./interfaces/IYieldOrdersFlashCallback.
 import {Uint512} from "./libraries/Uint512.sol";
 import {PriceGrid} from "./libraries/PriceGrid.sol";
 import {TimeGrid} from "./libraries/TimeGrid.sol";
-import {ProductSum, Provider, Ticket, Funding} from "./libraries/ProductSum.sol";
+import {ProductSum, Provider, Credits, Ticket, Funding} from "./libraries/ProductSum.sol";
 import {YieldMath} from "./libraries/YieldMath.sol";
 import {YieldEngine} from "./libraries/YieldEngine.sol";
 import "./Constants.sol";
@@ -39,6 +39,28 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
         Uint512.Value[2] index;
         uint256[2] dueAsset;
         uint256[2] dueQuote;
+        uint256[2] limitAvailable;
+        uint256[2] limitWorking;
+        uint256[2] latestGeneration;
+    }
+
+    struct OwnershipData {
+        uint256 shares;
+        uint256[2] available;
+        uint256[2] working;
+        Uint512.Value[2] index;
+        Uint512.Value proceedsIndex;
+        bool completed;
+    }
+
+    struct ProviderData {
+        Provider account;
+        uint256[2] availablePrincipalX36;
+        uint256[2] workingPrincipalX36;
+        uint256[2] fundedYieldX36;
+        uint256[2] eligibleYieldX36;
+        uint256 proceedsX36;
+        uint256 proceedsRemainder;
     }
 
     address public immutable FEE_TO;
@@ -64,10 +86,11 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
         bytes32 market,
         int24 lower,
         Allocation[] calldata allocations,
+        bool exitOnConversion,
         uint256 deadline
     ) external nonReentrant returns (uint256[2] memory raw) {
         checkDeadline(deadline);
-        raw = YieldEngine.allocate(state, msg.sender, market, lower, allocations);
+        raw = YieldEngine.allocate(state, msg.sender, market, lower, allocations, exitOnConversion);
         address[2] memory pair = state.markets[market].data.tokens;
         pull(pair[0], msg.sender, raw[0]);
         pull(pair[1], msg.sender, raw[1]);
@@ -204,12 +227,21 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
     function exit(
         bytes32 market,
         int24 lower,
+        OwnershipRef calldata ownership,
         uint256 shares,
         uint256[2] calldata minImmediateX36,
         uint256 deadline
     ) external nonReentrant returns (uint256[2] memory tickets) {
         checkDeadline(deadline);
-        tickets = YieldEngine.reserveExit(state, msg.sender, market, PriceGrid.cellAt(lower), shares, minImmediateX36);
+        tickets = YieldEngine.reserveExit(
+            state,
+            msg.sender,
+            market,
+            PriceGrid.cellAt(lower),
+            ownership,
+            shares,
+            minImmediateX36
+        );
     }
 
     function withdraw(
@@ -217,6 +249,7 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
         int24 lower,
         address owner,
         uint256[] calldata tickets,
+        OwnershipRef[] calldata ownership,
         address recipient,
         uint8 tokenMask,
         uint256[2] calldata minimum
@@ -225,18 +258,18 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
         if (
             owner != msg.sender &&
             (recipient != msg.sender ||
-                requireMarket(market).cells[id].ownership.providers[owner].exitRecipient != msg.sender)
+                requireMarket(market).cells[id].accounts.credits[owner].exitRecipient != msg.sender)
         ) {
             revert Unauthorized();
         }
-        amounts = YieldEngine.claim(state, market, id, owner, tickets, tokenMask, false, false, true);
+        amounts = YieldEngine.claim(state, market, id, owner, tickets, ownership, tokenMask, false, false, true);
         payClaims(market, recipient, tokenMask, minimum, amounts);
         emit Withdrawn(market, owner, recipient, lower, amounts[0], amounts[1]);
     }
 
     function setExitRecipient(bytes32 market, int24 lower, address recipient) external nonReentrant {
         if (recipient == address(this)) revert InvalidInput();
-        requireMarket(market).cells[PriceGrid.cellAt(lower)].ownership.providers[msg.sender].exitRecipient = recipient;
+        requireMarket(market).cells[PriceGrid.cellAt(lower)].accounts.credits[msg.sender].exitRecipient = recipient;
         emit ExitRecipientSet(market, msg.sender, lower, recipient);
     }
 
@@ -244,6 +277,7 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
         bytes32 market,
         int24 lower,
         uint256[] calldata tickets,
+        OwnershipRef[] calldata ownership,
         bool active,
         bool principal,
         address recipient,
@@ -256,6 +290,7 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
             PriceGrid.cellAt(lower),
             msg.sender,
             tickets,
+            ownership,
             tokenMask,
             true,
             active,
@@ -393,8 +428,8 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
 
     function cellState(bytes32 market, int24 lower) external view returns (CellData memory data) {
         YieldEngine.Cell storage cell = requireMarket(market).cells[PriceGrid.cellAt(lower)];
-        data.shares = cell.ownership.shares;
-        data.index = cell.ownership.index;
+        data.shares = cell.accounts.range.shares;
+        data.index = cell.accounts.range.index;
         uint64 nowTime = clock();
         for (uint8 dir; dir < 2; ++dir) {
             YieldEngine.Side storage side = cell.sides[dir];
@@ -402,6 +437,9 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
             data.working[dir] = side.working;
             data.pending[dir] = side.pending;
             data.locked[dir] = side.locked;
+            data.limitAvailable[dir] = side.limitAvailable;
+            data.limitWorking[dir] = side.limitWorking;
+            data.latestGeneration[dir] = cell.accounts.limits[dir].latest;
             (data.dueAsset[dir], data.dueQuote[dir]) = TimeGrid.due(side.maturities, nowTime);
         }
     }
@@ -418,8 +456,70 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
         if (found) lower = PriceGrid.boundary(id, 1);
     }
 
-    function providerState(bytes32 market, int24 lower, address owner) external view returns (Provider memory) {
-        return requireMarket(market).cells[PriceGrid.cellAt(lower)].ownership.providers[owner];
+    function ownershipState(
+        bytes32 market,
+        int24 lower,
+        OwnershipRef calldata ref
+    ) external view returns (OwnershipData memory) {
+        return ownershipData(requireMarket(market).cells[PriceGrid.cellAt(lower)], ref);
+    }
+
+    function ownershipData(
+        YieldEngine.Cell storage cell,
+        OwnershipRef calldata ref
+    ) private view returns (OwnershipData memory data) {
+        ProductSum.Ownership storage pool = ProductSum.ownership(cell.accounts, ref);
+        data.shares = pool.shares;
+        data.index = pool.index;
+        data.proceedsIndex = pool.proceedsIndex;
+        data.completed = pool.completed;
+        if (data.completed) return data;
+        if (ref.domain == 0) {
+            for (uint8 dir; dir < 2; ++dir) {
+                YieldEngine.Side storage side = cell.sides[dir];
+                data.available[dir] = side.available - side.limitAvailable;
+                data.working[dir] = side.working - side.pending - side.limitWorking;
+            }
+        } else {
+            uint8 dir = ref.domain - 1;
+            data.available[dir] = cell.sides[dir].limitAvailable;
+            data.working[dir] = cell.sides[dir].limitWorking;
+        }
+    }
+
+    function providerState(
+        bytes32 market,
+        int24 lower,
+        address owner,
+        OwnershipRef calldata ref
+    ) external view returns (ProviderData memory data) {
+        YieldEngine.Cell storage cell = requireMarket(market).cells[PriceGrid.cellAt(lower)];
+        OwnershipData memory pool = ownershipData(cell, ref);
+        Provider memory p = ProductSum.ownership(cell.accounts, ref).providers[owner];
+        data.account = p;
+        uint256 age = ProductSum.vestingAge(p.timestamp, block.timestamp);
+        for (uint8 dir; dir < 2; ++dir) {
+            if (p.shares != 0 && !pool.completed) {
+                data.availablePrincipalX36[dir] = ProductSum.shareOf(pool.available[dir], p.shares, pool.shares);
+                data.workingPrincipalX36[dir] = ProductSum.shareOf(pool.working[dir], p.shares, pool.shares);
+            }
+            (uint256 earned, ) = ProductSum.earned(pool.index[dir], p.checkpoint[dir], p.shares, p.remainder[dir]);
+            data.fundedYieldX36[dir] = p.owed[dir] + earned;
+            data.eligibleYieldX36[dir] = ProductSum.eligibleYield(data.fundedYieldX36[dir], p.completedPaid[dir], age);
+        }
+        if (ref.domain != 0) {
+            (data.proceedsX36, data.proceedsRemainder) = ProductSum.earned(
+                pool.proceedsIndex,
+                p.proceedsCheckpoint,
+                p.shares,
+                p.proceedsRemainder
+            );
+            data.proceedsX36 += p.proceeds;
+        }
+    }
+
+    function creditState(bytes32 market, int24 lower, address owner) external view returns (Credits memory) {
+        return requireMarket(market).cells[PriceGrid.cellAt(lower)].accounts.credits[owner];
     }
 
     /// @notice Insertion-order owner references, including accounts with zero shares.
@@ -439,7 +539,7 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
         return idPage(state.rentIds[owner], offset, limit);
     }
 
-    /// @notice Insertion-order FIFO tickets for both directions of one Provide account.
+    /// @notice Insertion-order FIFO tickets across ownership domains and directions in one cell.
     function getExitTickets(
         address owner,
         bytes32 market,
@@ -496,7 +596,7 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
     }
 
     function fundingCount(bytes32 market, int24 lower, uint8 dir) external view returns (uint256) {
-        return requireMarket(market).cells[PriceGrid.cellAt(lower)].ownership.exits[dir].funding.length;
+        return requireMarket(market).cells[PriceGrid.cellAt(lower)].accounts.exits[dir].funding.length;
     }
 
     function fundingRecord(
@@ -505,13 +605,13 @@ contract YieldOrders is Multicall, ReentrancyGuard, IYieldEvents {
         uint8 dir,
         uint256 ordinal
     ) external view returns (Funding memory) {
-        return requireMarket(market).cells[PriceGrid.cellAt(lower)].ownership.exits[dir].funding[ordinal];
+        return requireMarket(market).cells[PriceGrid.cellAt(lower)].accounts.exits[dir].funding[ordinal];
     }
 
     function materializedTicket(uint256 id) external view returns (Funding memory delta, Uint512.Value memory end) {
         Ticket storage t = state.ticketsById[id];
         if (t.owner == address(0)) revert InvalidInput();
-        return ProductSum.funded(state.markets[t.market].cells[t.cell].ownership.exits[t.direction], t);
+        return ProductSum.funded(state.markets[t.market].cells[t.cell].accounts.exits[t.direction], t);
     }
     function requireMarket(bytes32 id) private view returns (YieldEngine.Market storage market) {
         market = state.markets[id];

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { encodeFunctionData, maxUint256, parseAbi, zeroAddress } from "viem";
-import { deadlines, fixture, marketId, SHARE, tokenDirection, U } from "./fixture.js";
+import { rangeRef, deadlines, fixture, marketId, SHARE, tokenDirection, U } from "./fixture.js";
 
 describe("Permissionless token-local custody", () => {
   it("creates more than 32 ERC-20 pairs with canonical addresses and rejects invalid pairs", async () => {
@@ -27,6 +27,7 @@ describe("Permissionless token-local custody", () => {
               minShares: [0n, 0n],
             },
           ],
+          false,
           deadlines,
         ],
         { account: f.alice.account },
@@ -47,34 +48,36 @@ describe("Permissionless token-local custody", () => {
     await broken.write.mint([f.alice.account.address, 800n]);
     await broken.write.approve([f.core.address, maxUint256], { account: f.alice.account });
     await f.core.write.createMarket([f.token0.address, broken.address]);
-    await f.core.write.provide([id, 0, [{ amount0: 800n, amount1: 800n, minShares: [0n, 0n] }], deadlines], {
+    await f.core.write.provide([id, 0, [{ amount0: 800n, amount1: 800n, minShares: [0n, 0n] }], false, deadlines], {
       account: f.alice.account,
     });
     await f.provide(f.bob.account, 0, 1000n);
     await broken.write.setMode([1]);
     await f.core.write.sync([id, 0]);
-    const provider = await f.core.read.providerState([id, 0, f.alice.account.address]);
-    await f.core.write.exit([id, 0, provider.shares, [0n, 0n], deadlines], { account: f.alice.account });
-    const readExit = () => f.core.read.providerState([id, 0, f.alice.account.address]);
+    const provider = await f.core.read.providerState([id, 0, f.alice.account.address, rangeRef]);
+    await f.core.write.exit([id, 0, rangeRef, provider.account.shares, [0n, 0n], deadlines], {
+      account: f.alice.account,
+    });
+    const readExit = () => f.core.read.creditState([id, 0, f.alice.account.address]);
     assert.deepEqual((await readExit()).principal, [800n * U, 800n * U]);
     await assert.rejects(
-      f.core.write.withdraw([id, 0, f.alice.account.address, [], f.alice.account.address, 3, [0n, 0n]], {
+      f.core.write.withdraw([id, 0, f.alice.account.address, [], [], f.alice.account.address, 3, [0n, 0n]], {
         account: f.alice.account,
       }),
     );
     assert.deepEqual((await readExit()).principal, [800n * U, 800n * U]);
     await assert.rejects(
-      f.core.write.withdraw([id, 0, f.alice.account.address, [], f.alice.account.address, 0, [0n, 0n]], {
+      f.core.write.withdraw([id, 0, f.alice.account.address, [], [], f.alice.account.address, 0, [0n, 0n]], {
         account: f.alice.account,
       }),
     );
     await assert.rejects(
-      f.core.write.withdraw([id, 0, f.alice.account.address, [], f.alice.account.address, mask, [1n, 1n]], {
+      f.core.write.withdraw([id, 0, f.alice.account.address, [], [], f.alice.account.address, mask, [1n, 1n]], {
         account: f.alice.account,
       }),
     );
     await f.core.write.collect(
-      [id, 0, [], false, true, f.alice.account.address, mask, healthy === 0 ? [800n, 0n] : [0n, 800n]],
+      [id, 0, [], [], false, true, f.alice.account.address, mask, healthy === 0 ? [800n, 0n] : [0n, 800n]],
       { account: f.alice.account },
     );
     const remaining = (await readExit()).principal;
@@ -87,7 +90,7 @@ describe("Permissionless token-local custody", () => {
     assert.equal(await loan.read.sawLoan(), true);
     await f.provide(f.bob.account, 0, 1n);
     await broken.write.setMode([0]);
-    await f.core.write.withdraw([id, 0, f.alice.account.address, [], f.alice.account.address, 3 ^ mask, [0n, 0n]], {
+    await f.core.write.withdraw([id, 0, f.alice.account.address, [], [], f.alice.account.address, 3 ^ mask, [0n, 0n]], {
       account: f.alice.account,
     });
     assert.deepEqual((await readExit()).principal, [0n, 0n]);
@@ -120,6 +123,7 @@ describe("Permissionless token-local custody", () => {
                 minShares: [0n, 0n],
               },
             ],
+            false,
             deadlines,
           ],
           { account: f.alice.account },
@@ -165,14 +169,14 @@ describe("Permissionless token-local custody", () => {
     const f = await fixture();
     await f.provide(f.alice.account, 0, 10n, 10n);
     const account = f.alice.account;
-    const provider = () => f.core.read.providerState([f.market, 0, account.address]);
-    const original = await provider();
-    await f.core.write.collect([f.market, 0, [], false, false, account.address, 1, [0n, 0n]], { account });
-    assert.equal((await provider()).timestamp, original.timestamp);
-    await f.core.write.collect([f.market, 0, [], true, false, account.address, 1, [0n, 0n]], { account });
-    assert.ok((await provider()).timestamp > original.timestamp);
-    await f.core.write.exit([f.market, 0, original.shares, [0n, 0n], deadlines], { account });
-    assert.deepEqual((await provider()).principal, [10n * U, 10n * U]);
+    const provider = () => f.core.read.providerState([f.market, 0, account.address, rangeRef]);
+    const original = (await provider()).account;
+    await f.core.write.collect([f.market, 0, [], [], false, false, account.address, 1, [0n, 0n]], { account });
+    assert.equal((await provider()).account.timestamp, original.timestamp);
+    await f.core.write.collect([f.market, 0, [], [rangeRef], true, false, account.address, 1, [0n, 0n]], { account });
+    assert.ok((await provider()).account.timestamp > original.timestamp);
+    await f.core.write.exit([f.market, 0, rangeRef, original.shares, [0n, 0n], deadlines], { account });
+    assert.deepEqual((await f.core.read.creditState([f.market, 0, account.address])).principal, [10n * U, 10n * U]);
     assert.equal(original.shares >= 10n * SHARE, true);
   });
 });

@@ -14,7 +14,7 @@ import {
   type Hex,
   zeroAddress,
 } from "viem";
-import { deadlines, exactOutput, fixture, rentLimits } from "./fixture.js";
+import { rangeRef, deadlines, exactOutput, fixture, rentLimits } from "../fixture.js";
 
 const require = createRequire(import.meta.url);
 const artifacts = "@safe-global/safe-smart-account/build/artifacts/contracts";
@@ -267,19 +267,21 @@ describe("YieldFlash with official Safe v1.5.0 artifacts", () => {
         encodeFunctionData({
           abi: f.core.abi,
           functionName: "provide",
-          args: [f.market, 0, [{ amount0: 12n, amount1: 0n, minShares: [1n, 0n] }], maxUint256],
+          args: [f.market, 0, [{ amount0: 12n, amount1: 0n, minShares: [1n, 0n] }], false, maxUint256],
         }),
       );
-      const range = await f.core.read.providerState([f.market, 0, predicted]);
-      assert.equal(range.shares, 12n * 10n ** 18n);
-      assert.deepEqual(await f.core.read.getProvidePositions([predicted, 0n, 1n]), [{ market: f.market, lower: 0 }]);
+      const range = await f.core.read.providerState([f.market, 0, predicted, rangeRef]);
+      assert.equal(range.account.shares, 12n * 10n ** 18n);
+      assert.deepEqual(await f.core.read.getProvidePositions([predicted, 0n, 1n]), [
+        { market: f.market, lower: 0, ownership: rangeRef },
+      ]);
       assert.deepEqual(await f.core.read.getProvidePositions([f.owner.account.address, 0n, 1n]), []);
       await ownerCall(
         f.core.address,
         encodeFunctionData({
           abi: f.core.abi,
           functionName: "exit",
-          args: [f.market, 0, range.shares, [0n, 0n], maxUint256],
+          args: [f.market, 0, rangeRef, range.account.shares, [0n, 0n], maxUint256],
         }),
       );
       await ownerCall(
@@ -287,7 +289,7 @@ describe("YieldFlash with official Safe v1.5.0 artifacts", () => {
         encodeFunctionData({
           abi: f.core.abi,
           functionName: "withdraw",
-          args: [f.market, 0, predicted, [], predicted, 3, [12n, 0n]],
+          args: [f.market, 0, predicted, [], [], predicted, 3, [12n, 0n]],
         }),
       );
       assert.equal(await f.token0.read.balanceOf([predicted]), 42n);
