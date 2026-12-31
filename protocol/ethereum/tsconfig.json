@@ -7,14 +7,9 @@
     "resolveJsonModule": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "strict": true,
     "types": ["node"]
   },
-  "include": [
-    "hardhat.config.ts",
-    "scripts/**/*.ts",
-    "test/**/*.ts",
-    "integration/CreateXFork.ts",
-    "integration/PeripheryFork.ts"
-  ]
+  "include": ["artifacts/contracts/**/*.d.ts", "hardhat.config.ts", "test/**/*.ts", "scripts/**/*.ts"]
 }

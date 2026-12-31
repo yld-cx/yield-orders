@@ -1,931 +1,256 @@
 # yld.cx — Yield Orders
 
 **Product Specification**  
-**Version:** 0.5
-**Targets:** Ethereum / EVM + Solana
-**Depends on:** `spec/protocol.md`
+**Version:** 0.7  
+**Targets:** Ethereum / EVM + Solana  
+**Depends on:** [protocol.md](protocol.md)
+
+> **Trade tokens, earn rental Yield and multiply without liquidations.**
+
+yld.cx is a platform for Liquidity Rental Markets powered by the Yield Orders protocol. This specification defines user intent, product behavior and UX requirements. The protocol defines economics and rights; versioned SDK/ABI documentation defines concrete integration. Do not copy financial accounting into the UI or promise capabilities that the selected deployment does not support.
 
 ---
 
-# 1. Product summary
+# 1. Product and terminology
 
-> **yld.cx — liquidity rental markets.**  
-> **trade or rent tokens at your price.**
+Users interact with token amounts, prices, time, positions and funded claims, not accounting internals. No external oracle, LTV, health factor or price-triggered liquidation is used by Core. These properties do not remove market, token, contract or strategy risk.
 
-The product presents Yield Orders as its own trading/liquidity primitive, not conventional lending.
+| Product | Intent | Protocol operation |
+| --- | --- | --- |
+| Limit | Convert tokens at a selected price and earn rental Yield while waiting | Provide with Limit intention and claim converted proceeds as fills settle |
+| Range | Provide liquidity across a price range for automatic grid trading and rental Yield | Provide with Range intention and reinvest conversions |
+| Swap | Convert tokens now | Swap |
+| Rent | Receive tokens now and lock full Quote for seven days | Rent, Repay, Renew |
+| Multiply | Multiply token exposure using provided liquidity | Authorized account + Flash + Rent/Repay + external execution |
 
-Yield Orders unlocks OTC-style trading for more tokens: limit orders that can earn Yield while waiting, liquidity rentals for long or short positions, and Linked positions that automatically reinvest trading proceeds across two corresponding Ticks.
+**Provide · Swap · Rent** are the primary economic actions. Limit and Range share executable liquidity. Limit proceeds accrue as withdrawable principal; Range reinvests in the opposite direction within the same cell. The user can claim Limit proceeds while the unconverted portion remains open for Swap and Rent. Use Rent for fixed-term rental and Repay for returning Asset and Yield. At maturity the renter’s remaining position settles through the cell.
 
-Supplier:
+**Two user-facing ownership types: Provide and Rent.** Exit is part of the original Provide position. Internal FIFO tickets never appear as independent portfolio positions. Range/Multiply are managed product groupings, not separate Core financial primitives.
 
-```text
-Regular → posts Asset at a price
-Linked  → supplies Asset to a two-sided yield position
-```
-
-Taker:
-
-```text
-Use  → receive Asset temporarily and lock Quote
-Swap → accept the price immediately
-```
-
-Use outcomes:
-
-```text
-Repay → Asset + Asset Yield
-Close → Quote at posted price
-```
-
-Regular providers collect Quote proceeds; Linked providers automatically reinvest net conversion proceeds into the corresponding opposite Tick.
-
-Core protocol framing:
-
-> **Asset moves. Quote locks.**
+**Unrestricted execution. Incremental settlement.** No arbitrary protocol-wide cell, fill, Rent-leg, candidate or batch caps. Size transactions according to actual chain resources, available liquidity and explicit user limits. Multi-transaction progress and unexecuted amounts must be visible. No promise of arbitrary atomic transaction size or inclusion.
 
 ---
 
-# 2. Internal accounting is invisible
+# 2. Market and navigation
 
-Yield Orders retains Product-Sum pooled accounting internally, with shared shares for Linked ownership.
-
-Users MUST NOT see:
+Preserve the main navigation, network and wallet selectors:
 
 ```text
-P
-scale
-generation
-gain sums
-snapshots
-fixed-point principal remainder
-historical scale state
-raw share units
+Yield · Orders · × Multiply · Range
 ```
 
-The product deals only with economic amounts:
-
-```text
-Active liquidity
-Available
-In Use
-Resolving
-Claimable
-```
-
-Show a Linked position as one position with two underlying token balances. Shares are internal ownership units, not a separately transferable token. The SDK uses them for Linked Supply and Withdraw; the user selects token amounts and withdrawal percentages.
-
----
-
-# 3. Supplier mental model
-
-Supplier liquidity has:
-
-```text
-Active
-├── Available
-└── In Use
-
-Resolving
-└── withdrawn In Use principal
-
-Claimable
-├── Exit Asset
-├── currently collectible Asset Yield
-└── Quote proceeds
-```
-
-Uncollected Yield may continue vesting over the Tick duration.
-
-Withdraw:
-
-```text
-selected Active ownership
-├── proportional Available → Asset now
-└── proportional In Use    → Resolving
-```
-
-Regular positions have one directional Active balance. Linked positions have a proportional basket of both tokens; both legs participate in withdrawal. Linked conversion proceeds stay Active in the opposite Tick, rather than becoming collectible Quote.
-
-Collect:
-
-```text
-resolved Exit Asset
-+ currently collectible net Asset Yield
-+ Regular active Swap/Close Quote
-+ Exit Close Quote
-```
-
-Linked Collect can return both tokens. Regular and Linked vesting clocks are independent. No raw share terminology in normal UX.
-
----
-
-# 4. Ask / Bid
-
-For:
-
-```text
-TOKEN | USDC
-```
-
-Ask:
-
-```text
-Asset = TOKEN
-Quote = USDC
-```
-
-Bid:
-
-```text
-Asset = USDC
-Quote = TOKEN
-```
-
-Canonical rule:
-
-> **Yield denomination = Asset. Swap settlement denomination = Quote.**
-
-Pair inversion changes display orientation, not underlying Pair identity. Price selection aligns to the Pair grid (100 ticks). For Linked ownership the corresponding opposite Tick uses `stepTicks - priceTick` in the opposite direction. Display both prices in the selected human-readable denomination, respecting token decimals.
-
----
-
-# 5. Duration
-
-The official UI uses `7D` markets for Supply, Use and Yield Book discovery.
-
-Protocol supports positive whole-number day durations. Duration and grid spacing are immutable Pair configuration; both Linked legs share them.
-
-Use freezes the original full-term Asset Yield quote. Partial Repay preserves the opening rate and maturity.
-
-Actual Repay Yield:
-
-```text
-grows with elapsed time
-minimum billable interval = 1 second
-```
-
-Close pays no Asset Yield.
-
----
-
-# 6. Navigation
-
-```text
-yld.cx | Yield | Orders
-```
-
-Right:
-
-```text
-Network | Wallet
-```
-
-Routes:
-
-```text
-/                 → Yield / recent markets
-/market/open      → Open Market form
-/market/:pair     → symmetric market
-/orders           → connected-wallet Provide and ACTIVE Use positions
-```
-
----
-
-# 7. Networks
-
-Target selector:
-
-```text
-Ethereum
-Base
-Robinhood
-Solana
-More...
-```
-
-Liquidity is deployment-local.
-
-No implicit cross-chain aggregation.
-
----
-
-# 8. Yield page
-
-Show **Open Market** next to market search; it navigates to `/market/open`.
-
-Recommended:
-
-```text
-Market
-Ask Liquidity
-Ask Yield*
-Bid Liquidity
-Bid Yield*
-Active Uses†
-Network
-```
-
-Footnote:
-
-> **\* Yield is earned when Used liquidity Repays. Close/Swap settles Quote instead.**
-
-`Active Uses†` is optional market analytics. If shown, its source MUST be explicit (for example, an optional indexer / event-derived activity view or a future dedicated O(1) counter). The product MUST NOT imply that the protocol scans Term Positions or `tickPositionId` to calculate it, and execution never depends on this metric.
-
-Yield is the marginal current Asset Yield reference.
-
-A concrete Use preview is authoritative for its entered amount, subject to execution state and limits.
-
-## Open Market
-
-`/market/open` is a dedicated, simple form page (not a modal):
-
-```text
-Token A
-Token B
-```
-
-Look up the unordered token pair and configuration on the selected network using canonical onchain state (default spacing 100, duration 7 days):
-
-```text
-Market exists     → [View Market]   → /market/:pair
-Market not found  → [Create Market] → create the pair, then /market/:pair
-```
-
-Creation is permissionless; `yieldlist.json` listing is not required. Reject identical tokens and invalid or unsupported token inputs. Show **⚠ Unlisted** for tokens outside the registry, without blocking permissionless creation.
-
-A newly created market may have an empty Yield Book. The first provider chooses Ask/Bid, aligned price, and amount on the market page; create the required Tick if absent before Supply. For Linked Supply create its valid counterpart if absent. Market creation alone does not provide liquidity or create a Tick.
-
----
-
-# 9. Market page
-
-Layout:
-
-```text
-[Post Ask / Post Bid]   [Yield Book]   [Use / Swap]
-```
-
-**Pair orientation:** The UI SHOULD select a sensible default Quote token and allow users to invert the displayed pair and price denomination. Inversion MUST NOT change the underlying onchain market identity.
-
-Yield Book:
-
-```text
-Price
-Available Liquidity
-In Use
-Current Yield
-```
-
-`Available Liquidity` means executable active Available. `In Use` means active Working only. Regular and Linked share this depth; do not sum overlapping ownership and execution liquidity.
-
-Resolving Exit Working is not executable depth.
-
-Pending Resolving does not pause the market.
-
-Discover occupied levels through the Pair Bitmap and bounded Lens reads. Normalize the best Bid and Ask to one price orientation. If either side is absent or the book is crossed, do not imply that a valid midpoint exists. Reference prices are informational, not protocol oracles.
-
----
-
-# 10. Supply
-
-Supplier chooses:
-
-```text
-side
-price
-amount
-Regular / Linked
-```
-
-Duration: `7D` by default.
-
-Preview:
-
-```text
-You supply
-Price
-Active available liquidity
-Active in-use liquidity
-Current Yield
-```
-
-For Linked show the corresponding opposite price and resulting proportional underlying balances; explain that one-token Supply can join a basket that already holds both tokens. The adapter protects minted ownership with minimum output and deadline. Avoid raw share display.
-
-Preferred wording:
-
-```text
-Yield when used and returned
-```
-
-No guaranteed APY. Every Supply (including a top-up) restarts Yield vesting for that ownership position's outstanding uncollected Yield. Show currently collectible Yield and the time to full vesting; Collect before additional Supply is optional. Do not reset unrelated Regular/Linked clocks.
-
----
-
-# 11. Use
-
-Panel:
-
-```text
-Receive Asset
-Lock Quote
-Duration
-Current Yield
-Max {Duration} Yield
-Maturity
-Solana account deposit (when applicable)
-```
-
-Example:
-
-```text
-Receive              1,000 TOKEN
-Lock                12,000 USDC
-Duration                [7D ▾]
-Current Yield          0.20% / day
-Max 7D Yield             14 TOKEN
-Yield paid now              0
-```
-
-Exit / Resolving never disables Use when sufficient active Available exists, subject to protocol admission and capacity bounds. Ownership mode does not change the taker's Use action.
-
-On Solana, opening a Use creates a temporary TermPosition PDA and therefore locks a small SOL account deposit. The preview MUST surface that deposit separately from Quote Principal and protocol fees. It is returned to the stored rent payer on full Repay; if the position expires and is Closed, the reclaimed SOL goes to the caller who performs settlement.
-
----
-
-# 12. Repay
-
-Before maturity, choose an Asset amount to repay (partial or Max):
-
-```text
-Return Asset
-Current Yield Due
-Total Asset to Return
-Unlock Quote
-Remaining Asset
-Remaining locked Quote
-```
-
-The taker transfers:
-
-```text
-Selected Asset principal
-+ gross accrued Asset Yield for that amount
-```
-
-The protocol fee is 1% of gross Yield per Repay, rounded down to raw units.
-
-Quote unlocks proportionally to the current remaining Asset and locked Quote, rounded down to raw units. Small partial repayments may unlock zero Quote; full Repay unlocks all remaining Quote. Gross Yield uses the original Asset principal and full-term Yield, prorated by the repaid amount and elapsed time as defined in `spec/protocol.md` §14. Max selects the entire remaining Asset using the native full-repayment sentinel.
-
-Product wording:
-
-> **Return earlier, pay less Yield.**
-
-Principal itself is never charged a protocol fee.
-
-Partial Repay keeps the ACTIVE Use position in Orders with the same identity and maturity and reduced Asset and locked Quote. Full Repay removes it. Historical Repay activity is event / transaction history.
-
-On Solana, partial Repay retains the TermPosition PDA and its deposit. Full Repay closes the PDA and returns its SOL account deposit to the stored rent payer.
-
----
-
-# 13. Close
-
-At/after maturity:
-
-```text
-Expired / Closeable
-```
-
-Preview:
-
-```text
-Remaining Asset stays with Use user
-Remaining locked Quote settles
-Asset Yield due      0
-Maker fee            0.1% Regular / Exit, 0.01% Linked
-Provider Net
-position removed from active state
-```
-
-Close fee is calculated from actual settlement allocation, not frozen when Use opens. Exit and Regular receive collectible net Quote; Linked net Quote becomes opposite-Tick principal. No Close taker fee.
-
-After successful Close the Use position disappears from current Orders state. Historical Close activity is event / transaction history.
-
-On Solana, the closed TermPosition PDA's reclaimed SOL goes to the caller that performs Close, including an automatic Close triggered by another economic action. This is storage recovery, not a protocol fee.
-
----
-
-# 14. Immediate Swap
-
-Show:
-
-```text
-Receive (net Asset)
-Pay (Quote Principal)
-Price
-Execution: Immediate
-Taker fee · 0.1% Asset
-Maker fee · 0.1% Regular / 0.01% Linked Quote
-```
-
-Also:
-
-```text
-No term
-No locked principal
-No Repay
-No Term Position
-No Asset Yield
-```
-
-Taker pays full Quote Principal and receives gross Asset less its raw-unit taker fee. Maker fees are deducted from the corresponding gross Quote allocations. Linked net proceeds are reinvested; Regular net proceeds are collectible. Show the actual preview/simulation for the entered amount; raw-unit rounding affects effective fees.
-
----
-
-# 15. Unified fee UX
-
-Canonical fee schedule:
-
-| Action | Fee |
+| Navigation | Purpose |
 | --- | --- |
-| Repay | 1% of gross Asset Yield |
-| Swap taker | 0.1% of gross Asset |
-| Regular Swap / Close maker | 0.1% of allocated Quote |
-| Linked Swap / Close maker | 0.01% of allocated Quote |
-| Exit Close | 0.1% of allocated Quote |
-| Flash | 0.01% of borrowed amount |
+| Yield | Discover and open Markets |
+| Orders | Manage direct-wallet Limit (Provide) and Rent positions and claims |
+| Multiply | Open and manage isolated Pump / Dump positions |
+| Range | Open and manage isolated grid liquidity positions |
 
-No fee on:
+A Market retains three primary tabs: **Limit · Swap · Rent**. Limit provides one cell. Direct-wallet Swap and Rent remain available. Range is a separate managed product, not another Market tab. Preserve existing routes where practical, including `/`, `/market/open`, `/market/:market`, `/orders` and managed strategy routes. Resolve canonical identity and deployment version explicitly.
 
-```text
-Repay Asset principal
-Repay Quote refund
-Collect
-Withdraw principal
-```
+## Position ownership
 
-Withdraw forfeits attributable unvested funded Yield. Fees are immutable, rounded down to raw units, and separate from gas / storage deposits. Flash is an integration primitive, not an additional required product panel.
-
----
-
-# 16. Orders — Provide
-
-Example:
-
-```text
-TOKEN | USDC · Ask · 7D
-Price                12.00 USDC
-
-Active
-Available              700 TOKEN
-In Use                  300 TOKEN
-
-Your Active Liquidity 1,000 TOKEN
-
-[Withdraw]
-
-Resolving
-In Use                  120 TOKEN-equivalent
-
-Claimable
-Exit Asset               40 TOKEN
-Allocated Yield (net)     5.94 TOKEN
-Collectible Yield now      [preview] TOKEN
-Yield fully collectible    [time remaining]
-Exit Quote              960 USDC
-Swapped               6,000 USDC
-
-[Collect]
-```
-
-Regular `Your Active Liquidity` is the current compounded directional principal. Linked shows one position with both prices and both underlying balances, Available / In Use per leg, Resolving, and claimable amounts in both tokens. Linked Active conversion proceeds appear in Active balances, not in `Swapped` collectible Quote. Completed profitable trading cycles can grow the underlying principal without Collect or additional Supply. Rental Yield remains separately collectible; principal growth and profit are not guaranteed. Optional range P&L uses current holdings and claims, historical deposits and payouts, and reference prices; current balances alone do not establish profit.
-
-Hide internal sub-raw principal and mathematical remainder; retain positions with fractional ownership or funded claims even when whole-raw display is zero. Show ownership mode where it matters; use one Provide list.
-
----
-
-# 17. Withdraw UX
-
-Controls:
-
-```text
-25%   50%   75%   Max
-```
-
-Adapter converts percentage to raw principal for Regular or shares for Linked using current synchronized ownership. Linked withdraws the proportional basket, not an arbitrary one-token amount. Both modes use a deadline and minimum immediate principal outputs in the input Tick's Asset/Quote orientation; minimums exclude vested Yield paid in the same Withdraw.
-
-Preview:
-
-```text
-Withdraw                 50%
-
-Receive principal now   [amount(s)]
-Collectible Yield out   [preview]
-Unvested Yield          [preview]
-Move to Resolving       [amount(s)]
-```
-
-Explanation:
-
-> Available liquidity and vested Yield attributable to withdrawn principal are received now. Unvested Yield attributable to the withdrawal becomes an Asset protocol fee. In Use principal moves to Resolving; Repay resolves it as Asset + Yield and Close as Quote.
-
-Max selects the entire synchronized Active ownership (including fractional Regular principal, or all Linked shares). Use the chain's full-withdrawal sentinel (`uint256.max` on EVM), not a whole-raw rounded preview. Any sub-raw Available payout becomes a funded claim, not remaining Active ownership merely due to raw-unit truncation. Preserve limits when refreshing changed previews. No raw share or dust-burn UX.
-
----
-
-# 18. Collect
-
-Collect everything currently claimable. Net Asset Yield becomes collectible linearly from the last Supply or Collect over the Tick duration; principal and Quote proceeds do not vest. Previously vested fractional credits remain unconditional.
-
-```text
-Regular Asset: Exit Asset + eligible Active/Exit Yield and credits
-Regular Quote: Active Swap/Close proceeds + Exit Close proceeds
-Linked: eligible claims from both directional legs, grouped by token
-```
-
-All Yield is already net of the 1% Repay fee; Quote proceeds are net of applicable Maker fees. Linked Active principal is not collectible Quote. Collect charges no fee.
-
-Collect may occur before Resolving is complete. Each Collect resets the position timestamp and restarts vesting of remaining uncollected Yield. Multiple Collects at the same timestamp release no additional newly vested Yield. Collect before a new Supply is optional; Supply always resets the applicable timestamp.
-
----
-
-# 19. Withdraw before Collect
-
-Supported:
-
-```text
-Withdraw first
-Collect later
-```
-
-Withdraw releases currently collectible Yield attributable to withdrawn Active ownership and reclassifies its unvested remainder as an Asset protocol fee. Previously settled principal/Quote proceeds and outstanding Yield not attributable to withdrawn ownership remain claimable according to the existing rules.
-
-After Max Withdraw:
-
-```text
-Active ownership = 0
-Resolving       >= 0
-Claimable       >= 0
-```
-
-A sub-raw funded claim MAY exist internally and remains hidden from normal UX.
-
----
-
-# 20. Withdraw & Collect
-
-Optional convenience:
-
-```text
-Withdraw & Collect
-```
-
-EVM:
-
-```text
-Multicall (Withdraw first, then Collect)
-```
-
-Solana:
-
-```text
-atomic instruction composition where limits permit
-```
-
-Semantics remain two canonical actions. Collect resets the timestamp; collecting first and then withdrawing the same ownership at the same blockchain timestamp will fail the withdrawal time check. Adapters MUST preserve the `Withdraw → Collect` ordering and surface a dedicated timestamp/cooldown error rather than silently retrying or reversing the calls.
-
----
-
-# 21. Orders — Use
-
-ACTIVE Use:
-
-```text
-Market
-Side
-Remaining Asset
-Remaining locked Quote
-
-Current Yield
-Current Yield Due
-Max Yield (opening rate, remaining Asset)
-
-Opened
-Maturity
-Status
-```
-
-Before maturity:
-
-```text
-[Repay]
-```
-
-At/after maturity:
-
-```text
-[Close]
-```
-
-Close is permissionless.
-
-Orders — Use is current-state only. Partial Repay updates the current balances without removing the position. Once full Repay or Close succeeds, the resolved position is removed rather than displayed with a terminal status. Historical activity may be shown by an optional event / transaction-history surface.
-
----
-
-# 22. Orders
-
-Orders is a **current position** view for the connected wallet, not a permanent historical ledger.
-
-Tabs: `Provide | Use`.
-
-Provide shows Regular and Linked positions with Active liquidity, Resolving liquidity, or uncollected claims. Use shows ACTIVE Uses only.
-
-Filters:
-
-```text
-All
-Active
-Ask
-Bid
-Market
-Network
-Wallet
-```
-
-ACTIVE Use identity:
-
-```text
-EVM     → numeric positionId
-Solana  → TermPosition PDA / sequence
-```
-
-Provider identity includes directional/canonical Tick and ownership mode. Linked is a single two-leg position, not two duplicate Orders entries.
-
-The product MAY group Linked positions across multiple canonical Ticks by network, owner, Pair and shared timestamp to display a single range. Regular positions remain individual. Grouping is presentation only, not a permanent position identity; Supply and Collect reset timestamps, so group membership can change or merge. Group-wide actions MAY be composed atomically where supported; preserve Withdraw before Collect and the identity of each underlying position.
-
-Position IDs / sequences are never reused, but resolved Term Position state is removed:
-
-```text
-Partial Repay → remains in Orders with reduced balances
-Full Repay    → disappears from Orders
-Close         → disappears from Orders
-```
-
-Historical Repaid / Closed activity belongs to optional transaction / event history, not canonical Orders state.
-
-Always show network context.
-
----
-
-# 23. Product previews and SDK interface
-
-The SDK uses canonical protocol calls and shared mathematical previews. Automatic settlement is protocol-enforced: the official client does not prepend `settle()` merely to make an economic action valid.
-
-EVM Lens exposes current-state `previewSupply`, `previewWithdraw`, `previewCollect`, `previewUse`, `previewSwap` and a pending-settlement indicator. These are estimates, not complete execution admission checks. Use `eth_call` simulations of actual economic calls, optionally with OpenZeppelin `multicall(bytes[])` and post-action reads, using the intended caller and sufficient balances/allowances. Explicit additional `settle()` calls are optional.
-
-| SDK preview | Result |
+| Product | Owner in official UI |
 | --- | --- |
-| `previewSupply` | Ownership output (raw principal or shares), resulting ownership/market state |
-| `previewWithdraw` | Immediate principal outputs, Working moved to Exit, vested Yield, remaining claims; both tokens for Linked |
-| `previewCollect` | Actual/estimated Asset and Quote payouts and remaining claims |
-| `previewUse` | Quote Principal, full-term Yield, maturity and resulting ACTIVE position |
-| `previewRepay` | Repaid Asset, gross Yield, Asset fee, total Asset in, Quote unlocked and remaining Asset/Quote |
-| `previewSwap` | Quote required, gross/net Asset, Taker fee and domain proceeds |
-| `previewClose` | Exit/Regular/Linked allocations and expected net proceeds |
+| Limit, Swap, Rent | Connected wallet |
+| Range | Dedicated Safe per managed position |
+| Multiply | Dedicated Safe per managed position |
 
-Core actions have compact returns: Supply returns ownership output; Withdraw/Collect return actual Asset/Quote; Use returns ID; Repay returns Asset paid and Quote unlocked; Swap returns Quote in and net Asset out; Close has no return value. Use shared read math for estimates and canonical receipt logs for executed allocations; ordinary `eth_call` returns are not receipt logs. After partial Repay, read the remaining Term Position; do not read a resolved Term Position after full Repay/Close. For Use read the new ID or use `nextPositionId` before a fixed-block simulation.
+Managed account isolation is a product convention, not a Core constraint. New EVM accounts use verified Safe v1.5.0. Range and Multiply share SDK and generic execution infrastructure, not balances, approvals or ownership. Account creation, initialization, funding and authorization are explicit. Direct integrations may provide multiple cells from an ordinary wallet or compatible account. Existing positions remain accessible without forced account upgrades or migration.
 
-Use `quoteUse(tickId, assetAmount)` before approval for current-state Quote and Yield. Quote, simulation and inclusion may differ. Preserve `minOwnershipOut`, both Withdraw minimum principal outputs, `maxFullTermYieldAsset`, `maxYieldAsset`, `maxQuoteIn`, `minAssetOut` and applicable deadlines. Decode each multicall result with its actual ABI. Decode wide X36 integers exactly; do not use JS floating point for economic arithmetic.
+| Network | v0.7 routing |
+| --- | --- |
+| Base (8453) | Enable after verified deployment and release approval |
+| Ethereum (1) | Same requirement, independent state |
+| Robinhood Chain (4663) | Same requirement, independent state |
+| Solana | Future parity target; no executable v0.7 routing yet |
 
-The Solana adapter simulates canonical program instructions and required PDA/account bundles, including settlement and possible counterpart accounts. It MUST surface:
+Market identity is `(chainId, deployment, marketId)`; Provide adds owner, canonical lower cell boundary, domain and generation; Rent adds order ID. Equal addresses across chains do not imply shared state. Wallet and Safe are distinct owners. Version-specific positions must remain discoverable/manageable on their original deployment. Do not send legacy actions to v0.7 contracts or merge unrelated positions.
 
-```text
-TermPosition PDA creation deposit on Use
-deposit refund destination on full Repay
-deposit recovery by caller on mature Close / automatic settlement
-required ScaleState account creation cost
-changed settlement-account bundle / rebuild requirement
-```
+Managed account discovery must be recoverable on-chain without an event indexer or browser-local history. Preserve deterministic account identity where practical; address prediction for a known index is not by itself proof of complete enumeration. Verify actual account owners, configuration and deployment. The SDK/periphery must establish a complete recovery path for official Range/Multiply accounts before enabling those routes; no new financial registry in Core is prescribed. Direct authorized account recovery must remain possible if YieldFlash is disabled.
 
-Both adapters expose the same token-economic preview fields, minimum-output protection and deadlines where relevant. Storage deposits are not YLD fees. Internal Product-Sum state, shares and sub-raw precision remain hidden from normal UX.
+## Discovery and market creation
 
----
+Discover tokens through optional lists, external metadata and manual addresses. Known token addresses deterministically identify the canonical Market; use authoritative onchain state to check existence. No protocol-wide Market registry or event indexer required. An optional Market listing is not authorization, and an unlisted token must remain usable by address. Distinguish absent Market from RPC, ABI or deployment errors.
 
-# 24. Adapter model
+Show pair, chain, Available by side, initialized/uninitialized reference price, executable best bid/ask and indicative Rent Yield only when supported by data. Volume, TVL estimates, token prices, recent activity and historical Yield are optional, with source/time labels. Active Working is not custody; current quoted rate is not realized Yield.
 
-Common chain-neutral operations:
-
-```text
-getMarkets
-getPair
-getTick
-getEarnPosition
-getEarnPositions
-getUsePosition
-
-createPair
-createTick
-
-previewSupply
-previewWithdraw
-previewUse
-previewRepay
-previewSwap
-previewCollect
-previewClose
-
-supply
-withdraw
-collect
-use
-repay
-swap
-close
-settleTick
-```
-
-Repay and its preview accept a positive Asset amount capped at the remaining principal, with the native maximum selecting full Repay. Supply, Withdraw, Collect and provider reads accept the ownership mode. Adapters resolve the canonical Linked pool automatically and keep token ordering consistent with the requested Tick.
-
-Adapters hide:
-
-```text
-EVM ABI
-Solana PDAs/accounts
-Product-Sum scale state
-generation state
-fixed-point sub-raw provider principal
-internal shares and mathematical remainders
-settlement cursor account bundles
-```
-
-`getUsePosition` and position enumeration are current-state only. Resolved Term Positions are absent. Adapters MAY expose separate event/history helpers, but canonical economic execution and current Orders state never depend on an indexer.
+Open Market accepts two distinct ERC-20 addresses with deployed code. Existing canonical pair opens its Market; missing pair offers permissionless creation. No duration or spacing input. Creation supplies no liquidity or REF, and does not establish token safety. Flag unknown/incompatible tokens and explain risk without requiring a centralized allowlist.
 
 ---
 
-# 25. Discovery
+# 3. Price grid and displayed balances
 
-`yieldlist.json` remains optional discovery only.
+One symmetric order book per Market. Invert display orientation without creating another Market. Canonical direction 0 delivers token0 and receives token1; direction 1 delivers token1 and receives token0. A cell `[lower, upper]` has width 100 raw ticks; ask at upper, bid at lower in raw token1/token0 units. Adjacent boundaries differ by about 1.005%. Convert for both token decimals and inversion, snap selected price to valid grid and display actual contractual boundary before signing. Supported EVM boundaries -690800 to +690800, 13,816 cells; reject invalid selections and out-of-domain upper boundary. Mathematical executability does not imply immediate liquidity or admission headroom.
 
-Never source-of-truth for:
+Label **Reference price** with explanation: first successful Swap initializes it; direction 0 can only move it upward, direction 1 downward, even if an actual fill receives better price on the other side. Other actions do not move it. Not external spot, oracle, guaranteed midpoint or necessarily last executed price. Thin books can move REF cheaply. Before initialization disable Rent/Renew, permit Provide/Swap. External prices are optional informational data only.
 
-```text
-liquidity
-Yield
-provider principal
-claims
-fees
-positions
-settlement
-execution
-```
+| Display state | Meaning |
+| --- | --- |
+| Available | Active inventory currently accessible to Swap, subject to execution bounds and raw-unit rounding. |
+| Rent available | Additional Asset eligible for Rent at the selected boundary and current REF; not all Available. |
+| Working | Active principal already rented; can return as Asset or settle in Quote. |
+| Locked Quote | Renter's Quote held until Repay or maturity; not available inventory. |
+| Pending Exit | Reserved original Asset principal awaiting funding; not a promised final token amount. |
+| Withdrawable principal | Funded Exit principal and converted Limit proceeds, subject to actual synchronization, rounding and token behavior. |
+| Yield | Funded Yield, with eligible/vested portion and vesting progress. |
 
-Canonical state is onchain.
-
-Indexer remains optional for:
-
-```text
-search
-recent activity
-analytics
-resolved Use history
-global history
-```
-
-Settlement never depends on indexer/yieldlist. Use Bitmap and bounded Lens queries for executable levels and typed provider references for connected-wallet Orders. Read pages at a common block/slot. Keep provider positions with Active ownership, resolving principal, funded/fractional claims, vested credit or unsynchronized entitlements even if displayed whole-raw liquidity is `0`. Current ACTIVE Uses MUST remain discoverable without retaining historical Term Position state.
+Keep raw shares, X36 accounting, gain indexes, FIFO coordinates, time-tree internals and rounding dust out of ordinary UI. Technical diagnostics may expose them. Show both tokens in Provide ownership, not a single deposit balance. Contractual token quantities and estimated valuation must be separate. Materialized liquidity is distinct from projected availability after known maturity; a projection is not an executable quote. No assumption of exact globally synchronized book.
 
 ---
 
-# 26. Token compatibility risk
+# 4. Provide — Limit and Range
 
-The product MUST not imply that immutable YLD can rescue incompatible token behavior. Negative rebases, blacklists, transfer taxes or other incompatible behavior may block affected actions. There is no mutable admin rescue path.
+## Inputs and preview
 
-This is product risk disclosure only; it does not change protocol economics or add governance. Linked positions hold exposure to both tokens and their fixed grid prices; no liquidation does not mean no market risk or guaranteed positive return.
+Market Limit selects the Asset token, one price cell and an amount, then supplies with `exit=true`. Range selects Market, contiguous cells, token amounts, boundaries and allocation, then supplies with `exit=false`. Keep one primary action, sensible defaults and explicit advanced allocation. A wide Range may require several transactions; expose actual allocations, confirmed cells and progress. SDK may distribute amounts evenly among selected eligible cells with deterministic integer residuals. Existing inventory valuation affects minted shares; no promise of equal share ownership or constant token distribution after trading.
 
----
+Show before confirmation actual grid boundaries and both execution prices, token amounts/allocations, total contribution and minimum ownership protection, Rent eligibility/capacity and illustrative Yield, vesting reset for affected accounts, gas, allowance and deadline. Principal has no minimum seven-day lock; same-timestamp guard and pending Working settlement still apply. Use exact simulation and canonical mint ordering (token0 then token1) with directional minimum ownership in Range shares or Limit X36 principal. Apply the Range share minimum to the final atomic balance. Preserve explicitly selected burn and allocation sizes. Repeated Provide in the same ownership reference resets its vesting clock while retaining one position. A new Limit after completion has a new generation with an independent vesting clock and claims.
 
-# 27. Errors
+## Behavior after Provide
 
-User-facing messages explain economics:
+Swap and matured Rent credit net Quote to Limit proceeds or Range reinvestment, according to the original Provide intention. Repay restores Asset and funds Yield. For Limit, show unconverted Available principal, rented Working principal, converted claimable proceeds and funded rental Yield separately. Payout goes to the authorized recipient when the user claims. A completed Limit can still hold proceeds and vesting Yield. Range continues grid trading until the user exits its shares. Both modes use the same Rent pricing and capacity. Rent can temporarily reduce Swap depth and may convert at the original boundary at maturity.
 
-```text
-Yield changed. Review and try again.
+## Managed Range position
 
-Yield due increased while pending.
-Review the updated Repay amount.
+Create a Range from dedicated navigation. Fund isolated account and Provide through authorized Core actions; use YieldFlash only if atomic strategy requires it. Ordinary authorized account calls remain available independently. No dedicated financial Range contract or new Core Range ID.
 
-Liquidity changed.
-Review the updated amount.
+Display Market, lower/upper price, REF, current token inventory, Available/Working liquidity, funded/eligible Yield, pending/funded Exit and estimated position value. Show initial contributions and PnL when reliably available from authorized on-chain strategy metadata or optional history, with valuation basis, net external contributions/withdrawals and separate realized versus estimated results. Do not invent lifetime PnL from current balances; unavailable historical data must not prevent position management.
 
-Part of your withdrawal is Resolving
-because that liquidity is currently In Use.
-
-Supply or Collect restarts your timestamp.
-Withdraw requires blockchain time to advance.
-
-This position has matured and can no longer be Repaid.
-
-This position is not mature yet.
-
-Settlement state changed.
-Refresh and try again.
-```
-
-For invalid Link counterpart, grid, capacity or ownership output, explain the affected market/amount and ask the user to refresh or adjust. Never expose P mismatch, scale state, generation snapshot or sum accumulator as primary product copy.
+Support adding liquidity, Collect, partial/full Exit, Withdraw and Rerange. Rerange exits selected old cells, claims actual funded/available account balances and provides new liquidity. Pending Exits remain tracked under the same managed position until funded and claimed. Reuse its isolated account; do not merge unrelated positions. No assumption of immediate Working recovery or atomicity across transactions. Automated strategies require explicit separate authorization, limits and failure handling. Retain direct account/Core recovery with optional module disabled.
 
 ---
 
-# 28. Product principles
+# 5. Swap
 
-## Simple, self-explanatory UI/UX
+Select token in/out and amount; derive direction. Exact input specifies the gross Quote budget. Exact output specifies **net** Asset received. Show price bounds, maximum Quote and minimum net Asset. Exact output must fill completely. Full exact input can stop with unspent Quote when the remaining budget cannot buy a whole raw Asset unit at an authorized price reached during execution. Exhaustion of authorized depth can leave a trade incomplete. Show the actual spend and residual. Partial fill is an explicit opt-in with minimum output.
 
-The official yld.cx UI MUST be as simple and self-explanatory as possible.
+Traverse best materialized price first, without fixed fill limit; include better prices on the opposite side of REF. A better price outside authorized interval can cause revert; do not silently skip or loosen bounds. Swap at REF allowed. Show average execution price, worst contractual price, fee, actual spent/received, residual and directional REF effect where useful. Intermediate full-depth fills can consume a fee-floor plateau unit to preserve price priority; completing exact-output fill minimizes gross for its net residual.
 
-Users should understand the economic action without understanding protocol internals.
-
-Prefer clear terminology, sensible defaults, minimal required inputs, one primary action per panel, and progressive disclosure for secondary details.
-
-Information that does not materially affect the user's decision or transaction SHOULD NOT appear in the primary UI.
-
-Avoid framing as:
-
-```text
-borrow/lend
-health factor
-liquidation
-variable-rate lending
-```
-
-Preferred:
-
-```text
-Yield Order
-Ask
-Bid
-Regular / Linked
-Supply
-Use
-Swap
-Repay
-Close
-Withdraw
-Collect
-Available
-In Use
-Resolving
-Yield
-Claimable
-```
+Use materialized read preview and actual Core simulation. If transaction/RPC resources are insufficient, offer explicitly authorized smaller amounts or independently quoted transactions. Fragmented/dust liquidity can increase cost or cause bounds/resource failure. Do not silently route Swap into Rent. No offchain price or route required for direct Swap.
 
 ---
 
-# 29. Final supplier flow
+# 6. Rent — seven days
 
-```text
-1. Post Asset at a chosen grid price; choose Regular or Linked.
-2. Asset appears as Available.
-3. Use may move some Available → In Use.
-4. Repay returns Asset + elapsed Asset Yield.
-5. Close converts In Use into Quote at posted price.
-6. Immediate Swap converts Available into Quote immediately.
-7. Regular collects net Quote; Linked reinvests it into the opposite Tick.
-8. Withdraw a percentage of Active ownership (both legs for Linked).
-9. Available portion is received immediately; In Use becomes Resolving.
-10. Repay/Close resolves Resolving first.
-11. Collect resolved Asset/Quote plus currently collectible net Yield.
-    Collect restarts remaining Yield vesting.
-```
+Receive gross Asset, lock full contractual Quote; no upfront Rent fee. Exact start/end and fixed full-term gross Asset Yield. TERM is immutable 604800 seconds, not selectable duration/calendar week. Repay part or all before maturity; if not repaid, retain remaining Asset and forfeit remaining Quote to maker settlement. No price-triggered liquidation or margin top-up. Token price, available liquidity and value can move.
+
+## Inputs and pricing
+
+Select Asset/Quote direction, Asset amount and absolute target boundary (UI may derive from maximum maker-favorable distance). Show actual target, REF snapshot, absolute bounds and user's denomination. Rent walks from far target inward to REF: direction 0 descends ticks above REF; direction 1 ascends ticks below REF. No nearest-first, arbitrary candidate cap or outward widening. At REF/wrong side capacity zero; at first aligned positive distance 10% Active Working target less existing Active Working; at ten or more GRID 100%, still capped by Available. Rate is integrated directional utilization with distance discount, not currently displayed marginal APR or guaranteed 1%/day.
+
+Preview gross Asset received, full locked Quote, actual fill boundaries, weighted contractual price, fixed full-term Yield, exact maturity, fee (zero upfront), estimated elapsed repayment costs and both terminal outcomes. Separate max Quote and full-term max Yield bounds, min Asset, absolute bounds and deadline. Partial execution requires explicit approval and residual shown. Refresh expired/stale quote, never silently widen limits.
+
+Use Lens materialized preview and actual Core simulation. Uninitialized REF, saturated candidates, prior commitments or insufficient eligible depth can prevent a quote despite headline liquidity. Due maturities may change simulation. Disclose gas for many-cell Rent and offer smaller independently managed orders where appropriate; no single-transaction repayment requirement follows from a fragmented Rent.
 
 ---
 
-# 30. Final taker flow
+# 7. Repay, Renew and maturity
 
-```text
-Use:
-receive Asset
-lock Quote
-freeze full-term Yield
-Partial Repay before maturity (optional, repeatable)
-→ remaining Asset and locked Quote reduced
-Full Repay before maturity
-→ active position removed
-or
-Close at/after maturity
-→ remaining position settled and removed
+## Repay
 
-Swap:
-pay Quote
-receive net Asset immediately
-```
+Owner returns part or all remaining Asset plus accrued gross Yield, recovers proportional locked Quote. Partial Repay retains order identity and original end; full clears remaining principal and Quote. Display principal returned, accrued Yield in Asset, total approval/payment, Quote unlocked, remaining balances and time. Read constant-size order header for remaining balances, liveness, redemption and cursor. Paginate outstanding legs from cursor for detailed estimates. Use exact cumulative per-leg exposure/charge and Quote formula; do not quote a simple APR × current principal approximation as exact cost. Simulate selected amount with actual owner and max accrued Yield. Full Repay uses actual remaining principal, not an invented sentinel.
+
+A large order is independently repayable in smaller amounts (one leg or part of one). Re-read header and quote between actions; show progress, remaining locked Quote and unchanged deadline. Partitioning affects raw fee floors and intermediate refunds. Minimum billable elapsed one second; no daily rounding. Repay is permitted before exact end, never at/after. Pending transaction may cross maturity; do not promise last-second recovery or atomic whole-order settlement.
+
+## Renew
+
+Optional action before maturity, later than original start. Select positive old remaining amount, settle it and accrued Yield, then rent exactly same amount anew for seven days. Core returns a **new order ID** for partial/full Renew. Old unrenewed remainder keeps original deadline/cursor. Fully renewed old order non-live. Discover both from owner state, not lifecycle events. Optional receipt/history may show relationship between IDs; absence of event history must not hide either live position or double-count principal.
+
+Preview selected amount, old accrued Yield, new full-term Yield, new end, max additional Quote, refund/top-up and new fill prices. Asset principal and Quote transfers net; fresh limits and capacity required. Replacement must fill completely; insufficient capacity reverts atomically and old rights remain. Partial renewal of selected old amount is supported but partial replacement fill is not. Independent batches have independent IDs and deadlines. No automatic renewal by default; separate authorization and failure handling if automation is offered.
+
+## Maturity
+
+At exact end, order becomes non-live regardless of cell sync. Remaining Quote funds maker settlement; no unpaid Asset Yield invented and no renter repayment/redemption right. Historical remaining balances may persist; show matured, not still open. No manual renter Close, liquidation or keeper. Sync and normal actions materialize due funding locally. Maker payout still requires actual claim transaction. Do not infer individual closure from aggregate maturity logs.
 
 ---
 
-# 31. Canonical product model
+# 8. Orders — ownership and claims
 
-> **Return → Asset + Asset Yield. Swap → Quote.**
+## Position discovery
 
-> **Regular collects. Linked reinvests.**
+Orders contains separate direct-wallet Limit (Provide) and Rent views. Managed positions are grouped under Range and Multiply. Show chain, deployment version, Market and owner. Direct protocol integrations may create multiple Provide cells under one wallet; they must remain manageable. **All current positions and outstanding claims must be discoverable directly through RPC, without an event indexer.** A new device with wallet connection, selected supported deployments and no cached event history must recover them.
 
-> **Withdraw liquidity. Collect proceeds.**
+Use owner-scoped paginated Provide references and Rent IDs; do not scan all Markets, global order IDs or every cell. Each Provide reference identifies the Market, cell, owner, domain and generation. Keep completed Limit generations and claims at zero shares or principal accessible. FIFO ticket pages are shared at owner-cell scope; discover them internally for pending claims and never display them as separate positions. Reads may include resolved historical references: filter by actual onchain entitlement/liveness, not presence of reference. Use coherent fixed-block reads, bounded pages and incremental UI loading. Do not call a partial page the complete portfolio or show an empty state while discovery is incomplete or RPC failed.
 
-The Product-Sum and shared-share accounting that powers pooled ownership remains entirely internal.
+Include accounts with Active Range shares, Active Limit principal, principal credit, pending or unprocessed funded tickets, funded Yield or fractional claims. Treat valid resolved IDs as historical records. An unknown ID returns `InvalidInput` and should not render as a resolved position. Rent active list uses on-chain liveness; optional history can identify completed/matured records and event-derived details. Distinguish repaid vs renewed only when supported by actual state/history; otherwise report resolved without inventing closure cause. Never double-count the same wallet/Safe account in grouped portfolio totals.
+
+## Provide position view
+
+For each cell display both tokens, with canonical price, actual materialized Available and Active Working principal, pending Exit, funded/withdrawable principal, funded and eligible Yield, vesting progress and next outstanding Exit funding deadline if applicable. Available/Working principal uses separate contractual floors; no pending Exit included in Active.
+
+Aggregate pooled principal and vested Yield once per owner-cell, then add selected ownership proceeds and eligible Yield, plus unprocessed ticket-funded principal and newly vested Yield deltas in their actual payout token denominations. Ticket forfeiture is not payable Yield. Pending principal is the unfunded FIFO coordinate remainder in original Asset denomination. Ticket-processed funding is already pooled credit, not evidence of payment; do not add it again. Sum X36 before applicable whole-token payout rounding; separately show fractions when economically relevant. Materialized due flags distinguish already funded credit from future/due but unsynchronized amounts. Simulate the intended claim for actual payout. Do not imply a pending principal amount guarantees same token or current market value.
+
+For grouped Range, preserve per-cell details and independent settlement; show batched progress. No unbounded mandatory all-history read or one-shot settlement. Historical PnL/price chart optional; current onchain entitlements authoritative.
+
+## Exit
+
+The provider requests a Range share burn or a Limit X36 principal amount, expressed as a percentage or token-economic estimate. The full Exit sentinel resolves against synchronized ownership. Available principal becomes immediately funded credit; Working becomes pending FIFO entitlement (at most one new internal ticket per direction per cell). The selected principal leaves Active, stops funding new Rents and preserves each request's priority and frozen Yield age. Multiple partial withdrawals can accumulate under the same position; user need not manage individual FIFO tickets. No global flag, admin approval or price trigger.
+
+Show actual selected ownership amount, immediate funded principal, pending amount, possible payout tokens, latest funding time per request, forfeiture and gas. Earliest outstanding deadline may be summarized; do not replace distinct deadlines with one renewed clock. Funding due no later than request+TERM under ordinary execution and compatible token behavior. Not an automatic transfer, fixed final payout or guaranteed wall-clock inclusion. Same-timestamp guard applies; full Exit is permitted, and partial Range Exit must leave the required share minimum. Protect immediate principal with actual minimums and explicit limits. Combine Exit and Withdraw where useful and simulate; the UX may present one **Withdraw** intent with a clear pending portion. User need not exit other cells to claim a specific cell.
+
+Position lifecycle: Active → partially/fully exiting → funded/claimable → resolved after no outstanding rights. Zero Active shares or principal with pending or funded claims remain visible. With no Working, full Exit and claim may complete immediately. Re-entry adds ownership under same account; old pending/funded rights do not disappear.
+
+## Yield and vesting
+
+Funded Yield exists only on Rent Repay/Renew; the 1% Yield fee already deducted from provider distribution. Display funded total and eligible/unvested part within the same scope, not unrealized promised term Yield. Active age from last successful Provide or early Active Collect, capped at TERM. A fully vested Active Collect preserves age; early Active Collect resets age for a positive Range share balance or positive synchronized Limit principal, even if payout is zero. Provide always resets age. Exit preserves remaining Active age, crystallizes exited vested amount, forfeits unvested amount and freezes future allocated ticket Yield fraction. Natural Limit completion preserves funded Yield and its original vesting clock. Collect crystallizes newly vested completed Yield into owner-cell credit, including when the raw payout is zero. Show this pooled credit once alongside ownership balances. Principal is independent of vesting. If planning early Active Collect and Exit in same transaction, Exit first. Do not imply vesting prevents JIT dilution or late-entry conversion risk.
+
+## Withdraw and Collect
+
+Withdraw pays funded principal, including converted Limit proceeds. Collect pays vested Yield, optional selected ownership Yield and optional principal. The SDK sizes ticket and ownership selections to execution resources and sorts unique ownership references by domain and then generation before previewing or constructing claims. Show aggregate claimable balances and remaining pending rights. Support empty ticket and ownership selections for existing pooled credits. Show actual token-specific minimum payouts, recipient, fees, gas and remaining credit. Support token0, token1 or both. Unselected minimums are zero. Preserve Active timestamp semantics when batching.
+
+Owner can designate/revoke cell Exit recipient; delegate may only Withdraw to itself, never Collect for owner. Owner can direct authorized payout. No arbitrary third-party claim recipient. No indexer or Safe module required for direct claims. After receipt, refresh account/ticket pages and balances from state; do not mark position closed before all outstanding rights resolve.
+
+---
+
+# 9. Multiply
+
+SDK-composed strategy, not separate economic primitive or product-specific financial contract. Each managed Multiply position uses its own verified account, with YieldFlash enabled by owner only when needed. Account owns Rent IDs and balances. UI may show Pump (long-like) and Dump (short-like) directions and estimated multiple, dependent on actual liquidity, costs and execution; no fixed leverage, automatic stop-loss or guarantee. Core has no price-triggered liquidation; strategy loss, expired Rent and forfeited Quote remain possible.
+
+Candidate Pump flow: Flash Quote → buy desired Asset externally → use Asset as locked Quote in a Rent of original Quote token → repay Flash. Candidate Dump flow: Flash Asset → sell for other token → lock proceeds as Quote in Rent of Asset → repay Flash. User contribution, rates, fees and capacity determine feasible flows. Construct and simulate actual token flows, final balances and approval scopes; do not display unvalidated route. Closing may use Flash to repay principal/Yield, recover Quote and convert externally as needed. Strategy Close is not a Core maturity action. Managed position can group multiple Rent IDs with distinct deadlines. Fragmented strategies may need independently solvent partial closes; never split an atomic Flash obligation across transactions.
+
+Each plan is authorized for the exact account, chain, deployment, deadline, targets, calldata, recipient, approvals, return policies and balance effects. Ordinary account calls and relevant final assertions after repayment required. Do not treat ERC-20 false/malformed return as success. Metadata does not grant authorization. No hidden module installation, spender or administrative action. Verify Safe infrastructure before enabling new flows; if unavailable disable new managed strategy execution, not direct Core/Lens actions or compatible existing-position recovery. Managed account discovery and on-chain metadata/recovery must be tested without event indexing; absent analytics cannot block exit/repayment.
+
+---
+
+# 10. Fees, previews and execution
+
+| Operation | Fee displayed |
+| --- | --- |
+| Swap | 0.1% gross Asset taker and conversion on allocated gross Quote at 0.1% Limit or 0.01% Range |
+| Matured Rent | 0.1% Limit and FIFO Exit or 0.01% Range on allocated gross Quote |
+| Repay/Renew | 1% of funded gross Yield deducted from maker proceeds; renter pays gross accrued Yield |
+| Flash | 0.01% of accessed token |
+| Rent, Provide, Exit, Withdraw, Collect, sync, Fund | No protocol fee (gas separate) |
+
+Use actual raw integer floor scope per protocol. Show user-paid amounts separately from maker/protocol allocations and external venue/gas costs. Renew has no additional fee. Maturity pays no Asset Yield. Batch partitioning may affect rounding; quote each action under actual scope. No guaranteed APR or annualized return.
+
+## SDK and adapter contract
+
+Expose typed deterministic Market lookup, domain and generation state, Limit proceeds and selected claims, cell/provider/order/ticket reads, owner position and local ticket enumeration, caller-sized book/range/order-leg pages, exact price/decimal conversion, materialized previews, actual simulation, execution construction, allowance planning, receipt decoding and authorized strategy composition. Map intents to the actual versioned ABI; no invented legacy selectors. The ABI and runnable examples belong in the implementation README/package.
+
+Read at common block when combining pages and balances; use big integers and explicit raw/X36 units. Show request, preview state/block, due flags, exact fees and amounts, limits, admission and errors. Requested trade limits and token-wide admission status are separate; due maturity can make admission Unknown, and a passing estimate is not execution or token compatibility guarantee. Simulate intended action with actual account (Safe, not its EOA owner). Use the mode-aware materialized Exit preview plus simulation for post-sync effects. Sort and deduplicate selected ticket IDs before preview and submission. Expose shared per-token headroom across markets. Derive accrued Repay from outstanding leg data or actual simulation. No invented aggregate historical accounting or contract preview. Construct Core Multicall preserving authenticated caller and ordered decoding. Refresh before signing and after changes/receipts.
+
+Core is canonical protocol-facing ERC-20 spender per deployment. Fund is authenticated transfer to recipient, not deposit. Separate Safe and external venue approvals. Scope allowances visibly and avoid legacy approval reuse across versions. Use wrapped native tokens. Bound page/transaction resources; choose smaller independent claims/leg amounts/cells rather than impose artificial protocol caps. Out-of-gas reverts, not partial progress. Invalidate stale data, cancel superseded reads on account/network changes, stream only changes and avoid unnecessary rendering. Preserve usable error/retry and partial discovery states.
+
+---
+
+# 11. Infrastructure
+
+**The product must remain usable without an event indexer or centralized execution service.** With only RPC, the correct deployment, SDK and user authorization, users can resolve a known token-pair Market, create it, read executable materialized depth, provide, swap, rent, discover positions, repay, renew, request Exit, withdraw and collect. Supported managed Range/Multiply workflows must likewise have verified indexer-free account discovery and direct recovery; external market execution uses independently authorized venues where relevant. No mandatory maturity keeper or global settlement worker. Token metadata/listing and history can enhance experience but not gate financial recovery.
+
+| Component | Responsibility |
+| --- | --- |
+| Data | Optional token/Market discovery, caching, charts, activity and analytics; never authoritative for executable liquidity, ownership or claims. |
+| Resolver | Optional market-making infrastructure discovering profitable authorized atomic price differences; actual simulation and balance assertions. |
+| MCP & Skills | SDK-backed reads, previews and authorized actions with same permissions, limits and protocol documentation. |
+
+Update versioned SDK, frontend, CLI, MCP, Data and manifest consumers together; Solidity-only build does not prove compatibility. Preserve access to older deployments. Optional history (including exact renew lineage, realized PnL or volume) may use events; never require it to list or settle current positions. Direct calls remain accessible even if optional services disappear.
+
+---
+
+# 12. Errors, token compatibility and release
+
+Use clear economic messages: REF not initialized; price outside supported grid; not enough Rent capacity within bounds; liquidity/Yield changed; better price outside authorized interval; token accounting capacity exceeded; Repay deadline passed or matured; Renew replacement insufficient; withdrawal partly pending; action resets vesting; selected token transfer failed; Safe infrastructure unverified. Distinguish RPC faults, wallet rejection, wrong chain/version, resource/estimate failure and actual economic limits. Offer revised quote, smaller authorized batch or independent healthy-token claim where appropriate; never silently relax limits, approvals or routing. Unknown/incompatible tokens may block their own claims; no admin rescue or guaranteed recovery.
+
+**Release criteria:** verify actual deployment/ABI/SDK and both directions, decimals and grid rounding, all limits and directional REF, materialized/due distinctions, partial/full Rent repayment and Renew, exact expiry, frozen vesting, independent claims, rounding/admission extremes, Safe authorization and actual strategy flows. Test partial Limit conversion and independent proceeds claims, continued Rent, natural completion with vesting Yield and generation isolation, first/repeated Provide, full Exit with zero ownership and residual claims, re-entry, multiple partial Exit and both token payouts, processed tickets with remaining pooled credits, failed actions and Renew replacement, pages at late offsets and partial RPC failure. Disable event indexing, Data Worker and centralized execution; reconnect on a clean client and demonstrate the complete supported position lifecycle. Verify managed account discovery, isolated Range/Multiply, Rerange with pending Exit, module-disabled recovery and legacy deployment access. Economic/security gates in protocol remain open until approved, including JIT dilution, late entry, Rent-vs-Swap economics and residual REF risk. Default allocations, layouts and product-level risk caps are implementation choices, not changes to protocol economics. This specification describes target behavior, not a claim that UI/SDK integrations are already completed.

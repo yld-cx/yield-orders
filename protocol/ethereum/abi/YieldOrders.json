@@ -23,22 +23,7 @@
   },
   {
     "inputs": [],
-    "name": "AlreadyExists",
-    "type": "error"
-  },
-  {
-    "inputs": [],
     "name": "Arithmetic512",
-    "type": "error"
-  },
-  {
-    "inputs": [],
-    "name": "Cooldown",
-    "type": "error"
-  },
-  {
-    "inputs": [],
-    "name": "Expired",
     "type": "error"
   },
   {
@@ -63,17 +48,7 @@
   },
   {
     "inputs": [],
-    "name": "InvalidTick",
-    "type": "error"
-  },
-  {
-    "inputs": [],
-    "name": "Invariant",
-    "type": "error"
-  },
-  {
-    "inputs": [],
-    "name": "NotFound",
+    "name": "LimitExceeded",
     "type": "error"
   },
   {
@@ -94,11 +69,6 @@
   },
   {
     "inputs": [],
-    "name": "Slippage",
-    "type": "error"
-  },
-  {
-    "inputs": [],
     "name": "Unauthorized",
     "type": "error"
   },
@@ -112,126 +82,9 @@
     "inputs": [
       {
         "indexed": true,
-        "internalType": "uint256",
-        "name": "positionId",
-        "type": "uint256"
-      },
-      {
-        "indexed": true,
-        "internalType": "uint256",
-        "name": "tickId",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint64",
-        "name": "tickSeq",
-        "type": "uint64"
-      },
-      {
-        "indexed": false,
-        "internalType": "address",
-        "name": "user",
-        "type": "address"
-      },
-      {
-        "indexed": false,
-        "internalType": "address",
-        "name": "caller",
-        "type": "address"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "quotePrincipal",
-        "type": "uint256"
-      },
-      {
-        "components": [
-          {
-            "components": [
-              {
-                "internalType": "uint256",
-                "name": "regular",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "linked",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "exit",
-                "type": "uint256"
-              }
-            ],
-            "internalType": "struct YieldMath.Allocation",
-            "name": "fillX36",
-            "type": "tuple"
-          },
-          {
-            "components": [
-              {
-                "internalType": "uint256",
-                "name": "regular",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "linked",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "exit",
-                "type": "uint256"
-              }
-            ],
-            "internalType": "struct YieldMath.Allocation",
-            "name": "proceedsX36",
-            "type": "tuple"
-          },
-          {
-            "components": [
-              {
-                "internalType": "uint256",
-                "name": "regular",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "linked",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "exit",
-                "type": "uint256"
-              }
-            ],
-            "internalType": "struct YieldMath.Allocation",
-            "name": "fees",
-            "type": "tuple"
-          }
-        ],
-        "indexed": false,
-        "internalType": "struct YieldMath.Conversion",
-        "name": "conversion",
-        "type": "tuple"
-      }
-    ],
-    "name": "Closed",
-    "type": "event"
-  },
-  {
-    "anonymous": false,
-    "inputs": [
-      {
-        "indexed": true,
-        "internalType": "uint256",
-        "name": "tickId",
-        "type": "uint256"
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
       },
       {
         "indexed": true,
@@ -240,21 +93,27 @@
         "type": "address"
       },
       {
+        "indexed": true,
+        "internalType": "address",
+        "name": "recipient",
+        "type": "address"
+      },
+      {
         "indexed": false,
-        "internalType": "bool",
-        "name": "linked",
-        "type": "bool"
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
       },
       {
         "indexed": false,
         "internalType": "uint256",
-        "name": "assetOut",
+        "name": "token0",
         "type": "uint256"
       },
       {
         "indexed": false,
         "internalType": "uint256",
-        "name": "quoteOut",
+        "name": "token1",
         "type": "uint256"
       }
     ],
@@ -266,30 +125,134 @@
     "inputs": [
       {
         "indexed": true,
-        "internalType": "uint256",
-        "name": "tickId",
-        "type": "uint256"
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
       },
       {
         "indexed": true,
-        "internalType": "enum YieldOrdersState.DomainKind",
-        "name": "domain",
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint8",
+        "name": "direction",
         "type": "uint8"
       },
       {
         "indexed": false,
-        "internalType": "uint128",
+        "internalType": "uint256",
         "name": "generation",
-        "type": "uint128"
+        "type": "uint256"
       },
       {
         "indexed": false,
-        "internalType": "uint128",
-        "name": "finalScale",
-        "type": "uint128"
+        "internalType": "uint256",
+        "name": "limitAssetX36",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "limitProceedsX36",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "rangeProceedsX36",
+        "type": "uint256"
       }
     ],
-    "name": "DomainGenerationFinalized",
+    "name": "Converted",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint8",
+        "name": "direction",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "ordinal",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "principalX36",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "assetX36",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "quoteX36",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "yieldX36",
+        "type": "uint256"
+      }
+    ],
+    "name": "ExitFunded",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "owner",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "indexed": false,
+        "internalType": "address",
+        "name": "recipient",
+        "type": "address"
+      }
+    ],
+    "name": "ExitRecipientSet",
     "type": "event"
   },
   {
@@ -298,41 +261,59 @@
       {
         "indexed": true,
         "internalType": "uint256",
-        "name": "tickId",
+        "name": "ticket",
         "type": "uint256"
       },
       {
         "indexed": true,
-        "internalType": "enum YieldOrdersState.DomainKind",
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "owner",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "direction",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "deadline",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "pendingX36",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
         "name": "domain",
         "type": "uint8"
       },
       {
         "indexed": false,
-        "internalType": "uint128",
-        "name": "generation",
-        "type": "uint128"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint128",
-        "name": "oldScale",
-        "type": "uint128"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint128",
-        "name": "newScale",
-        "type": "uint128"
-      },
-      {
-        "indexed": false,
         "internalType": "uint256",
-        "name": "newP",
+        "name": "generation",
         "type": "uint256"
       }
     ],
-    "name": "DomainScaleChanged",
+    "name": "ExitRequested",
     "type": "event"
   },
   {
@@ -341,13 +322,38 @@
       {
         "indexed": true,
         "internalType": "address",
-        "name": "borrower",
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      }
+    ],
+    "name": "FeesCollected",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "initiator",
         "type": "address"
       },
       {
         "indexed": true,
         "internalType": "address",
         "name": "token",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "recipient",
         "type": "address"
       },
       {
@@ -371,9 +377,83 @@
     "inputs": [
       {
         "indexed": true,
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint8",
+        "name": "direction",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
         "internalType": "uint256",
-        "name": "pairId",
+        "name": "generation",
         "type": "uint256"
+      }
+    ],
+    "name": "LimitCompleted",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "owner",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "direction",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "generation",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "principalX36",
+        "type": "uint256"
+      }
+    ],
+    "name": "LimitPrincipalChanged",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
       },
       {
         "indexed": true,
@@ -386,21 +466,9 @@
         "internalType": "address",
         "name": "token1",
         "type": "address"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint16",
-        "name": "stepTicks",
-        "type": "uint16"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint64",
-        "name": "durationDays",
-        "type": "uint64"
       }
     ],
-    "name": "PairCreated",
+    "name": "MarketCreated",
     "type": "event"
   },
   {
@@ -408,18 +476,36 @@
     "inputs": [
       {
         "indexed": true,
-        "internalType": "address",
-        "name": "token",
-        "type": "address"
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint8",
+        "name": "direction",
+        "type": "uint8"
       },
       {
         "indexed": false,
         "internalType": "uint256",
-        "name": "amount",
+        "name": "asset",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "quote",
         "type": "uint256"
       }
     ],
-    "name": "ProtocolFeesCollected",
+    "name": "Matured",
     "type": "event"
   },
   {
@@ -427,9 +513,9 @@
     "inputs": [
       {
         "indexed": true,
-        "internalType": "uint256",
-        "name": "tickId",
-        "type": "uint256"
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
       },
       {
         "indexed": true,
@@ -439,30 +525,36 @@
       },
       {
         "indexed": false,
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "indexed": false,
         "internalType": "bool",
-        "name": "linked",
+        "name": "exit",
         "type": "bool"
       },
       {
         "indexed": false,
         "internalType": "uint256",
-        "name": "assetIn",
+        "name": "cells",
         "type": "uint256"
       },
       {
         "indexed": false,
         "internalType": "uint256",
-        "name": "ownershipOut",
+        "name": "token0",
         "type": "uint256"
       },
       {
         "indexed": false,
-        "internalType": "address",
-        "name": "referrer",
-        "type": "address"
+        "internalType": "uint256",
+        "name": "token1",
+        "type": "uint256"
       }
     ],
-    "name": "Supplied",
+    "name": "Provided",
     "type": "event"
   },
   {
@@ -471,8 +563,199 @@
       {
         "indexed": true,
         "internalType": "uint256",
-        "name": "tickId",
+        "name": "oldId",
         "type": "uint256"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "newId",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "newEnd",
+        "type": "uint64"
+      }
+    ],
+    "name": "Renewed",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "id",
+        "type": "uint256"
+      },
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "owner",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "direction",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "end",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "asset",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "quote",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "fullYield",
+        "type": "uint256"
+      }
+    ],
+    "name": "RentOpened",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint8",
+        "name": "direction",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "inspected",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "fills",
+        "type": "uint256"
+      }
+    ],
+    "name": "RentTraversal",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "id",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "asset",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "quote",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "yieldAmount",
+        "type": "uint256"
+      }
+    ],
+    "name": "Repaid",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "owner",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "domain",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "generation",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "shares",
+        "type": "uint256"
+      }
+    ],
+    "name": "SharesChanged",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
       },
       {
         "indexed": true,
@@ -482,111 +765,27 @@
       },
       {
         "indexed": false,
+        "internalType": "uint8",
+        "name": "direction",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
         "internalType": "uint256",
-        "name": "assetInFromTick",
+        "name": "asset",
         "type": "uint256"
       },
       {
-        "components": [
-          {
-            "internalType": "uint256",
-            "name": "quoteIn",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "assetOut",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "takerFee",
-            "type": "uint256"
-          },
-          {
-            "components": [
-              {
-                "components": [
-                  {
-                    "internalType": "uint256",
-                    "name": "regular",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "linked",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "exit",
-                    "type": "uint256"
-                  }
-                ],
-                "internalType": "struct YieldMath.Allocation",
-                "name": "fillX36",
-                "type": "tuple"
-              },
-              {
-                "components": [
-                  {
-                    "internalType": "uint256",
-                    "name": "regular",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "linked",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "exit",
-                    "type": "uint256"
-                  }
-                ],
-                "internalType": "struct YieldMath.Allocation",
-                "name": "proceedsX36",
-                "type": "tuple"
-              },
-              {
-                "components": [
-                  {
-                    "internalType": "uint256",
-                    "name": "regular",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "linked",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "exit",
-                    "type": "uint256"
-                  }
-                ],
-                "internalType": "struct YieldMath.Allocation",
-                "name": "fees",
-                "type": "tuple"
-              }
-            ],
-            "internalType": "struct YieldMath.Conversion",
-            "name": "conversion",
-            "type": "tuple"
-          }
-        ],
         "indexed": false,
-        "internalType": "struct YieldOrdersState.SwapResult",
-        "name": "swap",
-        "type": "tuple"
+        "internalType": "uint256",
+        "name": "quote",
+        "type": "uint256"
       },
       {
         "indexed": false,
-        "internalType": "address",
-        "name": "referrer",
-        "type": "address"
+        "internalType": "int24",
+        "name": "refTick",
+        "type": "int24"
       }
     ],
     "name": "Swapped",
@@ -597,201 +796,9 @@
     "inputs": [
       {
         "indexed": true,
-        "internalType": "uint256",
-        "name": "positionId",
-        "type": "uint256"
-      },
-      {
-        "indexed": true,
-        "internalType": "uint256",
-        "name": "tickId",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint64",
-        "name": "tickSeq",
-        "type": "uint64"
-      },
-      {
-        "indexed": true,
-        "internalType": "address",
-        "name": "user",
-        "type": "address"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "assetPrincipal",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "quoteUnlocked",
-        "type": "uint256"
-      },
-      {
-        "components": [
-          {
-            "internalType": "uint256",
-            "name": "grossYieldAsset",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "yieldFeeAsset",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "exitFillX36",
-            "type": "uint256"
-          },
-          {
-            "components": [
-              {
-                "internalType": "uint256",
-                "name": "regular",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "linked",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "exit",
-                "type": "uint256"
-              }
-            ],
-            "internalType": "struct YieldMath.Allocation",
-            "name": "fundedYieldX36",
-            "type": "tuple"
-          }
-        ],
-        "indexed": false,
-        "internalType": "struct YieldOrdersState.RepayResult",
-        "name": "settlement",
-        "type": "tuple"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "remainingAssetPrincipal",
-        "type": "uint256"
-      }
-    ],
-    "name": "TermRepaid",
-    "type": "event"
-  },
-  {
-    "anonymous": false,
-    "inputs": [
-      {
-        "indexed": true,
-        "internalType": "uint256",
-        "name": "tickId",
-        "type": "uint256"
-      },
-      {
-        "indexed": true,
-        "internalType": "uint256",
-        "name": "pairId",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint8",
-        "name": "direction",
-        "type": "uint8"
-      },
-      {
-        "indexed": false,
-        "internalType": "int32",
-        "name": "priceTick",
-        "type": "int32"
-      }
-    ],
-    "name": "TickCreated",
-    "type": "event"
-  },
-  {
-    "anonymous": false,
-    "inputs": [
-      {
-        "indexed": true,
-        "internalType": "uint256",
-        "name": "positionId",
-        "type": "uint256"
-      },
-      {
-        "indexed": true,
-        "internalType": "uint256",
-        "name": "tickId",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint64",
-        "name": "tickSeq",
-        "type": "uint64"
-      },
-      {
-        "indexed": true,
-        "internalType": "address",
-        "name": "user",
-        "type": "address"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "assetAmount",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "quotePrincipal",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "fullTermYieldAsset",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "openedAt",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "maturity",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "address",
-        "name": "referrer",
-        "type": "address"
-      }
-    ],
-    "name": "UseOpened",
-    "type": "event"
-  },
-  {
-    "anonymous": false,
-    "inputs": [
-      {
-        "indexed": true,
-        "internalType": "uint256",
-        "name": "tickId",
-        "type": "uint256"
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
       },
       {
         "indexed": true,
@@ -800,88 +807,28 @@
         "type": "address"
       },
       {
+        "indexed": true,
+        "internalType": "address",
+        "name": "recipient",
+        "type": "address"
+      },
+      {
         "indexed": false,
-        "internalType": "bool",
-        "name": "linked",
-        "type": "bool"
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
       },
       {
         "indexed": false,
         "internalType": "uint256",
-        "name": "sharesBurned",
+        "name": "token0",
         "type": "uint256"
       },
       {
         "indexed": false,
         "internalType": "uint256",
-        "name": "assetPrincipalX36",
+        "name": "token1",
         "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "quotePrincipalX36",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "assetExitX36",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "quoteExitX36",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "assetOut",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "quoteOut",
-        "type": "uint256"
-      },
-      {
-        "components": [
-          {
-            "internalType": "uint256",
-            "name": "hi",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "lo",
-            "type": "uint256"
-          }
-        ],
-        "indexed": false,
-        "internalType": "struct Uint512.Value",
-        "name": "assetForfeitedX36",
-        "type": "tuple"
-      },
-      {
-        "components": [
-          {
-            "internalType": "uint256",
-            "name": "hi",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "lo",
-            "type": "uint256"
-          }
-        ],
-        "indexed": false,
-        "internalType": "struct Uint512.Value",
-        "name": "quoteForfeitedX36",
-        "type": "tuple"
       }
     ],
     "name": "Withdrawn",
@@ -903,40 +850,162 @@
   {
     "inputs": [
       {
-        "internalType": "uint256",
-        "name": "positionId",
-        "type": "uint256"
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
       }
     ],
-    "name": "close",
-    "outputs": [],
-    "stateMutability": "nonpayable",
+    "name": "cellState",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "rangeShares",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "available",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "working",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "pending",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "locked",
+            "type": "uint256[2]"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint256",
+                "name": "hi",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "lo",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Uint512.Value[2]",
+            "name": "index",
+            "type": "tuple[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "dueAsset",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "dueQuote",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "limitAvailable",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "limitWorking",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "latestGeneration",
+            "type": "uint256[2]"
+          }
+        ],
+        "internalType": "struct YieldOrders.CellData",
+        "name": "data",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
     "type": "function"
   },
   {
     "inputs": [
       {
-        "internalType": "uint256",
-        "name": "id",
-        "type": "uint256"
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "tickets",
+        "type": "uint256[]"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint8",
+            "name": "domain",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint256",
+            "name": "generation",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct OwnershipRef[]",
+        "name": "ownership",
+        "type": "tuple[]"
       },
       {
         "internalType": "bool",
-        "name": "linked",
+        "name": "active",
         "type": "bool"
+      },
+      {
+        "internalType": "bool",
+        "name": "principal",
+        "type": "bool"
+      },
+      {
+        "internalType": "address",
+        "name": "recipient",
+        "type": "address"
+      },
+      {
+        "internalType": "uint8",
+        "name": "tokenMask",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint256[2]",
+        "name": "minimum",
+        "type": "uint256[2]"
       }
     ],
     "name": "collect",
     "outputs": [
       {
-        "internalType": "uint256",
-        "name": "assetOut",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "quoteOut",
-        "type": "uint256"
+        "internalType": "uint256[2]",
+        "name": "amounts",
+        "type": "uint256[2]"
       }
     ],
     "stateMutability": "nonpayable",
@@ -948,15 +1017,16 @@
         "internalType": "address",
         "name": "token",
         "type": "address"
-      },
+      }
+    ],
+    "name": "collectFees",
+    "outputs": [
       {
         "internalType": "uint256",
         "name": "amount",
         "type": "uint256"
       }
     ],
-    "name": "collectProtocolFees",
-    "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
   },
@@ -971,24 +1041,14 @@
         "internalType": "address",
         "name": "b",
         "type": "address"
-      },
-      {
-        "internalType": "uint16",
-        "name": "stepTicks",
-        "type": "uint16"
-      },
-      {
-        "internalType": "uint64",
-        "name": "durationDays",
-        "type": "uint64"
       }
     ],
-    "name": "createPair",
+    "name": "createMarket",
     "outputs": [
       {
-        "internalType": "uint256",
+        "internalType": "bytes32",
         "name": "id",
-        "type": "uint256"
+        "type": "bytes32"
       }
     ],
     "stateMutability": "nonpayable",
@@ -997,27 +1057,100 @@
   {
     "inputs": [
       {
-        "internalType": "uint256",
-        "name": "pairId",
-        "type": "uint256"
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
       },
       {
-        "internalType": "uint8",
-        "name": "direction",
-        "type": "uint8"
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
       },
       {
-        "internalType": "int32",
-        "name": "priceTick",
-        "type": "int32"
+        "internalType": "address",
+        "name": "owner",
+        "type": "address"
       }
     ],
-    "name": "createTick",
+    "name": "creditState",
     "outputs": [
       {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "exitRecipient",
+            "type": "address"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "vested",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "principal",
+            "type": "uint256[2]"
+          }
+        ],
+        "internalType": "struct Credits",
+        "name": "",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint8",
+            "name": "domain",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint256",
+            "name": "generation",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct OwnershipRef",
+        "name": "ownership",
+        "type": "tuple"
+      },
+      {
         "internalType": "uint256",
-        "name": "id",
+        "name": "amount",
         "type": "uint256"
+      },
+      {
+        "internalType": "uint256[2]",
+        "name": "minImmediateX36",
+        "type": "uint256[2]"
+      },
+      {
+        "internalType": "uint256",
+        "name": "deadline",
+        "type": "uint256"
+      }
+    ],
+    "name": "exit",
+    "outputs": [
+      {
+        "internalType": "uint256[2]",
+        "name": "tickets",
+        "type": "uint256[2]"
       }
     ],
     "stateMutability": "nonpayable",
@@ -1034,6 +1167,16 @@
         "internalType": "uint256",
         "name": "amount",
         "type": "uint256"
+      },
+      {
+        "internalType": "address",
+        "name": "recipient",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "callback",
+        "type": "address"
       },
       {
         "internalType": "bytes",
@@ -1047,34 +1190,45 @@
     "type": "function"
   },
   {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "id",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint8",
-        "name": "kind",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint128",
-        "name": "generation",
-        "type": "uint128"
-      }
-    ],
-    "name": "generationMeta",
+    "inputs": [],
+    "name": "flashContext",
     "outputs": [
       {
-        "internalType": "uint128",
-        "name": "finalScale",
-        "type": "uint128"
-      },
-      {
-        "internalType": "bool",
-        "name": "finalized",
-        "type": "bool"
+        "components": [
+          {
+            "internalType": "address",
+            "name": "initiator",
+            "type": "address"
+          },
+          {
+            "internalType": "address",
+            "name": "token",
+            "type": "address"
+          },
+          {
+            "internalType": "address",
+            "name": "recipient",
+            "type": "address"
+          },
+          {
+            "internalType": "address",
+            "name": "callback",
+            "type": "address"
+          },
+          {
+            "internalType": "uint256",
+            "name": "amount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "fee",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct YieldOrders.FlashContext",
+        "name": "",
+        "type": "tuple"
       }
     ],
     "stateMutability": "view",
@@ -1083,95 +1237,152 @@
   {
     "inputs": [
       {
-        "internalType": "uint256",
-        "name": "id",
-        "type": "uint256"
+        "internalType": "address",
+        "name": "token",
+        "type": "address"
       },
       {
-        "internalType": "enum YieldOrdersState.DomainKind",
-        "name": "kind",
+        "internalType": "address",
+        "name": "to",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      }
+    ],
+    "name": "fund",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "internalType": "uint8",
+        "name": "dir",
         "type": "uint8"
       }
     ],
-    "name": "getDomain",
+    "name": "fundingCount",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "internalType": "uint8",
+        "name": "dir",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint256",
+        "name": "ordinal",
+        "type": "uint256"
+      }
+    ],
+    "name": "fundingRecord",
     "outputs": [
       {
         "components": [
           {
-            "internalType": "uint256",
-            "name": "P",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint128",
-            "name": "scale",
-            "type": "uint128"
-          },
-          {
-            "internalType": "uint128",
-            "name": "generation",
-            "type": "uint128"
+            "components": [
+              {
+                "internalType": "uint256",
+                "name": "hi",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "lo",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Uint512.Value",
+            "name": "end",
+            "type": "tuple"
           },
           {
             "components": [
               {
-                "components": [
-                  {
-                    "internalType": "uint256",
-                    "name": "hi",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "lo",
-                    "type": "uint256"
-                  }
-                ],
-                "internalType": "struct Uint512.Value",
-                "name": "asset",
-                "type": "tuple"
+                "internalType": "uint256",
+                "name": "hi",
+                "type": "uint256"
               },
               {
-                "components": [
-                  {
-                    "internalType": "uint256",
-                    "name": "hi",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "lo",
-                    "type": "uint256"
-                  }
-                ],
-                "internalType": "struct Uint512.Value",
-                "name": "yield",
-                "type": "tuple"
-              },
-              {
-                "components": [
-                  {
-                    "internalType": "uint256",
-                    "name": "hi",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "lo",
-                    "type": "uint256"
-                  }
-                ],
-                "internalType": "struct Uint512.Value",
-                "name": "quote",
-                "type": "tuple"
+                "internalType": "uint256",
+                "name": "lo",
+                "type": "uint256"
               }
             ],
-            "internalType": "struct YieldOrdersState.Sums",
-            "name": "sums",
+            "internalType": "struct Uint512.Value",
+            "name": "asset",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint256",
+                "name": "hi",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "lo",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Uint512.Value",
+            "name": "quote",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint256",
+                "name": "hi",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "lo",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Uint512.Value",
+            "name": "yieldAmount",
             "type": "tuple"
           }
         ],
-        "internalType": "struct YieldOrdersState.Domain",
+        "internalType": "struct Funding",
         "name": "",
         "type": "tuple"
       }
@@ -1187,153 +1398,32 @@
         "type": "address"
       },
       {
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
         "internalType": "uint256",
-        "name": "id",
+        "name": "offset",
         "type": "uint256"
       },
       {
-        "internalType": "bool",
-        "name": "linked",
-        "type": "bool"
+        "internalType": "uint256",
+        "name": "limit",
+        "type": "uint256"
       }
     ],
-    "name": "getEarnPosition",
+    "name": "getExitTickets",
     "outputs": [
       {
-        "components": [
-          {
-            "internalType": "uint256",
-            "name": "shares",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "timestamp",
-            "type": "uint256"
-          },
-          {
-            "components": [
-              {
-                "internalType": "uint256",
-                "name": "tickId",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "principalX36",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "exitPrincipalX36",
-                "type": "uint256"
-              },
-              {
-                "components": [
-                  {
-                    "components": [
-                      {
-                        "internalType": "uint256",
-                        "name": "hi",
-                        "type": "uint256"
-                      },
-                      {
-                        "internalType": "uint256",
-                        "name": "lo",
-                        "type": "uint256"
-                      }
-                    ],
-                    "internalType": "struct Uint512.Value",
-                    "name": "asset",
-                    "type": "tuple"
-                  },
-                  {
-                    "components": [
-                      {
-                        "internalType": "uint256",
-                        "name": "hi",
-                        "type": "uint256"
-                      },
-                      {
-                        "internalType": "uint256",
-                        "name": "lo",
-                        "type": "uint256"
-                      }
-                    ],
-                    "internalType": "struct Uint512.Value",
-                    "name": "yield",
-                    "type": "tuple"
-                  },
-                  {
-                    "components": [
-                      {
-                        "internalType": "uint256",
-                        "name": "hi",
-                        "type": "uint256"
-                      },
-                      {
-                        "internalType": "uint256",
-                        "name": "lo",
-                        "type": "uint256"
-                      }
-                    ],
-                    "internalType": "struct Uint512.Value",
-                    "name": "quote",
-                    "type": "tuple"
-                  }
-                ],
-                "internalType": "struct YieldOrdersState.Sums",
-                "name": "exitClaimsX36",
-                "type": "tuple"
-              },
-              {
-                "components": [
-                  {
-                    "internalType": "uint256",
-                    "name": "hi",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "lo",
-                    "type": "uint256"
-                  }
-                ],
-                "internalType": "struct Uint512.Value",
-                "name": "activeQuoteX36",
-                "type": "tuple"
-              },
-              {
-                "components": [
-                  {
-                    "internalType": "uint256",
-                    "name": "hi",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "lo",
-                    "type": "uint256"
-                  }
-                ],
-                "internalType": "struct Uint512.Value",
-                "name": "outstandingYield",
-                "type": "tuple"
-              },
-              {
-                "internalType": "uint128",
-                "name": "vestedCredit",
-                "type": "uint128"
-              }
-            ],
-            "internalType": "struct YieldOrdersState.EarnLeg[]",
-            "name": "legs",
-            "type": "tuple[]"
-          }
-        ],
-        "internalType": "struct YieldOrdersState.EarnPositionView",
+        "internalType": "uint256[]",
         "name": "",
-        "type": "tuple"
+        "type": "uint256[]"
       }
     ],
     "stateMutability": "view",
@@ -1357,23 +1447,40 @@
         "type": "uint256"
       }
     ],
-    "name": "getEarnPositions",
+    "name": "getProvidePositions",
     "outputs": [
       {
         "components": [
           {
-            "internalType": "uint256",
-            "name": "tickId",
-            "type": "uint256"
+            "internalType": "bytes32",
+            "name": "market",
+            "type": "bytes32"
           },
           {
-            "internalType": "bool",
-            "name": "linked",
-            "type": "bool"
+            "internalType": "int24",
+            "name": "lower",
+            "type": "int24"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint8",
+                "name": "domain",
+                "type": "uint8"
+              },
+              {
+                "internalType": "uint256",
+                "name": "generation",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct OwnershipRef",
+            "name": "ownership",
+            "type": "tuple"
           }
         ],
-        "internalType": "struct YieldOrdersState.ProviderRef[]",
-        "name": "out",
+        "internalType": "struct ProviderRef[]",
+        "name": "page",
         "type": "tuple[]"
       }
     ],
@@ -1384,227 +1491,6 @@
     "inputs": [
       {
         "internalType": "address",
-        "name": "a",
-        "type": "address"
-      },
-      {
-        "internalType": "address",
-        "name": "b",
-        "type": "address"
-      },
-      {
-        "internalType": "uint16",
-        "name": "stepTicks",
-        "type": "uint16"
-      },
-      {
-        "internalType": "uint64",
-        "name": "durationDays",
-        "type": "uint64"
-      }
-    ],
-    "name": "getPair",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "pairId",
-        "type": "uint256"
-      },
-      {
-        "internalType": "address",
-        "name": "token0",
-        "type": "address"
-      },
-      {
-        "internalType": "address",
-        "name": "token1",
-        "type": "address"
-      },
-      {
-        "internalType": "bool",
-        "name": "exists",
-        "type": "bool"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "id",
-        "type": "uint256"
-      }
-    ],
-    "name": "getPosition",
-    "outputs": [
-      {
-        "components": [
-          {
-            "internalType": "uint256",
-            "name": "tickId",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint64",
-            "name": "tickSeq",
-            "type": "uint64"
-          },
-          {
-            "internalType": "address",
-            "name": "user",
-            "type": "address"
-          },
-          {
-            "internalType": "enum YieldOrdersState.Status",
-            "name": "status",
-            "type": "uint8"
-          },
-          {
-            "internalType": "uint256",
-            "name": "assetAmount",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "quotePrincipal",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "fullTermYieldAsset",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint64",
-            "name": "openedAt",
-            "type": "uint64"
-          },
-          {
-            "internalType": "uint64",
-            "name": "maturity",
-            "type": "uint64"
-          },
-          {
-            "internalType": "uint256",
-            "name": "originalAssetAmount",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "remainingYieldAsset",
-            "type": "uint256"
-          }
-        ],
-        "internalType": "struct YieldOrdersState.PositionView",
-        "name": "",
-        "type": "tuple"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "id",
-        "type": "uint256"
-      }
-    ],
-    "name": "getTick",
-    "outputs": [
-      {
-        "components": [
-          {
-            "internalType": "address",
-            "name": "asset",
-            "type": "address"
-          },
-          {
-            "internalType": "address",
-            "name": "quote",
-            "type": "address"
-          },
-          {
-            "internalType": "uint64",
-            "name": "durationDays",
-            "type": "uint64"
-          },
-          {
-            "internalType": "uint256",
-            "name": "priceX128",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "availableSupply",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "workingSupply",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint64",
-            "name": "settleCursor",
-            "type": "uint64"
-          },
-          {
-            "internalType": "uint256",
-            "name": "pairId",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint8",
-            "name": "direction",
-            "type": "uint8"
-          },
-          {
-            "internalType": "int32",
-            "name": "priceTick",
-            "type": "int32"
-          },
-          {
-            "internalType": "uint256",
-            "name": "availableX36",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "linkedPrincipalX36",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "regularPrincipalX36",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "exitWorkingX36",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "totalShares",
-            "type": "uint256"
-          }
-        ],
-        "internalType": "struct YieldOrdersState.TickView",
-        "name": "q",
-        "type": "tuple"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "address",
         "name": "owner",
         "type": "address"
       },
@@ -1619,12 +1505,164 @@
         "type": "uint256"
       }
     ],
-    "name": "getUsePositions",
+    "name": "getRentPositions",
     "outputs": [
       {
         "internalType": "uint256[]",
         "name": "",
         "type": "uint256[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      }
+    ],
+    "name": "marketState",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "address[2]",
+            "name": "tokens",
+            "type": "address[2]"
+          },
+          {
+            "internalType": "int24",
+            "name": "refTick",
+            "type": "int24"
+          },
+          {
+            "internalType": "bool",
+            "name": "refInitialized",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "available",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "activeWorking",
+            "type": "uint256[2]"
+          }
+        ],
+        "internalType": "struct MarketData",
+        "name": "",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "id",
+        "type": "uint256"
+      }
+    ],
+    "name": "materializedTicket",
+    "outputs": [
+      {
+        "components": [
+          {
+            "components": [
+              {
+                "internalType": "uint256",
+                "name": "hi",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "lo",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Uint512.Value",
+            "name": "end",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint256",
+                "name": "hi",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "lo",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Uint512.Value",
+            "name": "asset",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint256",
+                "name": "hi",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "lo",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Uint512.Value",
+            "name": "quote",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint256",
+                "name": "hi",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "lo",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Uint512.Value",
+            "name": "yieldAmount",
+            "type": "tuple"
+          }
+        ],
+        "internalType": "struct Funding",
+        "name": "delta",
+        "type": "tuple"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "hi",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "lo",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct Uint512.Value",
+        "name": "end",
+        "type": "tuple"
       }
     ],
     "stateMutability": "view",
@@ -1650,13 +1688,105 @@
     "type": "function"
   },
   {
-    "inputs": [],
-    "name": "nextPositionId",
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "uint8",
+        "name": "dir",
+        "type": "uint8"
+      },
+      {
+        "internalType": "int24",
+        "name": "fromLower",
+        "type": "int24"
+      },
+      {
+        "internalType": "bool",
+        "name": "ascending",
+        "type": "bool"
+      }
+    ],
+    "name": "nextAvailable",
     "outputs": [
       {
+        "internalType": "bool",
+        "name": "found",
+        "type": "bool"
+      },
+      {
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "uint256",
-        "name": "",
+        "name": "id",
         "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "offset",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "count",
+        "type": "uint256"
+      }
+    ],
+    "name": "orderLegs",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint16",
+            "name": "cell",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint128",
+            "name": "initialAsset",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "asset",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "quote",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "fullYield",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "exposure",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "charged",
+            "type": "uint128"
+          }
+        ],
+        "internalType": "struct Leg[]",
+        "name": "legs",
+        "type": "tuple[]"
       }
     ],
     "stateMutability": "view",
@@ -1670,119 +1800,210 @@
         "type": "uint256"
       }
     ],
-    "name": "pairs",
+    "name": "orderState",
     "outputs": [
       {
-        "internalType": "address",
-        "name": "token0",
-        "type": "address"
+        "components": [
+          {
+            "internalType": "address",
+            "name": "owner",
+            "type": "address"
+          },
+          {
+            "internalType": "uint64",
+            "name": "start",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint64",
+            "name": "end",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint8",
+            "name": "direction",
+            "type": "uint8"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "market",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "uint16",
+            "name": "cursor",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint256",
+            "name": "legCount",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint128",
+            "name": "remainingAsset",
+            "type": "uint128"
+          },
+          {
+            "internalType": "uint128",
+            "name": "remainingQuote",
+            "type": "uint128"
+          },
+          {
+            "internalType": "bool",
+            "name": "live",
+            "type": "bool"
+          },
+          {
+            "internalType": "uint128",
+            "name": "redeemableQuote",
+            "type": "uint128"
+          }
+        ],
+        "internalType": "struct OrderState",
+        "name": "data",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
       },
       {
-        "internalType": "address",
-        "name": "token1",
-        "type": "address"
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
       },
       {
-        "internalType": "uint16",
-        "name": "stepTicks",
-        "type": "uint16"
+        "components": [
+          {
+            "internalType": "uint8",
+            "name": "domain",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint256",
+            "name": "generation",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct OwnershipRef",
+        "name": "ref",
+        "type": "tuple"
+      }
+    ],
+    "name": "ownershipState",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "shares",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "available",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "working",
+            "type": "uint256[2]"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint256",
+                "name": "hi",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "lo",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Uint512.Value[2]",
+            "name": "index",
+            "type": "tuple[2]"
+          },
+          {
+            "internalType": "uint256",
+            "name": "limitPrincipalX36",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "completed",
+            "type": "bool"
+          }
+        ],
+        "internalType": "struct YieldOrders.OwnershipData",
+        "name": "",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
       },
       {
-        "internalType": "uint64",
-        "name": "durationDays",
-        "type": "uint64"
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "amount0",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "amount1",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "minOwnership",
+            "type": "uint256[2]"
+          }
+        ],
+        "internalType": "struct Allocation[]",
+        "name": "allocations",
+        "type": "tuple[]"
       },
       {
         "internalType": "bool",
-        "name": "exists",
+        "name": "exitOnConversion",
         "type": "bool"
       },
       {
         "internalType": "uint256",
-        "name": "bitmap",
+        "name": "deadline",
         "type": "uint256"
       }
     ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "id",
-        "type": "uint256"
-      }
-    ],
-    "name": "pendingSettlement",
+    "name": "provide",
     "outputs": [
       {
-        "internalType": "bool",
-        "name": "",
-        "type": "bool"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "id",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "assetAmount",
-        "type": "uint256"
-      }
-    ],
-    "name": "quoteUse",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "quotePrincipal",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "fullTermYieldAsset",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "positionId",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "assetAmount",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "maxYieldAsset",
-        "type": "uint256"
-      }
-    ],
-    "name": "repay",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "assetPaid",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "quoteUnlocked",
-        "type": "uint256"
+        "internalType": "uint256[2]",
+        "name": "raw",
+        "type": "uint256[2]"
       }
     ],
     "stateMutability": "nonpayable",
@@ -1791,27 +2012,39 @@
   {
     "inputs": [
       {
-        "internalType": "uint256",
-        "name": "id",
-        "type": "uint256"
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
       },
       {
-        "internalType": "uint8",
-        "name": "kind",
-        "type": "uint8"
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
       },
       {
-        "internalType": "uint128",
-        "name": "generation",
-        "type": "uint128"
+        "internalType": "address",
+        "name": "owner",
+        "type": "address"
       },
       {
-        "internalType": "uint128",
-        "name": "scale",
-        "type": "uint128"
+        "components": [
+          {
+            "internalType": "uint8",
+            "name": "domain",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint256",
+            "name": "generation",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct OwnershipRef",
+        "name": "ref",
+        "type": "tuple"
       }
     ],
-    "name": "scaleSums",
+    "name": "providerState",
     "outputs": [
       {
         "components": [
@@ -1819,55 +2052,66 @@
             "components": [
               {
                 "internalType": "uint256",
-                "name": "hi",
+                "name": "shares",
                 "type": "uint256"
               },
               {
                 "internalType": "uint256",
-                "name": "lo",
+                "name": "principalX36",
                 "type": "uint256"
+              },
+              {
+                "internalType": "uint64",
+                "name": "timestamp",
+                "type": "uint64"
+              },
+              {
+                "internalType": "bool",
+                "name": "registered",
+                "type": "bool"
+              },
+              {
+                "internalType": "uint256[2]",
+                "name": "completedPaid",
+                "type": "uint256[2]"
               }
             ],
-            "internalType": "struct Uint512.Value",
-            "name": "asset",
+            "internalType": "struct ProviderAccount",
+            "name": "account",
             "type": "tuple"
           },
           {
-            "components": [
-              {
-                "internalType": "uint256",
-                "name": "hi",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "lo",
-                "type": "uint256"
-              }
-            ],
-            "internalType": "struct Uint512.Value",
-            "name": "yield",
-            "type": "tuple"
+            "internalType": "uint256[2]",
+            "name": "availablePrincipalX36",
+            "type": "uint256[2]"
           },
           {
-            "components": [
-              {
-                "internalType": "uint256",
-                "name": "hi",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "lo",
-                "type": "uint256"
-              }
-            ],
-            "internalType": "struct Uint512.Value",
-            "name": "quote",
-            "type": "tuple"
+            "internalType": "uint256[2]",
+            "name": "workingPrincipalX36",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "fundedYieldX36",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256[2]",
+            "name": "eligibleYieldX36",
+            "type": "uint256[2]"
+          },
+          {
+            "internalType": "uint256",
+            "name": "proceedsX36",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "completed",
+            "type": "bool"
           }
         ],
-        "internalType": "struct YieldOrdersState.Sums",
+        "internalType": "struct ProviderData",
         "name": "",
         "type": "tuple"
       }
@@ -1881,10 +2125,296 @@
         "internalType": "uint256",
         "name": "id",
         "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      },
+      {
+        "components": [
+          {
+            "components": [
+              {
+                "internalType": "int24",
+                "name": "minTick",
+                "type": "int24"
+              },
+              {
+                "internalType": "int24",
+                "name": "maxTick",
+                "type": "int24"
+              }
+            ],
+            "internalType": "struct PriceLimits",
+            "name": "price",
+            "type": "tuple"
+          },
+          {
+            "internalType": "int24",
+            "name": "target",
+            "type": "int24"
+          },
+          {
+            "internalType": "uint256",
+            "name": "maxQuote",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "maxYield",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "minAsset",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "partialFill",
+            "type": "bool"
+          }
+        ],
+        "internalType": "struct RentLimits",
+        "name": "limits",
+        "type": "tuple"
+      },
+      {
+        "internalType": "uint256",
+        "name": "maxAdditionalQuote",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "maxAccruedYield",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "deadline",
+        "type": "uint256"
       }
     ],
-    "name": "settle",
-    "outputs": [],
+    "name": "renew",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "newId",
+        "type": "uint256"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "asset",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "quote",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "yieldAmount",
+            "type": "uint256"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint16",
+                "name": "cell",
+                "type": "uint16"
+              },
+              {
+                "internalType": "uint256",
+                "name": "asset",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "quote",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "yieldAmount",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "limitAssetX36",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "limitProceedsX36",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "rangeProceedsX36",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Fill[]",
+            "name": "fills",
+            "type": "tuple[]"
+          }
+        ],
+        "internalType": "struct TradeResult",
+        "name": "result",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "uint8",
+        "name": "direction",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      },
+      {
+        "components": [
+          {
+            "components": [
+              {
+                "internalType": "int24",
+                "name": "minTick",
+                "type": "int24"
+              },
+              {
+                "internalType": "int24",
+                "name": "maxTick",
+                "type": "int24"
+              }
+            ],
+            "internalType": "struct PriceLimits",
+            "name": "price",
+            "type": "tuple"
+          },
+          {
+            "internalType": "int24",
+            "name": "target",
+            "type": "int24"
+          },
+          {
+            "internalType": "uint256",
+            "name": "maxQuote",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "maxYield",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "minAsset",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "partialFill",
+            "type": "bool"
+          }
+        ],
+        "internalType": "struct RentLimits",
+        "name": "limits",
+        "type": "tuple"
+      },
+      {
+        "internalType": "uint256",
+        "name": "deadline",
+        "type": "uint256"
+      }
+    ],
+    "name": "rent",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "id",
+        "type": "uint256"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "asset",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "quote",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "yieldAmount",
+            "type": "uint256"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint16",
+                "name": "cell",
+                "type": "uint16"
+              },
+              {
+                "internalType": "uint256",
+                "name": "asset",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "quote",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "yieldAmount",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "limitAssetX36",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "limitProceedsX36",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "rangeProceedsX36",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Fill[]",
+            "name": "fills",
+            "type": "tuple[]"
+          }
+        ],
+        "internalType": "struct TradeResult",
+        "name": "result",
+        "type": "tuple"
+      }
+    ],
     "stateMutability": "nonpayable",
     "type": "function"
   },
@@ -1901,32 +2431,39 @@
         "type": "uint256"
       },
       {
-        "internalType": "bool",
-        "name": "linked",
-        "type": "bool"
-      },
-      {
         "internalType": "uint256",
-        "name": "minOwnershipOut",
+        "name": "maxYield",
         "type": "uint256"
       },
       {
         "internalType": "uint256",
         "name": "deadline",
         "type": "uint256"
-      },
-      {
-        "internalType": "address",
-        "name": "referrer",
-        "type": "address"
       }
     ],
-    "name": "supply",
+    "name": "repay",
     "outputs": [
       {
-        "internalType": "uint256",
-        "name": "ownershipOut",
-        "type": "uint256"
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "asset",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "quote",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "yieldAmount",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct Payment",
+        "name": "payment",
+        "type": "tuple"
       }
     ],
     "stateMutability": "nonpayable",
@@ -1935,58 +2472,32 @@
   {
     "inputs": [
       {
-        "internalType": "uint256",
-        "name": "id",
-        "type": "uint256"
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
       },
       {
-        "internalType": "uint256",
-        "name": "assetAmount",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "maxQuoteIn",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "minAssetOut",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "deadline",
-        "type": "uint256"
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
       },
       {
         "internalType": "address",
-        "name": "referrer",
+        "name": "recipient",
         "type": "address"
       }
     ],
-    "name": "swap",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "quoteIn",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "assetOut",
-        "type": "uint256"
-      }
-    ],
+    "name": "setExitRecipient",
+    "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
   },
   {
     "inputs": [
       {
-        "internalType": "uint256",
-        "name": "pairId",
-        "type": "uint256"
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
       },
       {
         "internalType": "uint8",
@@ -1994,20 +2505,146 @@
         "type": "uint8"
       },
       {
-        "internalType": "int16",
-        "name": "word",
-        "type": "int16"
-      }
-    ],
-    "name": "tickBitmap",
-    "outputs": [
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      },
+      {
+        "components": [
+          {
+            "components": [
+              {
+                "internalType": "int24",
+                "name": "minTick",
+                "type": "int24"
+              },
+              {
+                "internalType": "int24",
+                "name": "maxTick",
+                "type": "int24"
+              }
+            ],
+            "internalType": "struct PriceLimits",
+            "name": "price",
+            "type": "tuple"
+          },
+          {
+            "internalType": "uint256",
+            "name": "minAsset",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "maxQuote",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "exactOutput",
+            "type": "bool"
+          },
+          {
+            "internalType": "bool",
+            "name": "partialFill",
+            "type": "bool"
+          }
+        ],
+        "internalType": "struct SwapLimits",
+        "name": "limits",
+        "type": "tuple"
+      },
       {
         "internalType": "uint256",
-        "name": "",
+        "name": "deadline",
         "type": "uint256"
       }
     ],
-    "stateMutability": "view",
+    "name": "swap",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "asset",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "quote",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "yieldAmount",
+            "type": "uint256"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint16",
+                "name": "cell",
+                "type": "uint16"
+              },
+              {
+                "internalType": "uint256",
+                "name": "asset",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "quote",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "yieldAmount",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "limitAssetX36",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "limitProceedsX36",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "rangeProceedsX36",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Fill[]",
+            "name": "fills",
+            "type": "tuple[]"
+          }
+        ],
+        "internalType": "struct TradeResult",
+        "name": "result",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      }
+    ],
+    "name": "sync",
+    "outputs": [],
+    "stateMutability": "nonpayable",
     "type": "function"
   },
   {
@@ -2016,38 +2653,124 @@
         "internalType": "uint256",
         "name": "id",
         "type": "uint256"
-      },
-      {
-        "internalType": "uint64",
-        "name": "seq",
-        "type": "uint64"
       }
     ],
-    "name": "tickPositionId",
+    "name": "ticketState",
     "outputs": [
       {
-        "internalType": "uint256",
+        "components": [
+          {
+            "internalType": "address",
+            "name": "owner",
+            "type": "address"
+          },
+          {
+            "internalType": "uint64",
+            "name": "deadline",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint64",
+            "name": "age",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint16",
+            "name": "cell",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint8",
+            "name": "direction",
+            "type": "uint8"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "market",
+            "type": "bytes32"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint256",
+                "name": "hi",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "lo",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Uint512.Value",
+            "name": "start",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint256",
+                "name": "hi",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "lo",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Uint512.Value",
+            "name": "end",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint256",
+                "name": "hi",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "lo",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct Uint512.Value",
+            "name": "processed",
+            "type": "tuple"
+          },
+          {
+            "internalType": "uint256",
+            "name": "vestedProcessed",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "forfeitedProcessed",
+            "type": "uint256"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint8",
+                "name": "domain",
+                "type": "uint8"
+              },
+              {
+                "internalType": "uint256",
+                "name": "generation",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct OwnershipRef",
+            "name": "ownership",
+            "type": "tuple"
+          }
+        ],
+        "internalType": "struct Ticket",
         "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "address",
-        "name": "token",
-        "type": "address"
-      }
-    ],
-    "name": "tokenLiability",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "backing",
-        "type": "uint256"
+        "type": "tuple"
       }
     ],
     "stateMutability": "view",
@@ -2064,21 +2787,9 @@
     "name": "tokenLiabilityX36",
     "outputs": [
       {
-        "components": [
-          {
-            "internalType": "uint256",
-            "name": "hi",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "lo",
-            "type": "uint256"
-          }
-        ],
-        "internalType": "struct Uint512.Value",
+        "internalType": "uint256",
         "name": "",
-        "type": "tuple"
+        "type": "uint256"
       }
     ],
     "stateMutability": "view",
@@ -2087,86 +2798,83 @@
   {
     "inputs": [
       {
-        "internalType": "uint256",
-        "name": "id",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "assetAmount",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "maxFullTermYieldAsset",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "deadline",
-        "type": "uint256"
-      },
-      {
         "internalType": "address",
-        "name": "referrer",
+        "name": "token",
         "type": "address"
       }
     ],
-    "name": "use",
+    "name": "tokenWorkingX36",
     "outputs": [
       {
         "internalType": "uint256",
-        "name": "positionId",
+        "name": "",
         "type": "uint256"
       }
     ],
-    "stateMutability": "nonpayable",
+    "stateMutability": "view",
     "type": "function"
   },
   {
     "inputs": [
       {
-        "internalType": "uint256",
-        "name": "id",
-        "type": "uint256"
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
       },
       {
-        "internalType": "uint256",
-        "name": "amount",
-        "type": "uint256"
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
       },
       {
-        "internalType": "bool",
-        "name": "linked",
-        "type": "bool"
+        "internalType": "address",
+        "name": "owner",
+        "type": "address"
       },
       {
-        "internalType": "uint256",
-        "name": "minAssetOut",
-        "type": "uint256"
+        "internalType": "uint256[]",
+        "name": "tickets",
+        "type": "uint256[]"
       },
       {
-        "internalType": "uint256",
-        "name": "minQuoteOut",
-        "type": "uint256"
+        "components": [
+          {
+            "internalType": "uint8",
+            "name": "domain",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint256",
+            "name": "generation",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct OwnershipRef[]",
+        "name": "ownership",
+        "type": "tuple[]"
       },
       {
-        "internalType": "uint256",
-        "name": "deadline",
-        "type": "uint256"
+        "internalType": "address",
+        "name": "recipient",
+        "type": "address"
+      },
+      {
+        "internalType": "uint8",
+        "name": "tokenMask",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint256[2]",
+        "name": "minimum",
+        "type": "uint256[2]"
       }
     ],
     "name": "withdraw",
     "outputs": [
       {
-        "internalType": "uint256",
-        "name": "assetOut",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "quoteOut",
-        "type": "uint256"
+        "internalType": "uint256[2]",
+        "name": "amounts",
+        "type": "uint256[2]"
       }
     ],
     "stateMutability": "nonpayable",

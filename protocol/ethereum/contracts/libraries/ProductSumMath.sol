@@ -2,20 +2,13 @@
 pragma solidity ^0.8.38;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {UNIT} from "./Constants.sol";
+import "../Constants.sol";
+import {InvalidState} from "../interfaces/YieldTypes.sol";
 import {Uint512} from "./Uint512.sol";
 
-error Invariant();
-
-/// @notice Pure fixed-point arithmetic for the Active and Exit Product-Sum domains.
-/// @dev The protocol owns storage, historical sums, and provider checkpoints.
+/// @dev Scalar Limit Product-Sum arithmetic. Storage and checkpoints live in ProductSum.
 library ProductSumMath {
-    uint256 internal constant P_PRECISION = 1e66;
-    uint256 internal constant SCALE_FACTOR = 1e9;
-    uint256 internal constant P_MIN = 1e57;
-    uint256 internal constant MAX_SCALE_SPAN = 18;
-    uint256 internal constant MAX_SCALE_JUMP = 8;
-    uint256 private constant MAX_PRINCIPAL_SCALE_DISTANCE = 8;
+    using Uint512 for Uint512.Value;
 
     function fundingDelta(
         uint256 gain,
@@ -25,52 +18,33 @@ library ProductSumMath {
         (delta, ) = Uint512.divWord(Uint512.mul(gain, product), principal);
     }
 
-    /// @dev Retains the existing Product-Sum scale-jump rule and one-floor product update.
     function depletedProduct(
         uint256 oldProduct,
         uint256 beforePrincipal,
         uint256 afterPrincipal
-    ) internal pure returns (uint256 newProduct, uint128 scaleJump) {
-        if (beforePrincipal == 0 || afterPrincipal >= beforePrincipal) {
-            revert Invariant();
-        }
-        if (afterPrincipal == 0) {
-            return (0, 0);
-        }
+    ) internal pure returns (uint256 newProduct, uint256 scaleJump) {
+        if (afterPrincipal == 0 || afterPrincipal >= beforePrincipal || beforePrincipal > MAX_ACCOUNTING_AMOUNT * UNIT)
+            revert InvalidState();
 
-        uint256 scaledAfter = afterPrincipal;
+        Uint512.Value memory numerator = Uint512.mul(oldProduct, afterPrincipal);
         for (uint256 i; i <= MAX_SCALE_JUMP; ++i) {
-            newProduct = Math.mulDiv(oldProduct, scaledAfter, beforePrincipal);
-            if (newProduct >= P_MIN) {
-                return (newProduct, uint128(i));
-            }
-            if (i != MAX_SCALE_JUMP) {
-                scaledAfter *= SCALE_FACTOR;
-            }
+            newProduct = numerator.narrowDiv(beforePrincipal);
+            if (newProduct >= P_MIN) return (newProduct, i);
+            // The previous quotient was below P_MIN, so this multiply stays below 1e132.
+            if (i < MAX_SCALE_JUMP) numerator = numerator.mulSmall(SCALE_FACTOR);
         }
-        revert Invariant();
+        revert InvalidState();
     }
 
-    /// @dev Compounds an X36 snapshot through the current product and scale.
+    /// @dev Both products are in [P_MIN, P_PRECISION]. Distance nine already rounds to zero.
     function principalX36(
         uint256 initialPrincipalX36,
-        uint128 snapshotGeneration,
-        uint128 snapshotScale,
         uint256 snapshotProduct,
-        uint128 currentGeneration,
-        uint128 currentScale,
-        uint256 currentProduct
-    ) internal pure returns (uint256 amountX36) {
-        if (initialPrincipalX36 == 0 || snapshotGeneration != currentGeneration) {
-            return 0;
-        }
-        if (currentScale < snapshotScale || snapshotProduct == 0) {
-            revert Invariant();
-        }
-        uint256 scaleDistance = currentScale - snapshotScale;
-        // The largest normalized amount is 1e66 * (1e66 / 1e57).
-        if (scaleDistance > MAX_PRINCIPAL_SCALE_DISTANCE) return 0;
-        amountX36 = Math.mulDiv(initialPrincipalX36, currentProduct, snapshotProduct) / SCALE_FACTOR ** scaleDistance;
+        uint256 currentProduct,
+        uint256 distance
+    ) internal pure returns (uint256) {
+        if (distance > MAX_PRINCIPAL_DISTANCE) return 0;
+        return Math.mulDiv(initialPrincipalX36, currentProduct, snapshotProduct) / SCALE_FACTOR ** distance;
     }
 
     /// @dev Horner evaluation from the farthest scale. Flooring each division
@@ -107,20 +81,5 @@ library ProductSumMath {
         uint256 remainder;
         (gain.hi, remainder) = Uint512.divPair(high, low.hi, product);
         (gain.lo, ) = Uint512.divPair(remainder, low.lo, product);
-    }
-
-    function accruedShares(
-        uint256 shares,
-        Uint512.Value memory current,
-        Uint512.Value memory checkpoint,
-        uint128 remainder
-    ) internal pure returns (Uint512.Value memory gain, uint128 nextRemainder) {
-        if (shares == 0) return (gain, 0);
-        uint256 dust;
-        (gain, dust) = Uint512.divWord(
-            Uint512.add(Uint512.mulSmall(Uint512.sub(current, checkpoint), shares), Uint512.from(remainder)),
-            UNIT
-        );
-        nextRemainder = uint128(dust);
     }
 }

@@ -70,3 +70,28 @@ contract ReentrantToken is MockERC20 {
         super._update(from, to, amount);
     }
 }
+
+contract SwitchableBalanceToken is MockERC20 {
+    enum BalanceMode {
+        Exact,
+        Revert,
+        Constant
+    }
+    BalanceMode private mode;
+    constructor() MockERC20("Switchable Balance", "SBT", 18) {}
+    function setMode(BalanceMode next) external {
+        mode = next;
+    }
+    function balanceOf(address account) public view override returns (uint256) {
+        if (mode == BalanceMode.Revert) revert("testing unavailable balance");
+        if (mode == BalanceMode.Constant) return 1e30;
+        return super.balanceOf(account);
+    }
+}
+
+contract FalseReturnToken is MockERC20 {
+    constructor() MockERC20("False Return", "FRT", 18) {}
+    function transferFrom(address, address, uint256) public pure override returns (bool) {
+        return false;
+    }
+}
