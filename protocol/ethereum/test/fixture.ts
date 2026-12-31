@@ -69,7 +69,7 @@ export async function fixture() {
       [
         market,
         lower,
-        [{ amount0, amount1, minShares: [amount0 === 0n ? 0n : 1n, amount1 === 0n ? 0n : 1n] }],
+        [{ amount0, amount1, minOwnership: [amount0 === 0n ? 0n : 1n, amount1 === 0n ? 0n : 1n] }],
         exit,
         deadlines,
       ],

@@ -4,7 +4,15 @@ pragma solidity ^0.8.38;
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Uint512} from "./Uint512.sol";
 import "../Constants.sol";
-import {PriceLimits, RentLimits, SwapLimits, InvalidInput, Leg, LimitExceeded} from "../interfaces/YieldTypes.sol";
+import {
+    PriceLimits,
+    RentLimits,
+    SwapLimits,
+    TradeResult,
+    InvalidInput,
+    Leg,
+    LimitExceeded
+} from "../interfaces/YieldTypes.sol";
 
 library YieldMath {
     using Uint512 for Uint512.Value;
@@ -105,12 +113,33 @@ library YieldMath {
         uint256 depth,
         uint256 budget,
         uint256 netRemaining
-    ) internal pure returns (uint256 gross, uint256 net, uint256 quote) {
+    ) internal pure returns (uint256 gross, uint256 net, uint256 quote, bool roundingStop) {
         Price memory price = priceAt(dir == 0 ? tick : -tick);
-        gross = Math.min(depth, affordable(price, budget));
+        uint256 affordableGross = affordable(price, budget);
+        gross = Math.min(depth, affordableGross);
         if (netRemaining != 0) gross = Math.min(gross, grossForNet(netRemaining));
-        if (gross == 0) return (0, 0, 0);
-        return (gross, swapNet(gross), convertUp(price, gross).narrow());
+        else roundingStop = depth != 0 && gross == affordableGross;
+        if (gross != 0) {
+            net = swapNet(gross);
+            quote = convertUp(price, gross).narrow();
+        }
+    }
+
+    function swapComplete(
+        uint256 amount,
+        SwapLimits calldata limits,
+        TradeResult memory result,
+        bool roundingStop
+    ) internal pure returns (bool) {
+        return
+            result.asset != 0 &&
+            result.asset >= limits.minAsset &&
+            result.quote <= limits.maxQuote &&
+            (
+                limits.exactOutput
+                    ? result.asset == amount
+                    : limits.partialFill || result.quote == amount || roundingStop
+            );
     }
 
     function repayment(
@@ -180,7 +209,8 @@ library YieldMath {
 
     function validateSwap(uint8 dir, uint256 amount, SwapLimits calldata limits) internal pure {
         validate(dir, amount, limits.maxQuote, limits.price);
-        if (limits.exactOutput && limits.partialFill) revert InvalidInput();
+        if (limits.exactOutput ? limits.partialFill : !limits.partialFill && limits.maxQuote < amount)
+            revert InvalidInput();
     }
 
     function validate(uint8 dir, uint256 amount, uint256 maxQuote, PriceLimits calldata price) private pure {

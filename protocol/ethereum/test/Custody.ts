@@ -89,7 +89,7 @@ it("requires exact funding to Core to cover any backing shortfall", async () => 
     [
       market,
       0,
-      [{ amount0: dir === 0 ? 10n : 0n, amount1: dir === 1 ? 10n : 0n, minShares: [0n, 0n] }],
+      [{ amount0: dir === 0 ? 10n : 0n, amount1: dir === 1 ? 10n : 0n, minOwnership: [0n, 0n] }],
       false,
       deadlines,
     ],

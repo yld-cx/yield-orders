@@ -267,7 +267,7 @@ describe("YieldFlash with official Safe v1.5.0 artifacts", () => {
         encodeFunctionData({
           abi: f.core.abi,
           functionName: "provide",
-          args: [f.market, 0, [{ amount0: 12n, amount1: 0n, minShares: [1n, 0n] }], false, maxUint256],
+          args: [f.market, 0, [{ amount0: 12n, amount1: 0n, minOwnership: [1n, 0n] }], false, maxUint256],
         }),
       );
       const range = await f.core.read.providerState([f.market, 0, predicted, rangeRef]);

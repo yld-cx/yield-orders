@@ -13,6 +13,24 @@ struct OwnershipRef {
     uint256 generation;
 }
 
+struct ProviderAccount {
+    uint256 shares;
+    uint256 principalX36;
+    uint64 timestamp;
+    bool registered;
+    uint256[2] completedPaid;
+}
+
+struct ProviderData {
+    ProviderAccount account;
+    uint256[2] availablePrincipalX36;
+    uint256[2] workingPrincipalX36;
+    uint256[2] fundedYieldX36;
+    uint256[2] eligibleYieldX36;
+    uint256 proceedsX36;
+    bool completed;
+}
+
 struct ProviderRef {
     bytes32 market;
     int24 lower;
@@ -90,7 +108,8 @@ struct SwapLimits {
 struct Allocation {
     uint256 amount0;
     uint256 amount1;
-    uint256[2] minShares;
+    // Directional Range shares or Limit principal in X36, according to the Provide mode.
+    uint256[2] minOwnership;
 }
 
 struct Fill {

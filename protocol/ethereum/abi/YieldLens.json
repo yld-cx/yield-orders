@@ -22,6 +22,11 @@
   },
   {
     "inputs": [],
+    "name": "LimitExceeded",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "Unauthorized",
     "type": "error"
   },
@@ -98,7 +103,7 @@
             "components": [
               {
                 "internalType": "uint256",
-                "name": "shares",
+                "name": "rangeShares",
                 "type": "uint256"
               },
               {
@@ -233,7 +238,7 @@
             "components": [
               {
                 "internalType": "uint256",
-                "name": "shares",
+                "name": "rangeShares",
                 "type": "uint256"
               },
               {
@@ -848,7 +853,7 @@
       },
       {
         "internalType": "uint256",
-        "name": "shares",
+        "name": "amount",
         "type": "uint256"
       }
     ],
@@ -1321,6 +1326,11 @@
                 "type": "uint256"
               },
               {
+                "internalType": "uint256",
+                "name": "principalX36",
+                "type": "uint256"
+              },
+              {
                 "internalType": "uint64",
                 "name": "timestamp",
                 "type": "uint64"
@@ -1331,66 +1341,12 @@
                 "type": "bool"
               },
               {
-                "components": [
-                  {
-                    "internalType": "uint256",
-                    "name": "hi",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "lo",
-                    "type": "uint256"
-                  }
-                ],
-                "internalType": "struct Uint512.Value[2]",
-                "name": "checkpoint",
-                "type": "tuple[2]"
-              },
-              {
-                "internalType": "uint256[2]",
-                "name": "remainder",
-                "type": "uint256[2]"
-              },
-              {
-                "internalType": "uint256[2]",
-                "name": "owed",
-                "type": "uint256[2]"
-              },
-              {
                 "internalType": "uint256[2]",
                 "name": "completedPaid",
                 "type": "uint256[2]"
-              },
-              {
-                "components": [
-                  {
-                    "internalType": "uint256",
-                    "name": "hi",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "lo",
-                    "type": "uint256"
-                  }
-                ],
-                "internalType": "struct Uint512.Value",
-                "name": "proceedsCheckpoint",
-                "type": "tuple"
-              },
-              {
-                "internalType": "uint256",
-                "name": "proceedsRemainder",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "proceeds",
-                "type": "uint256"
               }
             ],
-            "internalType": "struct Provider",
+            "internalType": "struct ProviderAccount",
             "name": "account",
             "type": "tuple"
           },
@@ -1430,9 +1386,9 @@
             "type": "uint256"
           },
           {
-            "internalType": "uint256",
-            "name": "proceedsRemainder",
-            "type": "uint256"
+            "internalType": "bool",
+            "name": "completed",
+            "type": "bool"
           },
           {
             "internalType": "bool",
@@ -1484,7 +1440,7 @@
             "components": [
               {
                 "internalType": "uint256",
-                "name": "shares",
+                "name": "rangeShares",
                 "type": "uint256"
               },
               {
@@ -1589,6 +1545,11 @@
                 "type": "uint256"
               },
               {
+                "internalType": "uint256",
+                "name": "principalX36",
+                "type": "uint256"
+              },
+              {
                 "internalType": "uint64",
                 "name": "timestamp",
                 "type": "uint64"
@@ -1599,66 +1560,12 @@
                 "type": "bool"
               },
               {
-                "components": [
-                  {
-                    "internalType": "uint256",
-                    "name": "hi",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "lo",
-                    "type": "uint256"
-                  }
-                ],
-                "internalType": "struct Uint512.Value[2]",
-                "name": "checkpoint",
-                "type": "tuple[2]"
-              },
-              {
-                "internalType": "uint256[2]",
-                "name": "remainder",
-                "type": "uint256[2]"
-              },
-              {
-                "internalType": "uint256[2]",
-                "name": "owed",
-                "type": "uint256[2]"
-              },
-              {
                 "internalType": "uint256[2]",
                 "name": "completedPaid",
                 "type": "uint256[2]"
-              },
-              {
-                "components": [
-                  {
-                    "internalType": "uint256",
-                    "name": "hi",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "lo",
-                    "type": "uint256"
-                  }
-                ],
-                "internalType": "struct Uint512.Value",
-                "name": "proceedsCheckpoint",
-                "type": "tuple"
-              },
-              {
-                "internalType": "uint256",
-                "name": "proceedsRemainder",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "proceeds",
-                "type": "uint256"
               }
             ],
-            "internalType": "struct Provider",
+            "internalType": "struct ProviderAccount",
             "name": "account",
             "type": "tuple"
           },
@@ -1698,9 +1605,9 @@
             "type": "uint256"
           },
           {
-            "internalType": "uint256",
-            "name": "proceedsRemainder",
-            "type": "uint256"
+            "internalType": "bool",
+            "name": "completed",
+            "type": "bool"
           },
           {
             "internalType": "bool",

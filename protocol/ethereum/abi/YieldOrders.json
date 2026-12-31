@@ -415,6 +415,49 @@
       {
         "indexed": true,
         "internalType": "address",
+        "name": "owner",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "int24",
+        "name": "lower",
+        "type": "int24"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "direction",
+        "type": "uint8"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "generation",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "principalX36",
+        "type": "uint256"
+      }
+    ],
+    "name": "LimitPrincipalChanged",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "market",
+        "type": "bytes32"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
         "name": "token0",
         "type": "address"
       },
@@ -823,7 +866,7 @@
         "components": [
           {
             "internalType": "uint256",
-            "name": "shares",
+            "name": "rangeShares",
             "type": "uint256"
           },
           {
@@ -1047,11 +1090,6 @@
             "internalType": "uint256[2]",
             "name": "principal",
             "type": "uint256[2]"
-          },
-          {
-            "internalType": "uint256[2]",
-            "name": "proceedsRemainder",
-            "type": "uint256[2]"
           }
         ],
         "internalType": "struct Credits",
@@ -1093,7 +1131,7 @@
       },
       {
         "internalType": "uint256",
-        "name": "shares",
+        "name": "amount",
         "type": "uint256"
       },
       {
@@ -1897,21 +1935,9 @@
             "type": "tuple[2]"
           },
           {
-            "components": [
-              {
-                "internalType": "uint256",
-                "name": "hi",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "lo",
-                "type": "uint256"
-              }
-            ],
-            "internalType": "struct Uint512.Value",
-            "name": "proceedsIndex",
-            "type": "tuple"
+            "internalType": "uint256",
+            "name": "limitPrincipalX36",
+            "type": "uint256"
           },
           {
             "internalType": "bool",
@@ -1953,7 +1979,7 @@
           },
           {
             "internalType": "uint256[2]",
-            "name": "minShares",
+            "name": "minOwnership",
             "type": "uint256[2]"
           }
         ],
@@ -2030,6 +2056,11 @@
                 "type": "uint256"
               },
               {
+                "internalType": "uint256",
+                "name": "principalX36",
+                "type": "uint256"
+              },
+              {
                 "internalType": "uint64",
                 "name": "timestamp",
                 "type": "uint64"
@@ -2040,66 +2071,12 @@
                 "type": "bool"
               },
               {
-                "components": [
-                  {
-                    "internalType": "uint256",
-                    "name": "hi",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "lo",
-                    "type": "uint256"
-                  }
-                ],
-                "internalType": "struct Uint512.Value[2]",
-                "name": "checkpoint",
-                "type": "tuple[2]"
-              },
-              {
-                "internalType": "uint256[2]",
-                "name": "remainder",
-                "type": "uint256[2]"
-              },
-              {
-                "internalType": "uint256[2]",
-                "name": "owed",
-                "type": "uint256[2]"
-              },
-              {
                 "internalType": "uint256[2]",
                 "name": "completedPaid",
                 "type": "uint256[2]"
-              },
-              {
-                "components": [
-                  {
-                    "internalType": "uint256",
-                    "name": "hi",
-                    "type": "uint256"
-                  },
-                  {
-                    "internalType": "uint256",
-                    "name": "lo",
-                    "type": "uint256"
-                  }
-                ],
-                "internalType": "struct Uint512.Value",
-                "name": "proceedsCheckpoint",
-                "type": "tuple"
-              },
-              {
-                "internalType": "uint256",
-                "name": "proceedsRemainder",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint256",
-                "name": "proceeds",
-                "type": "uint256"
               }
             ],
-            "internalType": "struct Provider",
+            "internalType": "struct ProviderAccount",
             "name": "account",
             "type": "tuple"
           },
@@ -2129,13 +2106,13 @@
             "type": "uint256"
           },
           {
-            "internalType": "uint256",
-            "name": "proceedsRemainder",
-            "type": "uint256"
+            "internalType": "bool",
+            "name": "completed",
+            "type": "bool"
           }
         ],
-        "internalType": "struct YieldOrders.ProviderData",
-        "name": "data",
+        "internalType": "struct ProviderData",
+        "name": "",
         "type": "tuple"
       }
     ],

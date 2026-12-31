@@ -24,7 +24,7 @@ describe("Permissionless token-local custody", () => {
             {
               amount0: dir === 0 ? 10n : 0n,
               amount1: dir === 1 ? 10n : 0n,
-              minShares: [0n, 0n],
+              minOwnership: [0n, 0n],
             },
           ],
           false,
@@ -48,7 +48,7 @@ describe("Permissionless token-local custody", () => {
     await broken.write.mint([f.alice.account.address, 800n]);
     await broken.write.approve([f.core.address, maxUint256], { account: f.alice.account });
     await f.core.write.createMarket([f.token0.address, broken.address]);
-    await f.core.write.provide([id, 0, [{ amount0: 800n, amount1: 800n, minShares: [0n, 0n] }], false, deadlines], {
+    await f.core.write.provide([id, 0, [{ amount0: 800n, amount1: 800n, minOwnership: [0n, 0n] }], false, deadlines], {
       account: f.alice.account,
     });
     await f.provide(f.bob.account, 0, 1000n);
@@ -120,7 +120,7 @@ describe("Permissionless token-local custody", () => {
               {
                 amount0: dir === 0 ? 200n : 0n,
                 amount1: dir === 1 ? 200n : 0n,
-                minShares: [0n, 0n],
+                minOwnership: [0n, 0n],
               },
             ],
             false,
@@ -143,7 +143,7 @@ describe("Permissionless token-local custody", () => {
       } else {
         await assert.rejects(provide());
         assert.equal(await f.core.read.tokenLiabilityX36([token.address]), 0n);
-        assert.equal((await f.core.read.cellState([id, 0])).shares, 0n);
+        assert.equal((await f.core.read.cellState([id, 0])).rangeShares, 0n);
       }
     }
     assert.equal(await f.core.read.tokenLiabilityX36([f.token0.address]), 0n);

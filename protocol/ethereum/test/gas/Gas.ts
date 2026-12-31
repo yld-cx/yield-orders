@@ -19,7 +19,7 @@ describe("Settlement gas paths", () => {
         Array.from({ length: width }, () => ({
           amount0: 1000n,
           amount1: 0n,
-          minShares: [1n, 0n] as const,
+          minOwnership: [1n, 0n] as const,
         })),
         false,
         deadlines,
@@ -68,7 +68,7 @@ describe("Settlement gas paths", () => {
           Array.from({ length: width }, () => ({
             amount0: 100_000n,
             amount1: 0n,
-            minShares: [1n, 0n],
+            minOwnership: [1n, 0n],
           })),
           false,
           deadlines,
@@ -103,7 +103,7 @@ describe("Settlement gas paths", () => {
         Array.from({ length: 12 }, () => ({
           amount0: 10_000n,
           amount1: 0n,
-          minShares: [1n, 0n],
+          minOwnership: [1n, 0n],
         })),
         false,
         deadlines,

@@ -223,7 +223,7 @@ describe("Yield Orders v0.7", () => {
     const provide = encodeFunctionData({
       abi: f.core.abi,
       functionName: "provide",
-      args: [f.market, 0, [{ amount0: 2n, amount1: 0n, minShares: [1n, 0n] }], false, deadlines],
+      args: [f.market, 0, [{ amount0: 2n, amount1: 0n, minOwnership: [1n, 0n] }], false, deadlines],
     });
     const exit = encodeFunctionData({
       abi: f.core.abi,
@@ -231,7 +231,7 @@ describe("Yield Orders v0.7", () => {
       args: [f.market, 0, rangeRef, 2n * SHARE, zero, deadlines],
     });
     await assert.rejects(f.core.write.multicall([[provide, exit]], { account: f.alice.account }));
-    assert.equal((await f.core.read.cellState([f.market, 0])).shares, 0n);
+    assert.equal((await f.core.read.cellState([f.market, 0])).rangeShares, 0n);
     await f.provide(f.alice.account, 0, 2n);
     await assert.rejects(
       f.core.write.exit([f.market, 0, rangeRef, SHARE + 1n, zero, deadlines], { account: f.alice.account }),
@@ -245,7 +245,7 @@ describe("Yield Orders v0.7", () => {
     await f.networkHelpers.time.increase(TERM);
     await f.core.write.multicall([[collect, exit]], { account: f.alice.account });
     await f.provide(f.bob.account, 0, 5n);
-    assert.equal((await f.core.read.cellState([f.market, 0])).shares, 5n * SHARE);
+    assert.equal((await f.core.read.cellState([f.market, 0])).rangeShares, 5n * SHARE);
     await f.core.write.withdraw([f.market, 0, f.alice.account.address, [], [], f.alice.account.address, 3, [2n, 0n]], {
       account: f.alice.account,
     });
@@ -300,7 +300,7 @@ describe("Yield Orders v0.7", () => {
     await f.networkHelpers.time.setNextBlockTimestamp(order.start + (6n * TERM) / 7n);
     await f.core.write.repay([1n, amount, 10n ** 27n, deadlines], { account: f.renter.account });
     const cell = await f.core.read.cellState([f.market, lower]);
-    assert.equal(cell.shares, SHARE);
+    assert.equal(cell.rangeShares, SHARE);
     assert.ok(cell.index[1].hi > 0n);
     const [leg] = await f.core.read.orderLegs([1n, 0n, 1n]);
     const payment = ceil(leg.fullYield * 6n, 7n);

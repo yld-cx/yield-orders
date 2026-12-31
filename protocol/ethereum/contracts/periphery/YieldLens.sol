@@ -7,7 +7,7 @@ import {Uint512} from "../libraries/Uint512.sol";
 import {PriceGrid} from "../libraries/PriceGrid.sol";
 import {FillBuffer} from "../libraries/FillBuffer.sol";
 import {YieldMath} from "../libraries/YieldMath.sol";
-import {ProductSum, Provider, Credits, Ticket, Funding} from "../libraries/ProductSum.sol";
+import {ProductSum, Credits, Ticket, Funding} from "../libraries/ProductSum.sol";
 import "../Constants.sol";
 import "../interfaces/YieldTypes.sol";
 
@@ -25,7 +25,7 @@ contract YieldLens {
     }
 
     struct ProviderView {
-        Provider account;
+        ProviderAccount account;
         uint256[2] principalX36;
         uint256[2] fundedYieldX36;
         uint256[2] eligibleYieldX36;
@@ -33,7 +33,7 @@ contract YieldLens {
         uint256[2] availablePrincipalX36;
         uint256[2] workingPrincipalX36;
         uint256 proceedsX36;
-        uint256 proceedsRemainder;
+        bool completed;
         bool cellHasDueMaturities;
     }
 
@@ -184,7 +184,7 @@ contract YieldLens {
         OwnershipRef calldata ref
     ) external view returns (ProviderView memory value) {
         YieldOrders.CellData memory c = CORE.cellState(id, lower);
-        YieldOrders.ProviderData memory data = CORE.providerState(id, lower, owner, ref);
+        ProviderData memory data = CORE.providerState(id, lower, owner, ref);
         value.account = data.account;
         value.age = ProductSum.vestingAge(value.account.timestamp, block.timestamp);
         value.cellHasDueMaturities = c.dueAsset[0] != 0 || c.dueAsset[1] != 0;
@@ -193,26 +193,39 @@ contract YieldLens {
         value.fundedYieldX36 = data.fundedYieldX36;
         value.eligibleYieldX36 = data.eligibleYieldX36;
         value.proceedsX36 = data.proceedsX36;
-        value.proceedsRemainder = data.proceedsRemainder;
+        value.completed = data.completed;
         for (uint8 dir; dir < 2; ++dir) {
             value.principalX36[dir] = value.availablePrincipalX36[dir] + value.workingPrincipalX36[dir];
         }
     }
 
-    /// @notice Materialized buckets for selected burn shares. Simulate Exit for post-sync effects.
+    /// @notice Materialized split for Range shares or Limit X36 principal. Simulate Exit for post-sync effects.
     function previewExitPrincipal(
         bytes32 id,
         int24 lower,
         address owner,
         OwnershipRef calldata ref,
-        uint256 shares
+        uint256 amount
     ) external view returns (uint256[2] memory available, uint256[2] memory working) {
         YieldOrders.OwnershipData memory pool = CORE.ownershipState(id, lower, ref);
-        if (pool.completed || shares > CORE.providerState(id, lower, owner, ref).account.shares) revert InvalidInput();
-        if (shares == 0) return (available, working);
-        for (uint8 dir; dir < 2; ++dir) {
-            available[dir] = ProductSum.shareOf(pool.available[dir], shares, pool.shares);
-            working[dir] = ProductSum.shareOf(pool.working[dir], shares, pool.shares);
+        ProviderData memory providerData = CORE.providerState(id, lower, owner, ref);
+        if (pool.completed || !providerData.account.registered) revert InvalidInput();
+        bool isRange = ref.domain == 0;
+        amount = ProductSum.exitAmount(
+            amount,
+            isRange ? providerData.account.shares : providerData.account.principalX36,
+            providerData.account.timestamp,
+            block.timestamp,
+            isRange
+        );
+        if (isRange) {
+            for (uint8 dir; dir < 2; ++dir) {
+                available[dir] = ProductSum.shareOf(pool.available[dir], amount, pool.shares);
+                working[dir] = ProductSum.shareOf(pool.working[dir], amount, pool.shares);
+            }
+        } else {
+            uint8 dir = ref.domain - 1;
+            (available[dir], working[dir]) = ProductSum.splitLimit(amount, pool.available[dir], pool.working[dir]);
         }
     }
 
@@ -226,45 +239,15 @@ contract YieldLens {
         if (selection.tokenMask == 0 || selection.tokenMask > 3) revert InvalidInput();
         if (!selection.vested && (selection.active || !selection.principal)) revert InvalidInput();
         ProductSum.validateClaimOrder(selection.ownership);
+        ProductSum.validateTickets(selection.tickets);
         YieldOrders.CellData memory c = CORE.cellState(id, lower);
         cellHasDueMaturities = c.dueAsset[0] != 0 || c.dueAsset[1] != 0;
         Credits memory credits = CORE.creditState(id, lower, owner);
         uint256[2] memory active;
-        for (uint256 i; i < selection.ownership.length; ++i) {
-            OwnershipRef calldata ref = selection.ownership[i];
-            YieldOrders.ProviderData memory p = CORE.providerState(id, lower, owner, ref);
-            if (!p.account.registered) revert Unauthorized();
-            if (selection.active) {
-                bool completed;
-                if (ref.domain != 0) {
-                    uint8 dir = ref.domain - 1;
-                    completed =
-                        ref.generation < c.latestGeneration[dir] ||
-                        (c.limitAvailable[dir] == 0 && c.limitWorking[dir] == 0);
-                }
-                for (uint8 dir; dir < 2; ++dir) {
-                    if (selection.tokenMask & (1 << dir) == 0) continue;
-                    if (completed) credits.vested[dir] += p.eligibleYieldX36[dir];
-                    else active[dir] += p.eligibleYieldX36[dir];
-                }
-            }
-            if (!selection.principal || ref.domain == 0) continue;
-            uint8 token = 2 - ref.domain;
-            credits.principal[token] += p.proceedsX36;
-            credits.proceedsRemainder[token] += p.proceedsRemainder;
-        }
         for (uint256 i; i < selection.tickets.length; ++i) {
             uint256 ticketId = selection.tickets[i];
-            bool duplicate;
-            for (uint256 j; j < i; ++j) {
-                if (selection.tickets[j] == ticketId) {
-                    duplicate = true;
-                    break;
-                }
-            }
-            if (duplicate) continue;
             Ticket memory t = CORE.ticketState(ticketId);
-            if (t.owner != owner || owner == address(0) || t.market != id || t.cell != PriceGrid.cellAt(lower)) {
+            if (t.owner != owner || t.market != id || t.cell != PriceGrid.cellAt(lower)) {
                 revert Unauthorized();
             }
             (Funding memory delta, ) = CORE.materializedTicket(ticketId);
@@ -278,12 +261,27 @@ contract YieldLens {
             );
             credits.vested[t.direction] += vested;
         }
+        for (uint256 i; i < selection.ownership.length; ++i) {
+            OwnershipRef calldata ref = selection.ownership[i];
+            ProviderData memory p = CORE.providerState(id, lower, owner, ref);
+            if (!p.account.registered) revert Unauthorized();
+            if (selection.active) {
+                for (uint8 dir; dir < 2; ++dir) {
+                    if (selection.tokenMask & (1 << dir) == 0) continue;
+                    if (p.completed) credits.vested[dir] += p.eligibleYieldX36[dir];
+                    else active[dir] += p.eligibleYieldX36[dir];
+                }
+            }
+            if (!selection.principal || ref.domain == 0) continue;
+            uint8 token = 2 - ref.domain;
+            credits.principal[token] += p.proceedsX36;
+        }
         for (uint8 dir; dir < 2; ++dir) {
             if (selection.tokenMask & (1 << dir) == 0) continue;
-            uint256 principal = credits.principal[dir] + credits.proceedsRemainder[dir] / INDEX_SCALE;
             amounts[dir] =
-                ((selection.vested ? credits.vested[dir] : 0) + active[dir] + (selection.principal ? principal : 0)) /
-                UNIT;
+                ((selection.vested ? credits.vested[dir] : 0) +
+                    active[dir] +
+                    (selection.principal ? credits.principal[dir] : 0)) / UNIT;
         }
     }
 
@@ -341,6 +339,7 @@ contract YieldLens {
         uint256 budget = limits.exactOutput ? limits.maxQuote : Math.min(amount, limits.maxQuote);
         int24 cursor = dir == 0 ? MIN_BOUNDARY : MAX_BOUNDARY - PRICE_GRID;
         bool outsideLimit;
+        bool roundingStop;
         uint256 quoteLiabilityIncrease;
         while (result.quote < budget && (!limits.exactOutput || result.asset < amount)) {
             (bool found, int24 lower) = CORE.nextAvailable(id, dir, cursor, dir == 0);
@@ -355,13 +354,14 @@ contract YieldLens {
             YieldOrders.CellData memory c = CORE.cellState(id, lower);
             if (c.dueAsset[0] != 0 || c.dueAsset[1] != 0) preview.inspectedCellsHaveDueMaturities = true;
             uint256 depth = c.available[dir] / UNIT;
-            (uint256 gross, uint256 net, uint256 quote) = YieldMath.swapAmounts(
+            (uint256 gross, uint256 net, uint256 quote, bool rounded) = YieldMath.swapAmounts(
                 tick,
                 dir,
                 depth,
                 budget - result.quote,
                 limits.exactOutput ? amount - result.asset : 0
             );
+            roundingStop = rounded;
             if (gross == 0) break;
             result.asset += net;
             result.quote += quote;
@@ -374,17 +374,13 @@ contract YieldLens {
                 count++,
                 Fill(PriceGrid.cellAt(lower), net, quote, 0, limitAsset, limitQuote, rangeQuote)
             );
-            if (gross != depth) break;
+            if (roundingStop || gross != depth) break;
             cursor = dir == 0 ? lower + PRICE_GRID : lower - PRICE_GRID;
             if (cursor < MIN_BOUNDARY || cursor >= MAX_BOUNDARY) break;
         }
         FillBuffer.finish(result.fills, count);
         preview.result = result;
-        preview.meetsLimits =
-            !outsideLimit &&
-            result.asset != 0 &&
-            result.asset >= limits.minAsset &&
-            (limits.exactOutput ? result.asset == amount : limits.partialFill || result.quote == amount);
+        preview.meetsLimits = !outsideLimit && YieldMath.swapComplete(amount, limits, result, roundingStop);
         if (!preview.inspectedCellsHaveDueMaturities && result.asset != 0) {
             address quoteToken = CORE.marketState(id).tokens[1 - dir];
             preview.admission =

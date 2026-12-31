@@ -11,7 +11,7 @@ describe("Incremental execution and settlement", () => {
       const allocations = Array.from({ length: 64 }, () => ({
         amount0: dir === 0 ? 1n : 0n,
         amount1: dir === 1 ? 1n : 0n,
-        minShares: [0n, 0n] as const,
+        minOwnership: [0n, 0n] as const,
       }));
       await f.core.write.provide([f.market, lower, allocations, false, deadlines], { account: f.alice.account });
       const ascending = dir === 0;
@@ -97,7 +97,7 @@ describe("Incremental execution and settlement", () => {
         Array.from({ length: 20 }, () => ({
           amount0: 1000n,
           amount1: 0n,
-          minShares: [1n, 0n] as const,
+          minOwnership: [1n, 0n] as const,
         })),
         false,
         deadlines,

@@ -11,8 +11,8 @@ it("enumerates only successful owner-cell mints in stable, bounded pages", async
   const other = marketId(f.token0.address, token.address);
   await f.core.write.createMarket([f.token0.address, token.address]);
   const deposits = [
-    { amount0: 2n, amount1: 0n, minShares: [1n, 0n] },
-    { amount0: 2n, amount1: 2n, minShares: [1n, 1n] },
+    { amount0: 2n, amount1: 0n, minOwnership: [1n, 0n] },
+    { amount0: 2n, amount1: 2n, minOwnership: [1n, 1n] },
   ] as const;
   const refs = (offset: bigint, limit: bigint) => f.core.read.getProvidePositions([alice.address, offset, limit]);
   assert.deepEqual(await refs(0n, deadlines), []);
@@ -28,7 +28,7 @@ it("enumerates only successful owner-cell mints in stable, bounded pages", async
         {
           amount0: sameToken === 0 ? 2n : 0n,
           amount1: sameToken === 1 ? 2n : 0n,
-          minShares: [0n, 0n],
+          minOwnership: [0n, 0n],
         },
       ],
       false,
@@ -45,7 +45,7 @@ it("enumerates only successful owner-cell mints in stable, bounded pages", async
   await assert.rejects(f.provide(alice, 200, 1n));
   await assert.rejects(
     f.core.write.provide(
-      [f.market, 300, [{ amount0: 1n, amount1: 0n, minShares: [2n * SHARE, 0n] }], false, deadlines],
+      [f.market, 300, [{ amount0: 1n, amount1: 0n, minOwnership: [2n * SHARE, 0n] }], false, deadlines],
       {
         account: alice,
       },
@@ -200,10 +200,10 @@ it("uses separate floors for Available and Working, including selected burn shar
   const cell = await f.core.read.cellState([f.market, 0]);
   const { shares } = account.account;
   const [available, working] = await f.lens.read.previewExitPrincipal([f.market, 0, alice.address, rangeRef, shares]);
-  assert.equal(available[0], (cell.available[0] * shares) / cell.shares);
-  assert.equal(working[0], ((cell.working[0] - cell.pending[0]) * shares) / cell.shares);
+  assert.equal(available[0], (cell.available[0] * shares) / cell.rangeShares);
+  assert.equal(working[0], ((cell.working[0] - cell.pending[0]) * shares) / cell.rangeShares);
   assert.equal(account.principalX36[0], available[0] + working[0]);
-  assert.equal(((cell.available[0] + cell.working[0]) * shares) / cell.shares - account.principalX36[0], 1n);
+  assert.equal(((cell.available[0] + cell.working[0]) * shares) / cell.rangeShares - account.principalX36[0], 1n);
   const selected = shares / 2n;
   const [selectedAvailable, selectedWorking] = await f.lens.read.previewExitPrincipal([
     f.market,
@@ -257,10 +257,10 @@ it("associates both FIFO directions with one owner-cell and preserves crystalliz
 
   const position = await f.lens.read.provider([f.market, 900, alice.address, rangeRef]);
   const cell = await f.core.read.cellState([f.market, 900]);
-  assert.equal(position.account.shares, cell.shares);
+  assert.equal(position.account.shares, cell.rangeShares);
   assert.deepEqual(position.availablePrincipalX36, cell.available);
   assert.deepEqual(position.workingPrincipalX36, cell.working);
-  await f.core.write.exit([f.market, 900, rangeRef, cell.shares, [0n, 0n], deadlines], { account: alice });
+  await f.core.write.exit([f.market, 900, rangeRef, cell.rangeShares, [0n, 0n], deadlines], { account: alice });
   assert.deepEqual(await f.core.read.getProvidePositions([alice.address, 0n, deadlines]), [
     { market: f.market, lower: 900, ownership: rangeRef },
   ]);
@@ -337,7 +337,7 @@ it("reads bounded Provide slices at either end of a long owner history", async (
   const allocations = Array.from({ length: 64 }, () => ({
     amount0: 2n,
     amount1: 0n,
-    minShares: [1n, 0n] as const,
+    minOwnership: [1n, 0n] as const,
   }));
   for (let lower = 0; lower < 25_600; lower += 6400)
     await f.core.write.provide([f.market, lower, allocations, false, deadlines], { account });
@@ -374,12 +374,12 @@ it("rolls back callback discovery when Flash repayment fails and preserves it on
   const action = encodeFunctionData({
     abi: f.core.abi,
     functionName: "provide",
-    args: [f.market, 200, [{ amount0: deposit, amount1: 0n, minShares: [1n, 0n] }], false, deadlines],
+    args: [f.market, 200, [{ amount0: deposit, amount1: 0n, minOwnership: [1n, 0n] }], false, deadlines],
   });
   // An exact Flash allowance can be used by Provide, leaving insufficient allowance for repayment.
   await assert.rejects(loan.write.borrow([f.token0.address, amount, true, [action]]));
   assert.deepEqual(await f.core.read.getProvidePositions([loan.address, 0n, deadlines]), []);
-  assert.equal((await f.core.read.cellState([f.market, 200])).shares, 0n);
+  assert.equal((await f.core.read.cellState([f.market, 200])).rangeShares, 0n);
   await loan.write.approveCore([f.token0.address, deadlines]);
   await loan.write.borrow([f.token0.address, amount, false, [action]]);
   assert.equal(await loan.read.sawLoan(), true);

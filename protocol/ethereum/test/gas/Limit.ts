@@ -56,7 +56,7 @@ describe("Limit ownership", () => {
       assert.ok(projected[1 - dir] > 0n);
       await measure("Withdraw", core.write.withdraw(withdraw, { account: owner }));
       assert.deepEqual((await read()).availablePrincipalX36, before.availablePrincipalX36);
-      assert.equal((await read()).account.shares, before.account.shares);
+      assert.equal((await read()).account.principalX36, before.account.principalX36);
 
       // Trade at the opposite boundary to move REF one grid from the original direction.
       await core.write.swap([market, 1 - dir, 1n, exactOutput(), deadlines], { account: renter });
@@ -127,8 +127,8 @@ describe("Limit ownership", () => {
     assert.equal(active.proceedsX36, 0n);
     assert.deepEqual(active.fundedYieldX36, zero);
     assert.equal(
-      (await core.read.providerState([market, lower, owner.address, otherDirection])).account.shares,
-      8n * SHARE,
+      (await core.read.providerState([market, lower, owner.address, otherDirection])).account.principalX36,
+      8n * U,
     );
 
     const credits = await Promise.all(
@@ -138,7 +138,6 @@ describe("Limit ownership", () => {
       credits.map((p) => p.proceedsX36),
       [4n * U - 1n, 4n * U - 1n],
     );
-    assert.ok(credits.every((p) => p.proceedsRemainder !== 0n));
     await core.write.setExitRecipient([market, lower, next.address], { account: owner });
     const selection = {
       tickets: [],
@@ -156,7 +155,7 @@ describe("Limit ownership", () => {
     await assert.rejects(core.simulate.withdraw(claim([third]), { account: next.address }));
     await assert.rejects(core.simulate.withdraw(claim([limitRef(0, 4n)]), { account: next.address }));
     await assert.rejects(
-      core.simulate.exit([market, lower, first, 3n * SHARE, zero, deadlines], { account: owner.address }),
+      core.simulate.exit([market, lower, first, 3n * U, zero, deadlines], { account: owner.address }),
     );
     assert.deepEqual(
       (await core.simulate.withdraw(claim([first, second]), { account: next.address })).result,
@@ -165,8 +164,7 @@ describe("Limit ownership", () => {
     await core.write.withdraw(claim([first, second]), { account: next });
     assert.deepEqual((await core.simulate.withdraw(claim([]), { account: next.address })).result, zero);
     const pooled = await core.read.creditState([market, lower, owner.address]);
-    assert.equal(pooled.principal[1], U - 1n);
-    assert.ok(pooled.proceedsRemainder[1] > 0n);
+    assert.equal(pooled.principal[1], U - 2n);
     await core.write.swap([market, 1, 1n, exactOutput(), deadlines], { account: renter });
     await core.write.rent([market, 0, 4n, rentLimits(1000), deadlines], { account: renter });
     await core.write.repay([1n, 4n, 4n, deadlines], { account: renter });
@@ -214,7 +212,7 @@ describe("Limit ownership", () => {
     await f.backing();
   });
 
-  it("completes a fully rented generation during lazy settlement before accepting fresh shares", async () => {
+  it("completes a fully rented generation during lazy settlement before accepting fresh principal", async () => {
     const f = await fixture();
     const { market, core, lens } = f;
     const owner = f.alice.account;
@@ -227,7 +225,7 @@ describe("Limit ownership", () => {
     await f.provide(owner, lower, 3060n, 0n, true);
     await f.provide(exiting, lower, 1000n, 0n, true);
     await core.write.rent([market, 0, 4060n, rentLimits(1000), deadlines], { account: renter });
-    await core.write.exit([market, lower, ref, 1000n * SHARE, zero, deadlines], { account: exiting });
+    await core.write.exit([market, lower, ref, 1000n * U, zero, deadlines], { account: exiting });
     await f.networkHelpers.time.increaseTo((await core.read.orderState([1n])).end);
     const due = await lens.read.cell([market, lower]);
     const gross = due.materialized.dueQuote[0] * U;
@@ -239,9 +237,9 @@ describe("Limit ownership", () => {
     assert.equal((await core.read.ownershipState([market, lower, ref])).completed, true);
     assert.deepEqual((await core.read.ownershipState([market, lower, limitRef(0, 2n)])).available, [11n * U, 0n]);
     const historical = await core.read.providerState([market, lower, owner.address, ref]);
-    const entitlement = ((due.dueLimitProceedsX36[1] * U) / (3060n * SHARE)) * (3060n * SHARE);
-    assert.equal(historical.proceedsX36, entitlement / U);
-    assert.equal(historical.proceedsRemainder, entitlement % U);
+    const product = 10n ** 66n;
+    const entitlement = ((due.dueLimitProceedsX36[1] * product) / (3060n * U)) * (3060n * U);
+    assert.equal(historical.proceedsX36, entitlement / product);
     const [ticketId] = await core.read.getExitTickets([exiting.address, market, lower, 0n, 1n]);
     const ticket = await lens.read.materializedExit([ticketId]);
     assert.deepEqual(ticket.ticket.ownership, ref);
@@ -269,16 +267,16 @@ describe("Limit ownership", () => {
     const before = await read();
     assert.ok(before.proceedsX36 > 0n && before.fundedYieldX36[0] > 0n);
     const deposit = 7001n;
-    const principal = before.availablePrincipalX36[0] + before.workingPrincipalX36[0];
     await f.provide(entrant, lower, deposit, 0n, true);
     const entered = await read(entrant.address);
-    assert.equal(entered.account.shares, (deposit * U * before.account.shares) / principal);
+    assert.equal(entered.account.principalX36, deposit * U);
+    assert.equal(entered.account.shares, 0n);
     assert.equal(entered.proceedsX36, 0n);
     assert.deepEqual(entered.fundedYieldX36, zero);
 
-    const burn = before.account.shares / 2n;
+    const burn = before.account.principalX36 / 2n;
     const now = before.account.timestamp + TERM / 2n;
-    const attributable = (before.fundedYieldX36[0] * burn) / before.account.shares;
+    const attributable = (before.fundedYieldX36[0] * burn) / before.account.principalX36;
     const vested = (attributable * (now - before.account.timestamp)) / TERM;
     await f.networkHelpers.time.setNextBlockTimestamp(now);
     const liability = await core.read.tokenLiabilityX36([f.token0.address]);
@@ -304,7 +302,7 @@ describe("Limit ownership", () => {
     await f.backing();
   });
 
-  it("limits the combined share supply and preserves a wide proceeds index", async () => {
+  it("isolates the Range share budget and settles a wide Limit proceeds sum", async () => {
     const f = await fixture();
     const { market, core } = f;
     const owner = f.alice.account;
@@ -312,8 +310,9 @@ describe("Limit ownership", () => {
     const cap = 10n ** 30n;
     await f.token0.write.mint([owner.address, cap]);
     await f.provide(owner, 0, cap, 0n, true);
-    await assert.rejects(f.provide(owner, 0, 0n, 1n));
-    await assert.rejects(f.provide(owner, 0, 0n, 1n, true));
+    await f.provide(owner, 0, 0n, 1n);
+    await f.provide(owner, 0, 0n, 1n, true);
+    assert.equal((await core.read.cellState([market, 0])).rangeShares, SHARE);
 
     // A second market keeps the high-price execution independent of the lower ask.
     const token = await f.viem.deployContract("MockERC20", ["Third", "T", 18]);
@@ -328,20 +327,20 @@ describe("Limit ownership", () => {
     await quote.write.approve([core.address, deadlines], { account: renter });
     const lower = 660_000;
     const ref = limitRef(0);
-    await core.write.provide([id, lower, [{ amount0: 1n, amount1: 0n, minShares: [SHARE, 0n] }], true, deadlines], {
+    await core.write.provide([id, lower, [{ amount0: 1n, amount1: 0n, minOwnership: [SHARE, 0n] }], true, deadlines], {
       account: owner,
     });
     const { result } = await core.simulate.swap([id, 0, 1n, exactOutput(), deadlines], { account: renter.address });
     await core.write.swap([id, 0, 1n, exactOutput(), deadlines], { account: renter });
     const state = await core.read.ownershipState([id, lower, ref]);
     assert.equal(state.completed, true);
-    assert.ok(state.proceedsIndex.hi > 0n);
     const provider = await core.read.providerState([id, lower, owner.address, ref]);
     assert.equal(provider.proceedsX36, netQuote(result.quote * U, 1000n));
     await core.write.withdraw([id, lower, owner.address, [], [ref], owner.address, 2, [0n, provider.proceedsX36 / U]], {
       account: owner,
     });
-    assert.equal(await core.read.tokenLiabilityX36([quote.address]), 0n);
+    const existing = quote.address.toLowerCase() === f.token1.address.toLowerCase() ? 2n * U : 0n;
+    assert.equal(await core.read.tokenLiabilityX36([quote.address]), existing);
     await f.backing();
   });
 });

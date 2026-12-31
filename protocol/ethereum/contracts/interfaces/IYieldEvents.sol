@@ -21,6 +21,14 @@ interface IYieldEvents {
         uint256 generation,
         uint256 shares
     );
+    event LimitPrincipalChanged(
+        bytes32 indexed market,
+        address indexed owner,
+        int24 indexed lower,
+        uint8 direction,
+        uint256 generation,
+        uint256 principalX36
+    );
     event LimitCompleted(bytes32 indexed market, int24 indexed lower, uint8 indexed direction, uint256 generation);
     event Converted(
         bytes32 indexed market,
